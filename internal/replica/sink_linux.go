@@ -116,7 +116,8 @@ func receive(ctx context.Context, conn io.ReadWriter, dir string, names []string
 	if err := writeManifest(w, rc.held); err != nil {
 		return err
 	}
-	rd := newReader(conn)
+	in := &waiting{Reader: conn}
+	rd := newReader(in)
 	rc.rd = rd
 	op, err := rd.byte()
 	if err != nil {
@@ -144,7 +145,7 @@ func receive(ctx context.Context, conn io.ReadWriter, dir string, names []string
 	}
 	// A copy stopped for room says so until a whole snapshot lands: the next stream would clear it before Deplo reads it.
 	st.set(func(s *Status) {
-		s.Connected, s.Synced = true, false
+		s.Connected, s.Synced, s.CaughtUp = true, false, time.Time{}
 		if !strings.Contains(s.Err, room.Marker) {
 			s.Err = ""
 		}
@@ -172,8 +173,14 @@ func receive(ctx context.Context, conn io.ReadWriter, dir string, names []string
 			err = p
 		}
 	}()
-	go probe(stop, conn, func(err error) { probed.Store(err); wake() })
+	fail := func(err error) { probed.Store(err); wake() }
+	go probe(stop, conn, fail)
+	// A live sender writes every BeatEvery: a read that waits StallAfter on it waits on a stream that stalled.
+	if h.Live {
+		go watchStall(stop, &in.since, fail, "the sender")
+	}
 	var seen map[Key]bool
+	landed := false
 	for {
 		op, err := rd.byte()
 		if err != nil {
@@ -194,6 +201,7 @@ func receive(ctx context.Context, conn io.ReadWriter, dir string, names []string
 			if err := os.WriteFile(filepath.Join(dir, readyFile), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
 				return err
 			}
+			landed = true
 			st.set(func(s *Status) { s.Synced, s.Err = true, "" })
 			touch()
 		case opBeat:
@@ -203,6 +211,8 @@ func receive(ctx context.Context, conn io.ReadWriter, dir string, names []string
 			}
 			if rc.next = -1; v < 0 {
 				rc.next = -v - 1
+			} else if h.Live && landed && seen == nil {
+				st.caughtUp(time.Unix(0, v))
 			}
 			touch()
 		case opFile, opDir, opLink, opKeep, opDelete:
@@ -223,6 +233,18 @@ func receive(ctx context.Context, conn io.ReadWriter, dir string, names []string
 			return fmt.Errorf("replica: unknown record %q", op)
 		}
 	}
+}
+
+// waiting notes since when a read waits on the stream; zero while none does.
+type waiting struct {
+	io.Reader
+	since atomic.Int64
+}
+
+func (w *waiting) Read(p []byte) (int, error) {
+	w.since.Store(time.Now().UnixNano())
+	defer w.since.Store(0)
+	return w.Reader.Read(p)
 }
 
 // receiving is one stream into a copy.

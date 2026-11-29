@@ -24,6 +24,7 @@ const (
 	opKeep     = 'K'
 	opDelete   = 'X'
 	// A beat below zero is the size of the next record's file, as -(size+1): a receiver that predates it reads a beat.
+	// Otherwise it is a time in Unix ns: from a live sender, when every change it saw before had gone.
 	opBeat = 'B'
 	// What a receiver sends after its manifest: beats, then Q when it stops the stream on purpose.
 	opStop = 'Q'

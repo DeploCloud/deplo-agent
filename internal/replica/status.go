@@ -20,6 +20,8 @@ type Status struct {
 	// Bytes is the file data that crossed the network; what the copy already held is copied here, not counted.
 	Bytes int64
 	Err   string
+	// CaughtUp, on the sender's clock: the copy holds every change the sender saw before it; zero until this stream said.
+	CaughtUp time.Time
 }
 
 // Snapshot copies the status out for reading.
@@ -27,6 +29,21 @@ func (s *Status) Snapshot() (connected, synced bool, appliedAt time.Time, bytes 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.Connected, s.Synced, s.AppliedAt, s.Bytes, s.Err
+}
+
+// CaughtUpAt is, on the sender's clock, up to when the copy holds every change; zero when this stream has not said.
+func (s *Status) CaughtUpAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.CaughtUp
+}
+
+func (s *Status) caughtUp(at time.Time) {
+	s.set(func(s *Status) {
+		if at.After(s.CaughtUp) {
+			s.CaughtUp = at
+		}
+	})
 }
 
 // Fail records why the last stream ended, and that none is open.

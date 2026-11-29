@@ -3075,6 +3075,8 @@ message PromoteClusterReplicaResponse {
 
 message ClusterReplicaStatusResponse {
   repeated ClusterReplicaState replicas = 1;
+  // RFC 3339, this member's clock as it answered: what a sender's copies caught up to is read against it.
+  string now = 2;
 }
 
 message ClusterReplicaState {
@@ -3097,6 +3099,9 @@ message ClusterReplicaState {
   bool relayed = 10;
   // What this copy takes on this member's disk now, in bytes.
   int64 disk_bytes = 11;
+  // RFC 3339 on its sender's clock: this copy holds every change the sender saw before it (Hello
+  // "cluster.replicas.caught-up"); empty while this stream has not said.
+  string caught_up_at = 12;
 }
 
 message ClaimServerRequest {

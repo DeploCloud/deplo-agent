@@ -8,10 +8,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/DeploCloud/deplo-agent/internal/pace"
@@ -26,11 +28,19 @@ var (
 	BeatEvery = 2 * time.Second
 	// rescanEvery reads everything again when the kernel would not watch it all.
 	rescanEvery = 5 * time.Second
+	// StallAfter is how long either end waits on a live stream that brings nothing before it ends it (c51: a copy
+	// cut 20 s inside the cluster's network stalled with no error, and was made again only 74 s later).
+	StallAfter = 8 * time.Second
 )
+
+// ErrStalled ends a stream that brought nothing for StallAfter.
+var ErrStalled = errors.New("the stream stalled")
 
 type hello struct {
 	V     int      `json:"v"`
 	Roots []string `json:"roots"`
+	// Live: this sender writes at least every BeatEvery, and a beat's time is when every change it saw before went.
+	Live bool `json:"live,omitempty"`
 }
 
 // sender is one stream's view of the data: what the receiver holds, per directory, so a change is found by comparing,
@@ -45,6 +55,8 @@ type sender struct {
 	loc    map[[sumLen]byte]place
 	bytes  int64
 	fast   bool
+	// wrote is when the stream last went out; every change seen before sentBefore went out with it.
+	wrote, sentBefore time.Time
 }
 
 // place is where a receiver holds one chunk: a file, and the offset in it.
@@ -77,10 +89,14 @@ func send(ctx context.Context, conn io.ReadWriter, names, dirs []string, follow 
 	}
 	// What the receiver sends after its manifest is its probe, and its stop: read, so its window never fills.
 	stopped := make(chan struct{})
+	var heard atomic.Int64
 	go func() {
 		b := make([]byte, 512)
 		for {
 			n, err := rd.r.Read(b)
+			if n > 0 {
+				heard.Store(time.Now().UnixNano())
+			}
 			// A relay stream's close only ends the receiver's writing half: a write blocked on it is woken.
 			if bytes.IndexByte(b[:n], opStop) >= 0 {
 				close(stopped)
@@ -94,11 +110,24 @@ func send(ctx context.Context, conn io.ReadWriter, names, dirs []string, follow 
 			}
 		}
 	}()
+	// A receiver that probes and then falls silent is out of reach: its stream ends, and it dials again.
+	ended := make(chan struct{})
+	defer close(ended)
+	var stall atomic.Value
+	go watchStall(ended, &heard, func(err error) {
+		stall.Store(err)
+		if c, ok := conn.(interface{ SetDeadline(time.Time) error }); ok {
+			_ = c.SetDeadline(time.Now())
+		}
+		if c, ok := conn.(io.Closer); ok {
+			c.Close()
+		}
+	}, "the receiver")
 	if c, ok := conn.(interface{ SetReadDeadline(time.Time) error }); ok {
 		defer c.SetReadDeadline(time.Now())
 	}
 	s := &sender{w: newWriter(conn), held: map[Key]Entry{}, kids: map[Key]map[string]bool{},
-		chunks: map[Key][]chunk{}, loc: map[[sumLen]byte]place{}, fast: !follow}
+		chunks: map[Key][]chunk{}, loc: map[[sumLen]byte]place{}, fast: !follow, wrote: time.Now()}
 	for _, d := range dirs {
 		r, err := openRoot(d)
 		if err != nil {
@@ -112,18 +141,44 @@ func send(ctx context.Context, conn io.ReadWriter, names, dirs []string, follow 
 		return err
 	}
 	defer s.watch.close()
-	raw, _ := json.Marshal(hello{V: version, Roots: names})
+	raw, _ := json.Marshal(hello{V: version, Roots: names, Live: true})
 	if err := s.w.byte(opHello); err != nil {
 		return err
 	}
 	if err := s.w.str(string(raw)); err != nil {
 		return err
 	}
+	// The hello goes at once: from it on, the receiver watches the stream.
+	if err := s.flush(); err != nil {
+		return err
+	}
+	start := time.Now()
 	err = s.snapshot(held)
 	if err == nil && follow {
+		s.sentBefore = start
 		err = s.follow(ctx)
 	}
+	if e, _ := stall.Load().(error); e != nil && err != nil {
+		err = e
+	}
 	return byReceiver(ctx, err, stopped)
+}
+
+// watchStall calls stalled once nothing came for StallAfter after heard was first set, until ended.
+func watchStall(ended <-chan struct{}, heard *atomic.Int64, stalled func(error), from string) {
+	t := time.NewTicker(min(time.Second, StallAfter/4))
+	defer t.Stop()
+	for {
+		select {
+		case <-ended:
+			return
+		case <-t.C:
+			if h := heard.Load(); h != 0 && time.Since(time.Unix(0, h)) > StallAfter {
+				stalled(fmt.Errorf("nothing came from %s for %v: %w", from, StallAfter, ErrStalled))
+				return
+			}
+		}
+	}
 }
 
 // stopWait is how long a stream that broke waits for its receiver's stop, which may come just after the break.
@@ -141,6 +196,39 @@ func byReceiver(ctx context.Context, err error, stopped <-chan struct{}) error {
 	case <-time.After(stopWait):
 		return err
 	}
+}
+
+// flush sends what the stream holds.
+func (s *sender) flush() error {
+	s.wrote = time.Now()
+	return s.w.flush()
+}
+
+// beat says the sender is still there and, once it follows, that every change it saw before sentBefore went.
+func (s *sender) beat(now time.Time) error {
+	if err := s.w.byte(opBeat); err != nil {
+		return err
+	}
+	if !s.sentBefore.IsZero() {
+		now = s.sentBefore
+	}
+	return s.w.varint(now.UnixNano())
+}
+
+// alive keeps a quiet stream heard once BeatEvery passed since it last went out: a beat between two records, or
+// inside a file the range of it held so far.
+func (s *sender) alive(inFile func() error) error {
+	if time.Since(s.wrote) < BeatEvery {
+		return nil
+	}
+	if inFile != nil {
+		if err := inFile(); err != nil {
+			return err
+		}
+	} else if err := s.beat(time.Now()); err != nil {
+		return err
+	}
+	return s.flush()
 }
 
 func (s *sender) closeRoots() {
@@ -231,6 +319,9 @@ func (s *sender) snapshot(theirs map[Key]Entry) error {
 			return err
 		}
 		err := r.walk(func(rel string, e Entry) error {
+			if err := s.alive(nil); err != nil {
+				return err
+			}
 			k := Key{uint8(i), rel}
 			if e.Kind == kindDir {
 				if err := s.watch.add(r, k); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -261,7 +352,7 @@ func (s *sender) snapshot(theirs map[Key]Entry) error {
 	if err := s.w.byte(opEnd); err != nil {
 		return err
 	}
-	return s.w.flush()
+	return s.flush()
 }
 
 // send writes one entry as it is now; a file that changed under it is sent whole again with the next look.
@@ -384,6 +475,9 @@ func (s *sender) sendFile(k Key, e Entry, f *os.File) (Entry, error) {
 				return e, werr
 			}
 		}
+		if aerr := s.alive(flush); aerr != nil {
+			return e, aerr
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -430,6 +524,9 @@ func (s *sender) look(dir Key) error {
 	now := map[string]bool{}
 	sort.Strings(names)
 	for _, n := range names {
+		if err := s.alive(nil); err != nil {
+			return err
+		}
 		if strings.HasPrefix(n, ".deplo-replica-") {
 			continue
 		}
@@ -518,6 +615,15 @@ func (s *sender) follow(ctx context.Context) error {
 	var first time.Time
 	quiet := time.NewTimer(time.Hour)
 	defer quiet.Stop()
+	// round sends what changed: every change seen before it started has gone once it is over.
+	round := func(look func() error) error {
+		start := time.Now()
+		if err := look(); err != nil {
+			return err
+		}
+		s.sentBefore = start
+		return nil
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -540,34 +646,42 @@ func (s *sender) follow(ctx context.Context) error {
 			}
 			clear(pending)
 			sort.Slice(dirs, func(i, j int) bool { return len(dirs[i].Path) < len(dirs[j].Path) })
-			for _, d := range dirs {
-				if _, ok := s.held[d]; !ok && d.Path != "" {
-					continue
+			err := round(func() error {
+				for _, d := range dirs {
+					if _, ok := s.held[d]; !ok && d.Path != "" {
+						continue
+					}
+					if err := s.look(d); err != nil {
+						return err
+					}
 				}
-				if err := s.look(d); err != nil {
-					return err
-				}
+				return nil
+			})
+			if err != nil {
+				return err
 			}
 		case <-s.watch.over:
-			if err := s.everything(); err != nil {
+			if err := round(s.everything); err != nil {
 				return err
 			}
 		case <-rescan.C:
 			if !s.watch.degraded() {
 				continue
 			}
-			if err := s.everything(); err != nil {
+			if err := round(s.everything); err != nil {
 				return err
 			}
-		case t := <-beat.C:
-			if err := s.w.byte(opBeat); err != nil {
-				return err
+		case <-beat.C:
+			now := time.Now()
+			// Nothing waits to be looked at, nor in the queue the select has not taken yet: every change went.
+			if len(pending) == 0 && len(s.watch.dirty) == 0 && len(s.watch.over) == 0 && !s.watch.degraded() {
+				s.sentBefore = now
 			}
-			if err := s.w.varint(t.UnixNano()); err != nil {
+			if err := s.beat(now); err != nil {
 				return err
 			}
 		}
-		if err := s.w.flush(); err != nil {
+		if err := s.flush(); err != nil {
 			return err
 		}
 	}
