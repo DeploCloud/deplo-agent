@@ -108,6 +108,51 @@ func TestTraefikConfigRestoresThePreviousConfigWhenBringUpFails(t *testing.T) {
 	}
 }
 
+// The previous file came back up outside the start lock and without the store merge: it could cross another start.
+func TestTraefikConfig_bringsThePreviousFileBackAsAnyStart(t *testing.T) {
+	svc, _ := serviceWithTraefik(t, "services:\n  traefik:\n    image: traefik:v3.7\n")
+	var locked []bool
+	svc.traefikApply = func(context.Context, string, bool) error {
+		free := proxyStartMu.TryLock()
+		if free {
+			proxyStartMu.Unlock()
+		}
+		if locked = append(locked, !free); len(locked) == 1 {
+			return errors.New("traefik exited immediately")
+		}
+		return nil
+	}
+	_, _ = svc.TraefikConfig(context.Background(), &pb.TraefikConfigRequest{ComposeYaml: "services: {traefik: {image: traefik}}\n"})
+	if !reflect.DeepEqual(locked, []bool{true, true}) {
+		t.Fatalf("under the start lock: %v, want the new file and the previous one both", locked)
+	}
+}
+
+// c51: a member's proxy got a file without the routes of the domains it passes on, as Deplo misread its agent as too
+// old, and answered 404 to every App for 54 s. While it is a member passing some on, such a file is refused.
+func TestTraefikConfig_keepsTheRoutesOfTheDomainsAMemberPassesOn(t *testing.T) {
+	const with = "services:\n  traefik:\n    image: traefik\n    volumes: [./answers.yml:/deplo-dynamic/deplo-answers.yml:ro]\n"
+	const without = "services:\n  traefik:\n    image: traefik\n"
+	svc, path := serviceWithTraefik(t, with)
+	applied := 0
+	svc.traefikApply = func(context.Context, string, bool) error { applied++; return nil }
+	svc.forwarders().st.Answers = []answer{{AppID: "app_1", Routes: &answerRoutes{TCP: &answerTCP{Routers: map[string]answerTCPRouter{
+		"r": {Rule: "HostSNI(`a.example.com`)"}}}}}}
+	svc.clusterMember().st.Member = true
+	res, err := svc.TraefikConfig(context.Background(), &pb.TraefikConfigRequest{ComposeYaml: without})
+	if err != nil || res.GetOk() || applied != 0 || readFileOrEmpty(path) != with {
+		t.Fatalf("ok %v, %d applied, file now %q: want the current file kept", res.GetOk(), applied, readFileOrEmpty(path))
+	}
+	if !strings.Contains(res.GetError(), "passes on 1 domains") {
+		t.Fatalf("error %q", res.GetError())
+	}
+	// A server that left its cluster takes the routes out.
+	svc.clusterMember().st.Member = false
+	if res, _ := svc.TraefikConfig(context.Background(), &pb.TraefikConfigRequest{ComposeYaml: without}); !res.GetOk() || readFileOrEmpty(path) != without {
+		t.Fatalf("after leaving: ok %v, file %q", res.GetOk(), readFileOrEmpty(path))
+	}
+}
+
 // The happy path: the file is replaced, a backup of the outgoing config is kept, and the answer carries what landed on disk.
 func TestTraefikConfigWritesAndKeepsABackup(t *testing.T) {
 	const original = "services:\n  traefik:\n    image: traefik:v3.7\n"
