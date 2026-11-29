@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,7 +22,7 @@ import (
 func init() {
 	holdRedirect = func(map[uint16]uint16) (func(), func(), error) { return nil, nil, errors.New("tests hold no port") }
 	afterFailedExec = func() {}
-	standbyUp = func(context.Context, string, uint32) (standbyDialer, func(), error) {
+	standbyUp = func(context.Context, string, routeCheck) (standbyDialer, func(), error) {
 		return nil, nil, errors.New("tests run no standby")
 	}
 	proxyCarries = func([]uint32) int { return 0 }
@@ -276,7 +275,7 @@ func TestTraefikUpArgs_recreatesOnlyTheProxy(t *testing.T) {
 
 // The standby counts ready once it answers a routed domain as the proxy does, on the answer entrypoint behind its
 // PROXY header for a cluster server.
-func TestStatusVia_readsAProxysAnswerBehindTheProxyHeader(t *testing.T) {
+func TestAnswerVia_readsAProxysAnswerBehindTheProxyHeader(t *testing.T) {
 	certs := httptest.NewTLSServer(http.NotFoundHandler())
 	defer certs.Close()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -311,16 +310,11 @@ func TestStatusVia_readsAProxysAnswerBehindTheProxyHeader(t *testing.T) {
 		var d net.Dialer
 		return d.DialContext(ctx, "tcp", ln.Addr().String())
 	}
-	roots := x509.NewCertPool()
-	roots.AddCert(certs.Certificate())
-	was := statusRoots
-	statusRoots = roots
-	t.Cleanup(func() { statusRoots = was })
-	if got := statusVia(context.Background(), dial, 8443, "PROXY TCP4 127.0.0.1 127.0.0.1 1 443\r\n", "example.com"); got != 200 {
-		t.Fatalf("behind the header: %d", got)
+	if got := answerVia(context.Background(), dial, 8443, "PROXY TCP4 127.0.0.1 127.0.0.1 1 443\r\n", "example.com"); got.status != 200 {
+		t.Fatalf("behind the header: %d", got.status)
 	}
-	if got := statusVia(context.Background(), dial, 443, "", "example.com"); got != 404 {
-		t.Fatalf("without it: %d", got)
+	if got := answerVia(context.Background(), dial, 443, "", "example.com"); got.status != 404 {
+		t.Fatalf("without it: %d", got.status)
 	}
 }
 
@@ -367,12 +361,9 @@ func TestNewProxyRoutes_waitsUntilItRoutesAsTheStandby(t *testing.T) {
 			return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
 		}
 	}
-	roots := x509.NewCertPool()
-	roots.AddCert(standby.Certificate())
-	roots.AddCert(fresh.Certificate())
-	wasRoots, wasHost, wasDial := statusRoots, routedHost, frontDoorDial
-	t.Cleanup(func() { statusRoots, routedHost, frontDoorDial = wasRoots, wasHost, wasDial })
-	statusRoots, frontDoorDial = roots, to(fresh)
+	wasHost, wasDial := routedHost, frontDoorDial
+	t.Cleanup(func() { routedHost, frontDoorDial = wasHost, wasDial })
+	frontDoorDial = to(fresh)
 	routedHost = func(context.Context) string { return "example.com" }
 	s := New(t.TempDir(), t.TempDir(), "/", t.TempDir())
 	s.forwarders().proxyStopping(to(standby))
@@ -407,7 +398,7 @@ func TestProxyGoingDown_theOldProxyKeepsItsVisitorsUntilTheyAreDone(t *testing.T
 	containerCgroup = func(context.Context, string) (string, error) { return "", errors.New("no cgroup in tests") }
 	holdRedirect = func(map[uint16]uint16) (func(), func(), error) { return func() {}, func() {}, nil }
 	for _, withStandby := range []bool{true, false} {
-		standbyUp = func(context.Context, string, uint32) (standbyDialer, func(), error) {
+		standbyUp = func(context.Context, string, routeCheck) (standbyDialer, func(), error) {
 			if !withStandby {
 				return nil, nil, errors.New("no standby")
 			}
@@ -443,7 +434,7 @@ func TestProxyGoingDown_aProxyThatRoutesNothingRestartsWithoutAStandby(t *testin
 	holdRedirect = func(map[uint16]uint16) (func(), func(), error) { return func() {}, func() {}, nil }
 	frontDoorDial = func(context.Context, uint32) (net.Conn, error) { c, _ := net.Pipe(); return c, nil }
 	var started atomic.Int32
-	standbyUp = func(context.Context, string, uint32) (standbyDialer, func(), error) {
+	standbyUp = func(context.Context, string, routeCheck) (standbyDialer, func(), error) {
 		started.Add(1)
 		return nil, nil, errors.New("counted")
 	}
@@ -469,5 +460,77 @@ func TestProxyGoingDown_aProxyThatRoutesNothingRestartsWithoutAStandby(t *testin
 		if got := started.Load(); got != c.want {
 			t.Fatalf("%s: %d standbys started, want %d", c.name, got, c.want)
 		}
+	}
+}
+
+// serveCert is a proxy that shows cert for every domain and answers 404.
+func serveCert(t *testing.T, cert tls.Certificate) standbyDialer {
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return func(ctx context.Context, _ uint32) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}
+}
+
+// routedThenBare is a domain's routed proxy and one that has no route for it yet, showing its default certificate.
+func routedThenBare(t *testing.T) (routed, bare standbyDialer) {
+	c, k := testPair(t, time.Now().Add(time.Hour), "example.com")
+	pair, err := tls.X509KeyPair([]byte(c), []byte(k))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bareSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(bareSrv.Close)
+	return serveCert(t, pair), serveCert(t, bareSrv.TLS.Certificates[0])
+}
+
+// routesOnce is a proxy that has no route for its first n asks, then routes.
+func routesOnce(routed, bare standbyDialer, n int32) (standbyDialer, *atomic.Int32) {
+	var asked atomic.Int32
+	return func(ctx context.Context, port uint32) (net.Conn, error) {
+		if asked.Add(1) > n {
+			return routed(ctx, port)
+		}
+		return bare(ctx, port)
+	}, &asked
+}
+
+// c51: 6 visitors reset as eu-1's standby took over on one core: its check is skipped when the domain's certificate
+// is not publicly trusted or it answers 404, and it took them a second after its port answered, before its routes.
+func TestRoutesLike_waitsForTheDomainsCertificate(t *testing.T) {
+	routed, bare := routedThenBare(t)
+	standby, asked := routesOnce(routed, bare, 3)
+	was := routedHost
+	t.Cleanup(func() { routedHost = was })
+	routedHost = func(context.Context) string { return "example.com" }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := routesLike(ctx, routed, standby, routeCheck{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := asked.Load(); got != 4 {
+		t.Fatalf("the standby was asked %d times, want until it shows the domain's certificate (4)", got)
+	}
+}
+
+// c51: a new member's proxy came up without its routes and answered 404 to every App for 54 s: it ran no App, so no
+// domain was checked. A domain it passes on is.
+func TestNewProxyRoutes_checksADomainPassedOn(t *testing.T) {
+	routed, bare := routedThenBare(t)
+	fresh, asked := routesOnce(routed, bare, 3)
+	wasHost, wasDial := routedHost, frontDoorDial
+	t.Cleanup(func() { routedHost, frontDoorDial = wasHost, wasDial })
+	routedHost, frontDoorDial = func(context.Context) string { return "" }, fresh
+	s := New(t.TempDir(), t.TempDir(), "/", t.TempDir())
+	f := s.forwarders()
+	f.st.Answers = []answer{{AppID: "app_1", Routes: &answerRoutes{TCP: &answerTCP{Routers: map[string]answerTCPRouter{
+		"r": {Rule: "HostSNI(`example.com`)"}}}}}}
+	f.proxyStopping(routed)
+	s.newProxyRoutes(context.Background())
+	if got := asked.Load(); got != 4 {
+		t.Fatalf("the new proxy was asked %d times, want until it routes the domain passed on (4)", got)
 	}
 }

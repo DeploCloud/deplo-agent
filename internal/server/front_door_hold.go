@@ -260,7 +260,7 @@ func (s *Service) proxyGoingDown() {
 	var end func()
 	if !s.proxyRoutesNothing() {
 		var err error
-		if dial, end, err = standbyUp(context.Background(), s.agentDir, s.forwarders().state().AnswerPort); err != nil {
+		if dial, end, err = standbyUp(context.Background(), s.agentDir, s.routeCheck()); err != nil {
 			fmt.Fprintf(os.Stderr, "deplo-agent: no standby proxy: visitors wait for the new one (%v)\n", err)
 		}
 	}
