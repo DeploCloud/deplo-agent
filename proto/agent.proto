@@ -841,6 +841,10 @@ message DeployRequest {
   // an old unnamed volume at the same place is copied into the named one, which must not exist yet.
   // Advertised as `volumes.adopt`.
   repeated VolumeAdoption adopt_volumes = 31;
+  // A stack built from its source: only update the app's working copy at this
+  // source (git or upload), build and start nothing. Keeps a cluster member's
+  // checkout in step for a failover. Hello `deploy.compose.checkout`.
+  bool checkout_only = 32;
 }
 
 message VolumeAdoption {

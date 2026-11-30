@@ -95,6 +95,7 @@ var Capabilities = []string{
 	"deploy.ready-check",
 	"deploy.compose.source",
 	"deploy.compose.prebuilt",
+	"deploy.compose.checkout",
 	"files.source",
 	"build.auto-method",
 	"image-copy",

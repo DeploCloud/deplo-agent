@@ -107,6 +107,10 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		return
 	}
 
+	if req.GetCheckoutOnly() && req.GetBuildKind() != pb.BuildKind_BUILD_KIND_COMPOSE {
+		e.result(false, "checkout-only is for a stack built from its source", "")
+		return
+	}
 	if req.GetBuildOnly() {
 		if isStack(req) {
 			e.result(false, "build-only is not supported for a compose stack (no single image to move)", "")
@@ -123,7 +127,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		e.result(false, "create stack dir: "+err.Error(), "")
 		return
 	}
-	if !req.GetBuildOnly() && !readsCompose(req) {
+	if !req.GetBuildOnly() && !req.GetCheckoutOnly() && !readsCompose(req) {
 		warning, err := ensureTenantNetworkWarned(ctx, req.GetNetwork())
 		if err != nil {
 			e.result(false, "ensure network: "+err.Error(), "")
@@ -206,6 +210,11 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		return
 	}
 
+	if req.GetCheckoutOnly() {
+		e.log("info", "The app's source is checked out here: nothing is built or started")
+		e.result(true, "", commitSha)
+		return
+	}
 	// Read where it was built, so Deplo keeps what the image declares as a Volume (deplo.build/docs/guides/data).
 	if req.GetSourceKind() != pb.SourceKind_SOURCE_KIND_IMAGE && !isStack(req) {
 		e.imageVolumes = builtImageVolumes(ctx, imageRef)
@@ -418,7 +427,7 @@ func isStack(req *pb.DeployRequest) bool {
 
 // readsCompose: a compose deploy the control plane has not rendered yet only reads the source's file.
 func readsCompose(req *pb.DeployRequest) bool {
-	return req.GetBuildKind() == pb.BuildKind_BUILD_KIND_COMPOSE && req.GetComposeYaml() == ""
+	return req.GetBuildKind() == pb.BuildKind_BUILD_KIND_COMPOSE && req.GetComposeYaml() == "" && !req.GetCheckoutOnly()
 }
 
 // fromSource takes the materialised source on: it answers with the compose file the control plane
