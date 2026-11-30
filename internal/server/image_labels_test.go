@@ -248,3 +248,40 @@ func TestRerouteOfSomeServicesTouchesNothingElse(t *testing.T) {
 		t.Fatal("a flag passed as a service was accepted")
 	}
 }
+
+func TestPrepareStackImagesSkipsTheBuildWhenEveryImageIsHere(t *testing.T) {
+	out, bin := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\necho \"$*\" >> " + out + "/calls\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	held := map[string]bool{"deplo/shop-web:abc123": true, "deplo/shop-worker:abc123": true}
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	s.imageOps = clusterImageOps{has: func(_ context.Context, ref string) (bool, error) { return held[ref], nil }}
+	stack := "services:\n  web:\n    build: .\n    image: deplo/shop-web:abc123\n  worker:\n    build: ./w\n    image: deplo/shop-worker:abc123\n  cache:\n    image: redis:7\n"
+	base := composeBaseArgs("deplo-shop", "/s/x.yml", "", "")
+	built := func(req *pb.DeployRequest) bool {
+		_ = os.Remove(filepath.Join(out, "calls"))
+		if _, ok := s.prepareStackImages(context.Background(), req, base, &emitter{send: func(*pb.DeployEvent) error { return nil }}); !ok {
+			t.Fatal("prepareStackImages failed")
+		}
+		calls, _ := os.ReadFile(filepath.Join(out, "calls"))
+		return strings.Contains(string(calls), " build ")
+	}
+	req := &pb.DeployRequest{Slug: "shop", BuildKind: pb.BuildKind_BUILD_KIND_COMPOSE, ComposeYaml: stack}
+	if built(req) {
+		t.Fatal("every built image is here: compose build must not run")
+	}
+	if !built(&pb.DeployRequest{Slug: "shop", BuildKind: pb.BuildKind_BUILD_KIND_COMPOSE, ComposeYaml: stack, NoBuildCache: true}) {
+		t.Fatal("a build asked without cache builds")
+	}
+	delete(held, "deplo/shop-worker:abc123")
+	if !built(req) {
+		t.Fatal("one image missing: the stack builds")
+	}
+	held["deplo/shop-worker:abc123"] = true
+	if !built(&pb.DeployRequest{Slug: "shop", BuildKind: pb.BuildKind_BUILD_KIND_COMPOSE, ComposeYaml: "services:\n  web:\n    build: .\n    image: myapp:latest\n"}) {
+		t.Fatal("an image Deplo did not name is never trusted to be current")
+	}
+}
