@@ -31,9 +31,17 @@ const readyInspectTemplate = `{"id":{{json .ID}},"name":{{json .Name}},` +
 // container is the single image's container; a stack watches every container of its slug.
 func (s *Service) waitReady(ctx context.Context, req *pb.DeployRequest, container string, stack bool, since time.Time, commitSha string, e *emitter) *pb.DeployResult {
 	return s.waitReadyWith(ctx, req, stack, since, commitSha, e, func() []readySample {
-		// A stack's stand-in carries its slug too; it was judged before the live stack was touched.
-		return slices.DeleteFunc(sampleReady(ctx, req.GetSlug(), container, stack), readySample.standIn)
+		return samplesToJudge(sampleReady(ctx, req.GetSlug(), container, stack), stack)
 	})
+}
+
+// samplesToJudge drops what a deploy does not wait for. An image's container is named, its
+// stand-in included; a stack's stand-in carries its slug too, judged before the live stack was touched.
+func samplesToJudge(samples []readySample, stack bool) []readySample {
+	if !stack {
+		return samples
+	}
+	return slices.DeleteFunc(samples, readySample.standIn)
 }
 
 // waitReadyWith is waitReady over whatever containers sample returns.

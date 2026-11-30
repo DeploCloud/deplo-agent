@@ -534,3 +534,16 @@ func TestFailureHintNamesAStartThatEndsOnSuccess(t *testing.T) {
 		t.Fatalf("a crash is not a clean finish: %q", got)
 	}
 }
+
+// A single image's stand-in is the container its deploy waits for; a stack's slug also lists its own.
+func TestSamplesToJudgeKeepsTheStandInAnImageWaitsFor(t *testing.T) {
+	standIn := readySample{id: "c2", name: "deplo-web" + standInSuffix, status: "running"}
+	if got := samplesToJudge([]readySample{standIn}, false); len(got) != 1 {
+		t.Fatalf("an image's deploy lost the stand-in it waits for: %+v", got)
+	}
+	live := readySample{id: "c1", name: "deplo-web-web-1", project: "deplo-web"}
+	stackStandIn := readySample{id: "c3", name: "deplo-web_next-web-1", project: "deplo-web" + standInSuffix}
+	if got := samplesToJudge([]readySample{live, stackStandIn}, true); len(got) != 1 || got[0].id != "c1" {
+		t.Fatalf("a stack's wait kept its stand-in: %+v", got)
+	}
+}
