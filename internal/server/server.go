@@ -359,7 +359,7 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 	sweepInventoryDirs(buildTmpDir)
 	sweepInventoryDirs(filepath.Join(dataBase, "inventory"))
 	unpaused := sweepBackupHolds(filepath.Join(dataBase, "backup-holds"))
-	return &Service{
+	s := &Service{
 		unpausedAtStart: unpaused,
 		stackDir:        stackDir,
 		buildTmpDir:     buildTmpDir,
@@ -368,6 +368,9 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 		deploys:         map[string]*inflight{},
 		jobs:            map[string]*job{},
 	}
+	// Before any deploy can start, so the sweep never takes down a stand-in this run made.
+	s.sweepStandIns()
+	return s
 }
 
 // Hello is the health + identity handshake and the mandatory deploy pre-flight (PLAN P5).

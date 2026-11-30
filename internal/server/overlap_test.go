@@ -185,3 +185,17 @@ func TestCapabilities_advertisesOverlap(t *testing.T) {
 		t.Error(`Capabilities must advertise "deploy.overlap"`)
 	}
 }
+
+func TestNewTakesDownAStandInARestartLeftBehind(t *testing.T) {
+	calls := overlapDocker(t, nil, nil)
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "web.yml"), "services: {deplo-web: {image: deplo/web:1}}\n")
+	mustWrite(t, filepath.Join(dir, "web_next.yml"), "services: {deplo-web_next: {image: deplo/web:2}}\n")
+	New(dir, t.TempDir(), "/", "")
+	if callAt(calls(), standInUp, "down") < 0 || callAt(calls(), liveUp) >= 0 {
+		t.Fatalf("want only the stand-in taken down, got %q", calls())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "web_next.yml")); !os.IsNotExist(err) {
+		t.Fatal("the stand-in's stack file is still there")
+	}
+}
