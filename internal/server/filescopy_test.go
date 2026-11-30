@@ -225,3 +225,29 @@ func TestImportFiles_truncatedStreamLeavesNothing(t *testing.T) {
 		t.Errorf("a failed import must leave nothing behind, found: %v", names)
 	}
 }
+
+func TestFilesCopyCarriesTheWorkingCopy(t *testing.T) {
+	svc := New(t.TempDir(), t.TempDir(), "/", "")
+	slug := "shop"
+	mustWrite(t, filepath.Join(svc.srcDir(slug), "nginx.conf"), "worker_processes 1;\n")
+	mustWrite(t, filepath.Join(svc.filesRoot(slug), "other.txt"), "files dir\n")
+
+	ex := &fakeExportFilesStream{}
+	if err := svc.ExportFiles(&pb.ExportFilesRequest{Slug: slug, Source: true}, ex); err != nil {
+		t.Fatalf("ExportFiles: %v", err)
+	}
+	dest := New(t.TempDir(), t.TempDir(), "/", "")
+	in := []*pb.FilesChunk{{Frame: &pb.FilesChunk_Header_{Header: &pb.FilesChunk_Header{Slug: slug, WipeFirst: true, Source: true}}}}
+	in = append(in, ex.chunks...)
+	im := &fakeImportFilesStream{in: in}
+	if err := dest.ImportFiles(im); err != nil || im.result == nil || !im.result.Ok {
+		t.Fatalf("ImportFiles: %v %+v", err, im.result)
+	}
+	assertFile(t, filepath.Join(dest.srcDir(slug), "nginx.conf"), "worker_processes 1;\n")
+	if _, err := os.Stat(filepath.Join(dest.srcDir(slug), "other.txt")); !os.IsNotExist(err) {
+		t.Fatal("the files dir must not travel with the working copy")
+	}
+	if _, err := os.Stat(dest.filesRoot(slug)); !os.IsNotExist(err) {
+		t.Fatal("the working copy lands in its own folder, not the files dir")
+	}
+}

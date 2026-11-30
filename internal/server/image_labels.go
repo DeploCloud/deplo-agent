@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,9 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 		steps[1] = append(steps[1], "--pull")
 	}
 	if req.GetBuildKind() != pb.BuildKind_BUILD_KIND_COMPOSE && !stackBuilds(req.GetComposeYaml()) {
+		steps = steps[:1]
+	} else if held := s.prebuiltImages(ctx, req); len(held) > 0 {
+		e.log("info", "Using the images already on this server: "+strings.Join(held, ", "))
 		steps = steps[:1]
 	}
 	for _, args := range steps {
@@ -87,6 +91,39 @@ func stackPullArgs(req *pb.DeployRequest, base []string) []string {
 		args = append(args, "--policy", "missing")
 	}
 	return append(args, "--quiet")
+}
+
+// prebuiltImages names the images every built service of the stack runs when this server already holds
+// all of them (copied from the server that built them), so compose build is skipped. Nil means build.
+func (s *Service) prebuiltImages(ctx context.Context, req *pb.DeployRequest) []string {
+	if req.GetNoBuildCache() || req.GetPullBaseImages() {
+		return nil
+	}
+	var doc struct {
+		Services map[string]struct {
+			Build any    `yaml:"build"`
+			Image string `yaml:"image"`
+		} `yaml:"services"`
+	}
+	if yaml.Unmarshal([]byte(req.GetComposeYaml()), &doc) != nil {
+		return nil
+	}
+	var refs []string
+	for _, svc := range doc.Services {
+		if svc.Build == nil {
+			continue
+		}
+		// Only Deplo's own per-release tags: an image it did not name may be stale.
+		if validateImageRef(svc.Image) != nil {
+			return nil
+		}
+		if ok, err := s.images().has(ctx, svc.Image); err != nil || !ok {
+			return nil
+		}
+		refs = append(refs, svc.Image)
+	}
+	slices.Sort(refs)
+	return refs
 }
 
 // stackBuilds: some service has a build section; a stack of ready-made images skips `compose build`.

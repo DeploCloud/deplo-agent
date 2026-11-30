@@ -841,6 +841,10 @@ message DeployRequest {
   // an old unnamed volume at the same place is copied into the named one, which must not exist yet.
   // Advertised as `volumes.adopt`.
   repeated VolumeAdoption adopt_volumes = 31;
+  // A stack built from its source: only update the app's working copy at this
+  // source (git or upload), build and start nothing. Keeps a cluster member's
+  // checkout in step for a failover. Hello `deploy.compose.checkout`.
+  bool checkout_only = 32;
 }
 
 message VolumeAdoption {
@@ -1143,6 +1147,9 @@ message ExportFilesRequest {
   // Re-validated agent-side (validateSlug) before it is joined into a path. A
   // missing dir yields an empty archive, not an error.
   string slug = 1;
+  // The app's working copy (<stack_dir>/<slug>.src) instead of its files dir:
+  // a stack built from its source reads it at every start. Hello `files.source`.
+  bool source = 2;
 }
 
 // A framed chunk of a cross-host FILES-DIR transfer, mirroring VolumeChunk.
@@ -1154,6 +1161,8 @@ message FilesChunk {
     string slug = 1;
     // Empty the target files dir before untarring (default true for a move).
     bool wipe_first = 2;
+    // Untar into the app's working copy instead (see ExportFilesRequest.source).
+    bool source = 3;
   }
   oneof frame {
     Header header = 1;

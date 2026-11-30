@@ -18,6 +18,10 @@ func (s *Service) ExportFiles(req *pb.ExportFilesRequest, stream pb.Agent_Export
 		return fmt.Errorf("export files: %w", err)
 	}
 	root := s.filesRoot(slug)
+	if req.GetSource() {
+		root = s.srcDir(slug)
+		defer s.lockStack(slug)()
+	}
 
 	cw := &chunkWriter{send: func(b []byte) error {
 		return stream.Send(&pb.FilesChunk{Frame: &pb.FilesChunk_Data{Data: b}})
@@ -68,6 +72,11 @@ func (s *Service) ImportFiles(stream pb.Agent_ImportFilesServer) error {
 		return sendFilesResult(stream, false, fmt.Sprintf("import files: %v", err))
 	}
 	root := s.filesRoot(slug)
+	if hdr.GetSource() {
+		// The working copy of a stack built on another server: its next start reads it from here.
+		root = s.srcDir(slug)
+		defer s.lockStack(slug)()
+	}
 
 	pr, pw := io.Pipe()
 	gz, gzErr := newGunzipPump(pw)

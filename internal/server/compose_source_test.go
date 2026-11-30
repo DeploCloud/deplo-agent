@@ -273,6 +273,11 @@ func TestCapabilities_advertisesComposeSource(t *testing.T) {
 	if !containsString(Capabilities, "deploy.compose.source") {
 		t.Error(`Capabilities must advertise "deploy.compose.source"`)
 	}
+	for _, c := range []string{"deploy.compose.prebuilt", "deploy.compose.checkout", "files.source"} {
+		if !containsString(Capabilities, c) {
+			t.Errorf("Capabilities must advertise %q", c)
+		}
+	}
 }
 
 // Start and Reroute bring a source-built stack's containers up too: a link one of its services
@@ -336,4 +341,33 @@ func TestSwappablePath(t *testing.T) {
 			t.Errorf("%s: %q, want %q", raw, msg, want)
 		}
 	}
+}
+
+// A checkout-only request moves the working copy to the commit and runs nothing: no build, no start.
+func TestComposeCheckoutOnlyUpdatesTheWorkingCopy(t *testing.T) {
+	repo, sha := gitRepo(t, map[string]string{"compose.yml": "services:\n  web:\n    build: .\n", "nginx.conf": "worker_processes 1;\n"})
+	calls := dockerOnPath(t, "exit 0")
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	const slug = "deplo-agent-test-checkout"
+	var res *pb.DeployResult
+	s.runDeploy(context.Background(), &pb.DeployRequest{
+		DeployId: "checkout-1", Slug: slug, ProjectId: "prj", SourceKind: pb.SourceKind_SOURCE_KIND_GIT,
+		BuildKind: pb.BuildKind_BUILD_KIND_COMPOSE, Network: testNetwork, CheckoutOnly: true,
+		Git: &pb.GitSource{Url: "file://" + repo, Commit: sha},
+	}, &emitter{send: func(ev *pb.DeployEvent) error {
+		if r := ev.GetResult(); r != nil {
+			res = r
+		}
+		return nil
+	}})
+	if res == nil || !res.GetReady() || res.GetCommitSha() != sha {
+		t.Fatalf("result = %v", res)
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.srcDir(slug), "nginx.conf")); string(b) != "worker_processes 1;\n" {
+		t.Fatalf("working copy nginx.conf = %q", b)
+	}
+	if got := strings.Join(calls(), "\n"); strings.Contains(got, "compose") {
+		t.Fatalf("a checkout ran compose:\n%s", got)
+	}
+	s.removeStackFiles(slug)
 }
