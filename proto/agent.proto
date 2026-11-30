@@ -1143,6 +1143,9 @@ message ExportFilesRequest {
   // Re-validated agent-side (validateSlug) before it is joined into a path. A
   // missing dir yields an empty archive, not an error.
   string slug = 1;
+  // The app's working copy (<stack_dir>/<slug>.src) instead of its files dir:
+  // a stack built from its source reads it at every start. Hello `files.source`.
+  bool source = 2;
 }
 
 // A framed chunk of a cross-host FILES-DIR transfer, mirroring VolumeChunk.
@@ -1154,6 +1157,8 @@ message FilesChunk {
     string slug = 1;
     // Empty the target files dir before untarring (default true for a move).
     bool wipe_first = 2;
+    // Untar into the app's working copy instead (see ExportFilesRequest.source).
+    bool source = 3;
   }
   oneof frame {
     Header header = 1;

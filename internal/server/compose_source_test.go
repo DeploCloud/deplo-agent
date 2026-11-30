@@ -273,6 +273,11 @@ func TestCapabilities_advertisesComposeSource(t *testing.T) {
 	if !containsString(Capabilities, "deploy.compose.source") {
 		t.Error(`Capabilities must advertise "deploy.compose.source"`)
 	}
+	for _, c := range []string{"deploy.compose.prebuilt", "files.source"} {
+		if !containsString(Capabilities, c) {
+			t.Errorf("Capabilities must advertise %q", c)
+		}
+	}
 }
 
 // Start and Reroute bring a source-built stack's containers up too: a link one of its services
