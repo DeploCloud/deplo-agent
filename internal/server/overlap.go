@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -130,6 +131,16 @@ func (s *Service) standInCompose(slug string) []string {
 // standIn: the container belongs to a deploy's stand-in, by its own name or by its compose project.
 func (c readySample) standIn() bool {
 	return strings.HasSuffix(c.name, standInSuffix) || strings.HasSuffix(c.project, standInSuffix)
+}
+
+// sweepStandIns takes down the stand-ins a restart cut short: Docker brings them back with the host,
+// and beside the live app they would serve an unconfirmed release until its next deploy.
+func (s *Service) sweepStandIns() {
+	files, _ := filepath.Glob(s.stackPath("*" + standInSuffix))
+	quiet := &emitter{send: func(*pb.DeployEvent) error { return nil }}
+	for _, f := range files {
+		s.removeStandIn(strings.TrimSuffix(filepath.Base(f), standInSuffix+".yml"), quiet)
+	}
 }
 
 // removeStandIn takes the stand-in down even when the deploy was canceled. Its volumes are the app's.
