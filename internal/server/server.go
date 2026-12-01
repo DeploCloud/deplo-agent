@@ -109,6 +109,8 @@ var Capabilities = []string{
 	"host-path-copy.stack-files",
 	"control-plane.update",
 	"control-plane.update.canary",
+	// UpdateControlPlane builds and installs a commit (developer mode).
+	"control-plane.update.commit",
 	"stack.stop-services",
 	"deploy.context_stream",
 	"host.addresses",

@@ -346,7 +346,7 @@ func TestInstallerScriptRefusesABodyThatIsNotAScript(t *testing.T) {
 	installerBase = srv.URL + "/"
 	defer func() { installerBase = restore }()
 
-	if _, err := installerScript(context.Background(), dir, "0.5.0"); err == nil {
+	if _, err := installerScript(context.Background(), dir, installerURL("0.5.0")); err == nil {
 		t.Fatal("an HTML body must not be accepted as the installer")
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".deplo-update.sh")); err == nil {
@@ -364,7 +364,7 @@ func TestInstallerScriptWritesTheDownloadedScript(t *testing.T) {
 	installerBase = srv.URL + "/"
 	defer func() { installerBase = restore }()
 
-	path, err := installerScript(context.Background(), dir, "0.5.0")
+	path, err := installerScript(context.Background(), dir, installerURL("0.5.0"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -387,7 +387,7 @@ func TestInstallerScriptFallsBackToTheCopyOnDisk(t *testing.T) {
 	installerBase = "https://127.0.0.1:1/"
 	defer func() { installerBase = restore }()
 
-	path, err := installerScript(context.Background(), dir, "0.5.0")
+	path, err := installerScript(context.Background(), dir, installerURL("0.5.0"))
 	if err != nil {
 		t.Fatalf("a host that cannot reach GitHub must still update: %v", err)
 	}
@@ -408,7 +408,7 @@ func TestInstallerComesFromTheRequestedReleaseTag(t *testing.T) {
 	defer func() { installerBase = restore }()
 
 	for _, version := range []string{"0.5.0-canary.18", ""} {
-		if _, err := installerScript(context.Background(), t.TempDir(), version); err != nil {
+		if _, err := installerScript(context.Background(), t.TempDir(), installerURL(version)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -435,7 +435,7 @@ func TestInstallerScriptDoesNotWriteThroughASymlink(t *testing.T) {
 	installerBase = srv.URL + "/"
 	defer func() { installerBase = restore }()
 
-	if _, err := installerScript(context.Background(), dir, "0.5.0"); err == nil {
+	if _, err := installerScript(context.Background(), dir, installerURL("0.5.0")); err == nil {
 		t.Fatal("a symlink at the installer path must be refused")
 	}
 	if got, _ := os.ReadFile(victim); string(got) != "keep" {

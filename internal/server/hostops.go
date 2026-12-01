@@ -396,6 +396,10 @@ func installerURL(version string) string {
 	if version != "" {
 		ref = "v" + version
 	}
+	return installerAt(ref)
+}
+
+func installerAt(ref string) string {
 	return installerBase + ref + "/install.sh"
 }
 
@@ -412,29 +416,34 @@ func (s *Service) UpdateControlPlane(ctx context.Context, req *pb.UpdateControlP
 	if version != "" && !controlPlaneVersion.MatchString(version) {
 		return nil, status.Errorf(codes.InvalidArgument, "%q is not a version", version)
 	}
-	id := resolveContainer(ctx, req.GetControlPlaneHint())
-	if id == "" {
-		return &pb.UpdateControlPlaneResponse{
-			Ok: false,
-			Error: "Deplo is not running as a container on this host that the agent can see, " +
-				"so it has to be updated the way it was installed.",
-		}, nil
+	if commit := strings.TrimSpace(req.GetCommit()); commit != "" {
+		return s.updateControlPlaneFromCommit(ctx, req.GetControlPlaneHint(), version, commit)
 	}
-	dir := controlPlaneDir(ctx, id)
-	if dir == "" {
-		return &pb.UpdateControlPlaneResponse{
-			Ok:    false,
-			Error: "The agent cannot find the directory Deplo was installed in on this host.",
-		}, nil
+	dir, failure := controlPlaneInstall(ctx, req.GetControlPlaneHint())
+	if failure != "" {
+		return &pb.UpdateControlPlaneResponse{Ok: false, Error: failure}, nil
 	}
-	script, err := installerScript(ctx, dir, version)
+	script, err := installerScript(ctx, dir, installerURL(version))
 	if err != nil {
 		return &pb.UpdateControlPlaneResponse{Ok: false, Error: err.Error()}, nil
 	}
-	if err := startInstaller(script, dir, version); err != nil {
+	if err := startInstaller(script, dir, version, ""); err != nil {
 		return &pb.UpdateControlPlaneResponse{Ok: false, Error: err.Error()}, nil
 	}
 	return &pb.UpdateControlPlaneResponse{Ok: true, LogPath: controlPlaneUpdateLog}, nil
+}
+
+// controlPlaneInstall is the directory Deplo was installed in, or why the agent cannot update it.
+func controlPlaneInstall(ctx context.Context, hint string) (dir, failure string) {
+	id := resolveContainer(ctx, hint)
+	if id == "" {
+		return "", "Deplo is not running as a container on this host that the agent can see, " +
+			"so it has to be updated the way it was installed."
+	}
+	if dir = controlPlaneDir(ctx, id); dir == "" {
+		return "", "The agent cannot find the directory Deplo was installed in on this host."
+	}
+	return dir, ""
 }
 
 func controlPlaneDir(ctx context.Context, id string) string {
@@ -453,9 +462,9 @@ func controlPlaneDir(ctx context.Context, id string) string {
 	return ""
 }
 
-func installerScript(ctx context.Context, dir, version string) (string, error) {
+func installerScript(ctx context.Context, dir, src string) (string, error) {
 	path := filepath.Join(dir, ".deplo-update.sh")
-	body, err := fetchInstaller(ctx, installerURL(version))
+	body, err := fetchInstaller(ctx, src)
 	if err != nil {
 		local := filepath.Join(dir, "install.sh")
 		if _, statErr := os.Stat(local); statErr == nil {
@@ -511,7 +520,8 @@ func fetchInstaller(ctx context.Context, src string) ([]byte, error) {
 	return body, nil
 }
 
-func startInstaller(script, dir, version string) error {
+// startInstaller runs the installer detached; image, when set, is one already on this host to install.
+func startInstaller(script, dir, version, image string) error {
 	log, err := os.OpenFile(controlPlaneUpdateLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("could not open %s: %v", controlPlaneUpdateLog, err)
@@ -522,6 +532,9 @@ func startInstaller(script, dir, version string) error {
 	if version != "" {
 		env = append(env, "DEPLO_VERSION="+version)
 	}
+	if image != "" {
+		env = append(env, "DEPLO_IMAGE="+image)
+	}
 	if systemd, lookErr := exec.LookPath("systemd-run"); lookErr == nil {
 		run := []string{
 			"--collect", "--unit=" + controlPlaneUpdateUnit,
@@ -531,6 +544,9 @@ func startInstaller(script, dir, version string) error {
 		}
 		if version != "" {
 			run = append(run, "--setenv=DEPLO_VERSION="+version)
+		}
+		if image != "" {
+			run = append(run, "--setenv=DEPLO_IMAGE="+image)
 		}
 		run = append(run, "--working-directory="+dir, "/bin/bash")
 		cmd := exec.Command(systemd, append(run, args...)...)
