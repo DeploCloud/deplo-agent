@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -30,9 +31,11 @@ var hostMemTotal = func() int64 {
 var buildMemCap struct {
 	sync.Mutex
 	builds int
-	limit  int64
-	stop   chan struct{}
-	done   chan struct{}
+	// Tighter caps builds asked for; the watcher applies the lowest while any runs.
+	tighter []int64
+	limit   atomic.Int64
+	stop    chan struct{}
+	done    chan struct{}
 }
 
 var memCapUnavailable sync.Once
@@ -41,6 +44,12 @@ var memCapUnavailable sync.Once
 // memory, until release; builds running at once share one watcher. limit is 0 on a host
 // whose layout it does not know (cgroup v1, another driver), which it logs once.
 func capBuildSteps() (limit int64, release func()) {
+	return capBuildStepsAt(0)
+}
+
+// capBuildStepsAt is capBuildSteps with a tighter cap when max is below 75% of the host's memory.
+// ponytail: steps cannot be told apart, so another build running meanwhile gets the tighter cap too.
+func capBuildStepsAt(max int64) (limit int64, release func()) {
 	c := &buildMemCap
 	c.Lock()
 	defer c.Unlock()
@@ -56,18 +65,38 @@ func capBuildSteps() (limit int64, release func()) {
 			}
 			return 0, func() {}
 		}
-		c.limit, c.stop, c.done = limit, make(chan struct{}), make(chan struct{})
-		go watchBuildSteps(dir, c.limit, stepCgroups(dir), c.stop, c.done)
+		c.limit.Store(limit)
+		c.stop, c.done = make(chan struct{}), make(chan struct{})
+		go watchBuildSteps(dir, &c.limit, stepCgroups(dir), c.stop, c.done)
 	}
 	c.builds++
-	return c.limit, func() {
+	if max > 0 {
+		c.tighter = append(c.tighter, max)
+		relimitBuildSteps()
+	}
+	return c.limit.Load(), func() {
 		c.Lock()
 		defer c.Unlock()
+		if max > 0 {
+			i := slices.Index(c.tighter, max)
+			c.tighter = slices.Delete(c.tighter, i, i+1)
+			relimitBuildSteps()
+		}
 		if c.builds--; c.builds == 0 {
 			close(c.stop)
 			<-c.done
 		}
 	}
+}
+
+// relimitBuildSteps applies the lowest cap a running build asked for, else 75% of RAM; c is held.
+func relimitBuildSteps() {
+	c := &buildMemCap
+	limit := hostMemTotal() * 3 / 4
+	if len(c.tighter) > 0 {
+		limit = min(limit, slices.Min(c.tighter))
+	}
+	c.limit.Store(limit)
 }
 
 func buildCapLayout(dir string) string {
@@ -89,7 +118,7 @@ func buildCapLayout(dir string) string {
 }
 
 // watchBuildSteps caps each step cgroup missing from seen, the ones already there being no build of this agent's.
-func watchBuildSteps(dir string, limit int64, seen map[string]bool, stop <-chan struct{}, done chan<- struct{}) {
+func watchBuildSteps(dir string, limit *atomic.Int64, seen map[string]bool, stop <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
@@ -103,7 +132,7 @@ func watchBuildSteps(dir string, limit int64, seen map[string]bool, stop <-chan 
 		for name := range now {
 			if !seen[name] {
 				path := filepath.Join(dir, name)
-				_ = writeCgroupFile(filepath.Join(path, "memory.max"), strconv.FormatInt(limit, 10))
+				_ = writeCgroupFile(filepath.Join(path, "memory.max"), strconv.FormatInt(limit.Load(), 10))
 				_ = writeCgroupFile(filepath.Join(path, "memory.oom.group"), "1")
 			}
 		}

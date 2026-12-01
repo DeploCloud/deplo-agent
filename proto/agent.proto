@@ -2405,6 +2405,10 @@ message UpdateControlPlaneRequest {
   // resolves as the latest release. MAJOR.MINOR.PATCH, refused otherwise: it
   // becomes an environment variable for a script that runs as root.
   string version = 2;
+  // A full commit SHA of DeploCloud/deplo to build on this host and install as
+  // `version` instead of pulling a release image (developer mode). Hello
+  // capability "control-plane.update.commit".
+  string commit = 3;
 }
 
 message UpdateControlPlaneResponse {
