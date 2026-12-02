@@ -20,6 +20,23 @@ const selfUninstallGrace = 750 * time.Millisecond
 
 var agentUnitPath = "/etc/systemd/system/deplo-agent.service"
 
+// The boot unit an agent with clusters installed; this one removes it.
+const proxyHoldUnit = "deplo-proxy-hold.service"
+
+var proxyHoldUnitPath = "/etc/systemd/system/" + proxyHoldUnit
+
+// DropProxyHold removes the proxy-hold boot unit an earlier agent left, once.
+func DropProxyHold() {
+	if _, err := os.Stat(proxyHoldUnitPath); err != nil {
+		return
+	}
+	ctx := context.Background()
+	_ = runSystemctl(ctx, "disable", proxyHoldUnit)
+	if err := os.Remove(proxyHoldUnitPath); err == nil {
+		_ = runSystemctl(ctx, "daemon-reload")
+	}
+}
+
 var runSystemctl = func(ctx context.Context, args ...string) error {
 	path, err := exec.LookPath("systemctl")
 	if err != nil {

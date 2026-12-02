@@ -8,8 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/DeploCloud/deplo-agent/internal/dnszone"
+	"time"
 )
 
 // realDockerEnv opts a run into the tests that drive a real Docker daemon. CI sets it; nobody sets it by accident.
@@ -19,10 +18,6 @@ const realDockerEnv = "DEPLO_AGENT_TEST_REAL_DOCKER"
 // Without the opt-in every docker call of the package is aimed at a socket that does not exist, so a test that
 // forgot its fake reaches no daemon: this suite has destroyed live state on a production host before.
 func TestMain(m *testing.M) {
-	// The test binary is also the cluster's name server process, as the agent's binary is.
-	if len(os.Args) > 1 && os.Args[1] == "dns" {
-		os.Exit(dnszone.Main(os.Stdin, os.Stdout, os.Stderr))
-	}
 	if len(os.Args) > 1 && os.Args[1] == "stage-sync" {
 		os.Exit(StageSync(os.Args[2:], os.Stdout, os.Stderr))
 	}
@@ -83,4 +78,22 @@ func dockerOnPath(t *testing.T, body string) func() []string {
 		b, _ := os.ReadFile(logf)
 		return strings.Split(strings.TrimSpace(string(b)), "\n")
 	}
+}
+
+func waitWithin(t *testing.T, within time.Duration, what string, ok func() bool) {
+	t.Helper()
+	end := time.Now().Add(within)
+	for !ok() {
+		if time.Now().After(end) {
+			t.Fatalf("waited %s for %s", within, what)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func agentBinaryAt(t *testing.T, path string) {
+	t.Helper()
+	was := captureExe
+	captureExe = func() (string, error) { return path, nil }
+	t.Cleanup(func() { captureExe = was })
 }

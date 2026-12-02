@@ -28,7 +28,7 @@ func composeBaseArgs(project, stackFile, envFile, projectDir string) []string {
 func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest, base []string, e *emitter) ([]string, bool) {
 	env := dockerConfigEnv(req)
 	steps := [][]string{
-		stackPullArgs(req, base),
+		stackPullArgs(base),
 		append(append([]string{}, base...), "build",
 			"--build-arg", "BUILDKIT_CACHE_MOUNT_NS="+s.cacheNamespace(req.GetSlug())),
 	}
@@ -77,20 +77,8 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 	return images, true
 }
 
-// failoverPrefix names the deploy a failover start runs (see startFromBundle).
-const failoverPrefix = "failover-"
-
-func isFailoverDeploy(req *pb.DeployRequest) bool {
-	return strings.HasPrefix(req.GetDeployId(), failoverPrefix)
-}
-
-// stackPullArgs: a failover start uses what the server already holds, and asks the registry only for an image it lacks.
-func stackPullArgs(req *pb.DeployRequest, base []string) []string {
-	args := append(append([]string{}, base...), "pull", "--ignore-buildable")
-	if isFailoverDeploy(req) {
-		args = append(args, "--policy", "missing")
-	}
-	return append(args, "--quiet")
+func stackPullArgs(base []string) []string {
+	return append(append([]string{}, base...), "pull", "--ignore-buildable", "--quiet")
 }
 
 // prebuiltImages names the images every built service of the stack runs when this server already holds
@@ -117,7 +105,7 @@ func (s *Service) prebuiltImages(ctx context.Context, req *pb.DeployRequest) []s
 		if validateImageRef(svc.Image) != nil {
 			return nil
 		}
-		if ok, err := s.images().has(ctx, svc.Image); err != nil || !ok {
+		if ok, err := imageHeld(ctx, svc.Image); err != nil || !ok {
 			return nil
 		}
 		refs = append(refs, svc.Image)
@@ -241,4 +229,13 @@ func sortStrings(a []string) {
 			a[j], a[j-1] = a[j-1], a[j]
 		}
 	}
+}
+
+// imageHeld says whether this host has an image; tests replace it.
+var imageHeld = func(ctx context.Context, ref string) (bool, error) {
+	res, err := dockercli.Run(ctx, 30*time.Second, "image", "inspect", "--format", "{{.Id}}", ref)
+	if err != nil {
+		return false, err
+	}
+	return res.Code == 0, nil
 }

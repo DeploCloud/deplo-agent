@@ -128,31 +128,6 @@ func TestTraefikConfig_bringsThePreviousFileBackAsAnyStart(t *testing.T) {
 	}
 }
 
-// c51: a member's proxy got a file without the routes of the domains it passes on, as Deplo misread its agent as too
-// old, and answered 404 to every App for 54 s. While it is a member passing some on, such a file is refused.
-func TestTraefikConfig_keepsTheRoutesOfTheDomainsAMemberPassesOn(t *testing.T) {
-	const with = "services:\n  traefik:\n    image: traefik\n    volumes: [./answers.yml:/deplo-dynamic/deplo-answers.yml:ro]\n"
-	const without = "services:\n  traefik:\n    image: traefik\n"
-	svc, path := serviceWithTraefik(t, with)
-	applied := 0
-	svc.traefikApply = func(context.Context, string, bool) error { applied++; return nil }
-	svc.forwarders().st.Answers = []answer{{AppID: "app_1", Routes: &answerRoutes{TCP: &answerTCP{Routers: map[string]answerTCPRouter{
-		"r": {Rule: "HostSNI(`a.example.com`)"}}}}}}
-	svc.clusterMember().st.Member = true
-	res, err := svc.TraefikConfig(context.Background(), &pb.TraefikConfigRequest{ComposeYaml: without})
-	if err != nil || res.GetOk() || applied != 0 || readFileOrEmpty(path) != with {
-		t.Fatalf("ok %v, %d applied, file now %q: want the current file kept", res.GetOk(), applied, readFileOrEmpty(path))
-	}
-	if !strings.Contains(res.GetError(), "passes on 1 domains") {
-		t.Fatalf("error %q", res.GetError())
-	}
-	// A server that left its cluster takes the routes out.
-	svc.clusterMember().st.Member = false
-	if res, _ := svc.TraefikConfig(context.Background(), &pb.TraefikConfigRequest{ComposeYaml: without}); !res.GetOk() || readFileOrEmpty(path) != without {
-		t.Fatalf("after leaving: ok %v, file %q", res.GetOk(), readFileOrEmpty(path))
-	}
-}
-
 // The happy path: the file is replaced, a backup of the outgoing config is kept, and the answer carries what landed on disk.
 func TestTraefikConfigWritesAndKeepsABackup(t *testing.T) {
 	const original = "services:\n  traefik:\n    image: traefik:v3.7\n"
@@ -440,26 +415,5 @@ func TestInstallerScriptDoesNotWriteThroughASymlink(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(victim); string(got) != "keep" {
 		t.Fatalf("the symlink target was overwritten: %q", got)
-	}
-}
-
-// A proxy that does not mount the answers' routes file gets none beside its stack; one that does finds it.
-func TestTraefikConfigWritesTheRoutesFileOnlyForAProxyThatMountsIt(t *testing.T) {
-	for name, tc := range map[string]struct {
-		compose string
-		want    bool
-	}{
-		"a proxy outside the feature": {"services:\n  traefik:\n    image: traefik\n", false},
-		"a proxy that answers":        {"services:\n  traefik:\n    volumes:\n      - ./answers.yml:/deplo-dynamic/deplo-answers.yml:ro\n", true},
-	} {
-		dir := t.TempDir()
-		compose := filepath.Join(dir, "docker-compose.yml")
-		if err := os.WriteFile(compose, []byte(tc.compose), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		got := mountsAnswerRoutes(compose)
-		if got != tc.want {
-			t.Errorf("%s: mounts the routes file %v", name, got)
-		}
 	}
 }
