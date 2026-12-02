@@ -122,8 +122,8 @@ func syncTree(src, dst string, since time.Time) (files int, bytes int64, err err
 
 type syncer struct {
 	since time.Time
-	// gentle writes in synced steps: a first copy of 2 GB at page-cache speed left a 1-core server unable to renew
-	// its lease (eu, 24 Nov 2026), and its writeback stalled every server on the same disk for 20 s.
+	// gentle writes in synced steps: a first copy of 2 GB at page-cache speed stalled every server on the same disk
+	// for 20 s (eu, 24 Nov 2026).
 	gentle bool
 	files  int
 	bytes  int64

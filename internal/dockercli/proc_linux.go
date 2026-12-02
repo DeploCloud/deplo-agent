@@ -18,8 +18,8 @@ var (
 
 func init() { cliGroup.Store(-1) }
 
-// UseCgroup starts every later docker and git child in the cgroup at dir, so what they spend yields to the agent's
-// leases (c39: a recreated proxy's docker commands took half of a one-core leader's CPU, renewals came 2.2 s apart).
+// UseCgroup starts every later docker and git child in the cgroup at dir, so what they spend yields to the agent
+// (c39: a recreated proxy's docker commands took half of a one-core server's CPU).
 // A cgroup a child cannot be started in is not used.
 func UseCgroup(dir string) bool {
 	f, err := os.Open(dir)

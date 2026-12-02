@@ -86,7 +86,6 @@ func (s *Service) StartProxyResync(ctx context.Context) {
 		w.unknown(time.Now())
 	}
 	go func() {
-		s.afterStart(ctx)
 		s.removeCopiers()
 		first := true
 		for ctx.Err() == nil {

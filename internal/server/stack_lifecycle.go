@@ -34,7 +34,6 @@ func (s *Service) StopStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRes
 	defer s.lockStack(slug)()
 	res, err := dockercli.Run(ctx, time.Minute, s.composeCtl(slug, append([]string{"stop"}, services...)...)...)
 	if err == nil && res.Code == 0 {
-		s.writerStopped(ctx, slug, services)
 		return &pb.StackResult{Ok: true}, nil
 	}
 	// A single-image app has no compose service to name, so its fallback is the stack's own container.
@@ -43,7 +42,6 @@ func (s *Service) StopStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRes
 	}
 	r2, err2 := dockercli.Run(ctx, 30*time.Second, "stop", "deplo-"+slug)
 	if err2 == nil && r2.Code == 0 {
-		s.writerStopped(ctx, slug, nil)
 		return &pb.StackResult{Ok: true}, nil
 	}
 	return &pb.StackResult{Ok: false, Error: stackFailure(res, err, r2, err2)}, nil
@@ -55,18 +53,8 @@ func (s *Service) StartStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRe
 	if err := validateSlug(slug); err != nil {
 		return nil, err
 	}
-	done, ok := s.lockToStart(slug)
-	if !ok {
-		return nil, status.Error(codes.FailedPrecondition, awaitingLeader)
-	}
-	res, err := s.startLocked(ctx, slug)
-	if done() {
-		return nil, status.Error(codes.FailedPrecondition, awaitingLeader)
-	}
-	if err == nil && res.GetOk() {
-		s.supervision().cleared(slug)
-	}
-	return res, err
+	defer s.lockStack(slug)()
+	return s.startLocked(ctx, slug)
 }
 
 // startLocked is StartStack for a caller that holds the stack's lock.
@@ -99,20 +87,8 @@ func (s *Service) DestroyStack(ctx context.Context, ref *pb.StackRef) (*pb.Stack
 	if err := validateSlug(slug); err != nil {
 		return nil, err
 	}
-	if ref.GetRemoveVolumes() || ref.GetDropSetAside() || len(ref.GetReclaimVolumes()) > 0 {
-		s.endLeftSave(slug)
-	}
 	defer s.lockStack(slug)()
-	res, err := s.destroyStack(ctx, ref)
-	if err == nil && ref.GetDropSetAside() {
-		if left := dropSetAside(ctx, setAsideRun, slug, ref.GetReclaimVolumes()); left != "" {
-			res = &pb.StackResult{Ok: false, Error: strings.TrimPrefix(res.GetError()+"; "+left, "; ")}
-		}
-	}
-	if err == nil && res.GetOk() {
-		s.supervision().forget(slug)
-	}
-	return res, err
+	return s.destroyStack(ctx, ref)
 }
 
 // destroyStack is DestroyStack for a caller that already holds the stack's lock.
@@ -219,16 +195,8 @@ func (s *Service) Reroute(ctx context.Context, req *pb.RerouteRequest) (*pb.Stac
 		return &pb.StackResult{Ok: false, Error: fmt.Sprintf("this app was still paused by a backup after %s: %v", spoken(appGateWait), gerr)}, nil
 	}
 	defer leave()
-	done, ok := s.lockToStart(slug)
-	if !ok {
-		return nil, status.Error(codes.FailedPrecondition, awaitingLeader)
-	}
-	res, err := s.rerouteLocked(ctx, req)
-	if done() {
-		return nil, status.Error(codes.FailedPrecondition, awaitingLeader)
-	}
-	s.writerRedeployed(ctx, slug)
-	return res, err
+	defer s.lockStack(slug)()
+	return s.rerouteLocked(ctx, req)
 }
 
 // composeServiceName is what compose accepts as a service's name.
@@ -282,8 +250,6 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	if err := s.stripSourceLinks(slug); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
 	}
-	// Its visitors here wait for the new containers rather than meet the old ones going (c40).
-	defer s.forwarders().recreating(s.leaseGuard().appOf(slug))()
 	if only := req.GetServices(); len(only) > 0 {
 		for _, svc := range only {
 			if !composeServiceName.MatchString(svc) {
@@ -321,29 +287,5 @@ func (s *Service) ReadStack(ctx context.Context, ref *pb.StackRef) (*pb.ReadStac
 	if contents, err := os.ReadFile(s.stackPath(ref.GetSlug())); err == nil {
 		out.Exists, out.Yaml = true, string(contents)
 	}
-	// Which copy of a moved stack's data is newer is the one whose containers ran last.
-	if cs, err := listStackContainers(ctx, ref.GetSlug()); err == nil {
-		out.LastRanMs, out.Running = lastRan(cs, time.Now())
-	}
 	return out, nil
-}
-
-// listStackContainers is a var so a test answers without Docker.
-var listStackContainers = listWriterContainers
-
-// lastRan is when a container of the stack last ran: now while one runs, else the latest exit; 0 with none.
-func lastRan(cs []writerContainer, now time.Time) (int64, bool) {
-	var at time.Time
-	for _, c := range cs {
-		if c.State == "running" || c.State == "restarting" || c.State == "paused" {
-			return now.UnixMilli(), true
-		}
-		if c.FinishedAt.After(at) {
-			at = c.FinishedAt
-		}
-	}
-	if at.IsZero() {
-		return 0, false
-	}
-	return at.UnixMilli(), false
 }
