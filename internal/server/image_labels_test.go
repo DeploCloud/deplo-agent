@@ -258,7 +258,9 @@ func TestPrepareStackImagesSkipsTheBuildWhenEveryImageIsHere(t *testing.T) {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	held := map[string]bool{"deplo/shop-web:abc123": true, "deplo/shop-worker:abc123": true}
 	s := New(t.TempDir(), t.TempDir(), "/", "")
-	s.imageOps = clusterImageOps{has: func(_ context.Context, ref string) (bool, error) { return held[ref], nil }}
+	was := imageHeld
+	imageHeld = func(_ context.Context, ref string) (bool, error) { return held[ref], nil }
+	t.Cleanup(func() { imageHeld = was })
 	stack := "services:\n  web:\n    build: .\n    image: deplo/shop-web:abc123\n  worker:\n    build: ./w\n    image: deplo/shop-worker:abc123\n  cache:\n    image: redis:7\n"
 	base := composeBaseArgs("deplo-shop", "/s/x.yml", "", "")
 	built := func(req *pb.DeployRequest) bool {

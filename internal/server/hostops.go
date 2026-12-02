@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -195,10 +194,6 @@ func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigReques
 		if strings.TrimSpace(yaml) == "" {
 			return &pb.TraefikConfigResponse{Ok: false, Error: "no Traefik configuration was sent"}, nil
 		}
-		if msg := s.dropsPassedDomains(path, yaml); msg != "" {
-			fmt.Fprintf(os.Stderr, "deplo-agent: a proxy configuration was refused: %s\n", msg)
-			return &pb.TraefikConfigResponse{Ok: false, Error: msg, ComposeYaml: readFileOrEmpty(path)}, nil
-		}
 		if err := os.Rename(path, path+".bak"); err != nil {
 			return &pb.TraefikConfigResponse{
 				Ok:    false,
@@ -216,12 +211,12 @@ func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigReques
 		_ = os.Chmod(path+".bak", 0o600)
 	}
 
-	if _, err := s.startProxy(ctx, path, req.GetRestartOnly()); err != nil {
+	if err := s.startProxy(ctx, path, req.GetRestartOnly()); err != nil {
 		if !req.GetRestartOnly() {
 			if rerr := os.Rename(path+".bak", path); rerr == nil {
 				// Like any start: under the start lock, with the store merged.
 				fmt.Fprintf(os.Stderr, "deplo-agent: the proxy did not start with its new configuration (%v): the previous one is back\n", err)
-				if _, rerr := s.startProxy(ctx, path, false); rerr != nil {
+				if rerr := s.startProxy(ctx, path, false); rerr != nil {
 					fmt.Fprintf(os.Stderr, "deplo-agent: the previous proxy configuration did not start either: %v\n", rerr)
 				}
 			}
@@ -238,7 +233,6 @@ func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigReques
 }
 
 func (s *Service) applyTraefik(ctx context.Context, path string, restartOnly bool) error {
-	defer s.proxyBack()
 	if s.traefikApply != nil {
 		return s.traefikApply(ctx, path, restartOnly)
 	}
@@ -246,7 +240,6 @@ func (s *Service) applyTraefik(ctx context.Context, path string, restartOnly boo
 }
 
 func (s *Service) bringUpTraefik(ctx context.Context, path string, restartOnly bool) error {
-	s.proxyGoingDown()
 	if restartOnly {
 		res, err := dockercli.Run(ctx, 90*time.Second, "restart", traefikContainer)
 		if err != nil {
@@ -255,67 +248,26 @@ func (s *Service) bringUpTraefik(ctx context.Context, path string, restartOnly b
 		if res.Code != 0 {
 			return fmt.Errorf("could not restart Traefik: %s", firstLine(res.Stderr))
 		}
-		s.newProxyWeight(ctx)
-		s.challenge().rebind()
-		s.newProxyRoutes(ctx)
+		proxyFirst(ctx, traefikContainer)
 		return nil
 	}
-	// A proxy that mounts the routes file of its answers (ADR-0048) finds one: docker would make a missing one a
-	// directory. One that does not is left without it.
-	if p := filepath.Join(filepath.Dir(path), answerRoutesFile); mountsAnswerRoutes(path) && !regularFile(p) {
-		_ = os.WriteFile(p, []byte("{}\n"), 0o600)
+	// The old proxy refuses every new visitor while it drains: 3 s, not Docker's 10.
+	res, err := dockercli.Run(ctx, 180*time.Second,
+		"compose", "-f", path, "up", "-d", "--force-recreate", "--remove-orphans", "--timeout", "3")
+	if err != nil {
+		return fmt.Errorf("could not apply the Traefik configuration: %v", err)
 	}
-	// So does one whose certificate checks go through this agent (ADR-0049): its secret exists before it starts.
-	if raw, err := os.ReadFile(path); err == nil && strings.Contains(string(raw), challengeSecretFile) {
-		if err := ensureChallengeSecret(filepath.Join(filepath.Dir(path), challengeSecretFile)); err != nil {
-			return fmt.Errorf("could not make the proxy's certificate check secret: %v", err)
-		}
+	if res.Code != 0 {
+		return fmt.Errorf("could not apply the Traefik configuration: %s", firstLine(res.Stderr))
 	}
-	// The agent holds new visitors meanwhile, so the old proxy drains only what it carries: 1 s (c39: 3 s, c41: 1).
-	// Only the proxy is recreated: the standby answering meanwhile reads its routes through the socket proxy (c43).
-	for _, args := range traefikUpArgs(path, proxyService(ctx)) {
-		res, err := dockercli.Run(ctx, 180*time.Second, args...)
-		if err != nil {
-			return fmt.Errorf("could not apply the Traefik configuration: %v", err)
-		}
-		if res.Code != 0 {
-			return fmt.Errorf("could not apply the Traefik configuration: %s", firstLine(res.Stderr))
-		}
-		s.newProxyWeight(ctx)
-	}
+	// The new proxy comes level with the agent on the CPU at once (c43: 3.6 s to its routes on one core).
+	proxyFirst(ctx, traefikContainer)
 	for _, n := range dockercli.DeploNetworks(ctx) {
 		if err := dockercli.ConnectNetwork(ctx, n, traefikContainer); err != nil {
 			return fmt.Errorf("could not reconnect Traefik to %s: %v", n, err)
 		}
 	}
-	s.challenge().rebind()
-	s.newProxyRoutes(ctx)
 	return nil
-}
-
-// traefikUpArgs recreates the proxy's own service, then brings up what else the file holds as compose sees fit;
-// with no service known, everything is recreated at once.
-func traefikUpArgs(path, service string) [][]string {
-	up := []string{"compose", "-f", path, "up", "-d"}
-	if service == "" {
-		return [][]string{append(up, "--force-recreate", "--remove-orphans", "--timeout", "1")}
-	}
-	return [][]string{
-		append(slices.Clone(up), "--force-recreate", "--no-deps", "--timeout", "1", service),
-		append(slices.Clone(up), "--remove-orphans", "--timeout", "1"),
-	}
-}
-
-// proxyService is the compose service the running proxy is, empty when none runs.
-func proxyService(ctx context.Context) string {
-	res, err := dockercli.Run(ctx, 10*time.Second, "inspect", "--format", `{{index .Config.Labels "com.docker.compose.service"}}`, traefikContainer)
-	if err != nil || res.Code != 0 {
-		return ""
-	}
-	if s := strings.TrimSpace(res.Stdout); fwdService.MatchString(s) {
-		return s
-	}
-	return ""
 }
 
 // RestartControlPlane bounces the container the Deplo panel runs in on this host.
@@ -569,39 +521,4 @@ func startInstaller(script, dir, version, image string) error {
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
-}
-
-func regularFile(path string) bool {
-	st, err := os.Stat(path)
-	return err == nil && st.Mode().IsRegular()
-}
-
-// mountsAnswerRoutes says whether the proxy's stack file names the routes file of its answers.
-func mountsAnswerRoutes(compose string) bool {
-	raw, err := os.ReadFile(compose)
-	return err == nil && namesAnswerRoutes(string(raw))
-}
-
-func namesAnswerRoutes(yaml string) bool { return strings.Contains(yaml, "./"+answerRoutesFile+":") }
-
-// dropsPassedDomains says why yaml may not replace the proxy's file: it takes away the routes of the domains this
-// member passes on (c51: a new member's proxy answered 404 to every App for 54 s). Empty when it may.
-func (s *Service) dropsPassedDomains(path, yaml string) string {
-	if namesAnswerRoutes(yaml) || !mountsAnswerRoutes(path) {
-		return ""
-	}
-	m := s.clusterMember()
-	m.mu.Lock()
-	member := m.st.Member
-	m.mu.Unlock()
-	n := 0
-	for _, a := range s.forwarders().state().Answers {
-		if a.Routes != nil {
-			n += len(a.Routes.hosts())
-		}
-	}
-	if !member || n == 0 {
-		return ""
-	}
-	return fmt.Sprintf("this server passes on %d domains of its cluster, and this proxy configuration has no route for them: it would answer 404 to every one, so the current one stays", n)
 }

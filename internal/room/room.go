@@ -35,9 +35,6 @@ func (e noRoom) Error() string {
 	return fmt.Sprintf("%s has %s free, too little to go on with this copy and %s", who, Human(e.free), Marker)
 }
 
-// Refuse is a copy of need bytes that another server, as who, has no room for.
-func Refuse(who string, free, need int64) error { return noRoom{who: who, free: free, need: need} }
-
 func (noRoom) Is(target error) bool { return target == ErrNoRoom }
 
 // Fits says whether need more bytes leave a tenth of the disk free; an unknown disk always fits.

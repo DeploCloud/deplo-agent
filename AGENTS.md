@@ -19,24 +19,9 @@ control plane never touches a Docker socket; everything host-coupled arrives her
 - `internal/link/` - the agent link: the WebSocket the agent opens to its panel and serves gRPC on.
   The panel's door holds the mTLS session and pins this agent's key (deplo ADR-0050); a link it closes with
   4003 means another machine uses this identity, noted as `identity-in-use` for `install-agent.sh`.
-- `internal/mesh/` - the cluster's private network (ADR-0047): WireGuard in userspace on its own network
-  stack, a transport that takes a direct UDP path when a peer proves one and a relay stream when none
-  answers. It never touches the host's interfaces, routes or firewall. `internal/server/cluster_mesh.go`
-  runs it (`SetClusterNetwork`) and opens the leader's door onto it.
-- `internal/clusterlink/` - a cluster party's side of the relay (ADR-0044): dials out, never listens.
-  **Three hand-kept copies** live here and in `deplo-cluster`: `party.go` (`internal/party`), `wire/`
-  (`internal/wire`) and `lease/` (`internal/lease`). Change both sides in one go, new fields with
-  `omitempty`; `copies_test.go` fails when they drift and a `deplo-cluster` checkout sits beside this repo.
 - `internal/capture/` - the deployment screenshot browser (see below).
-- `internal/dnszone/` - the cluster's name server (ADR-0049): `deplo-agent dns`, started by `internal/server/cluster_zone.go`
-  as `nobody`, chrooted and on a network of its own, fed only the answer table over stdin. The agent binds port 53 and
-  decides the majority; the process only answers. CI runs its lockdown test as root and fuzzes its packet path.
-  Phase 2: the location table (`geo.go`, built by the panel's release from DB-IP) reaches the process as a descriptor
-  opened for reading, never a path; `testdata/geo-table.golden.bin` is the panel's own reduction and must keep parsing.
-  Phase 3: the proxy's DNS-01 checks call `internal/server/dns_challenge.go`, which listens inside the proxy's own network
-  and asks a secret only the proxy reads; the TXT goes to every member over the private network (`cluster_zone_cert.go`),
-  which takes it only from the member Deplo names as that check's owner. CI runs that listener's test as root.
-- `proto/agent.proto` - the wire contract, owned here.
+- `proto/agent.proto` - the wire contract, owned here. Its cluster RPCs live on the `cluster` branch; here they
+  answer Unimplemented.
 - `gen/` - generated. Never hand-edit; `make proto` owns it.
 
 ## Comments

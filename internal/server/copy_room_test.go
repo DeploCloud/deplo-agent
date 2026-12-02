@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,8 +12,6 @@ import (
 	"time"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/clusterlink/lease"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"github.com/DeploCloud/deplo-agent/internal/room"
 )
 
@@ -76,28 +73,6 @@ func TestWriteStoreFile_aPartialFromARunThatEndedGoesFirst(t *testing.T) {
 	}
 }
 
-// The member whose disk holds the backups says its room; a set-aside copy that does not fit is never read.
-func TestLeft_aCopyThatDoesNotFitIsKeptWhereItIs(t *testing.T) {
-	p := newLeftPair(t)
-	p.told(lease.Store{From: p.fpA, ObjectKey: leftKey})
-	fullDisk(t, 3<<30, 10<<30)
-	was := leftVolumeBytes
-	leftVolumeBytes = func(context.Context, string) int64 { return 2<<30 + 1 }
-	t.Cleanup(func() { leftVolumeBytes = was })
-	_, err := p.save()
-	if !errors.Is(err, room.ErrNoRoom) || !strings.Contains(err.Error(), "the server that holds the backups has 3.0 GB free, too little for this copy (about 2.0 GB)") {
-		t.Fatalf("saved with no room: %v", err)
-	}
-	eventually(t, "b to keep nothing of it", func() bool { return len(p.stored(t)) == 0 })
-	if all := strings.Join(p.argv(), "\n"); strings.Contains(all, "tar -C /v") {
-		t.Fatal("a read the volume though b had no room for it")
-	}
-	leftVolumeBytes = func(context.Context, string) int64 { return 2 << 30 }
-	if _, err := p.save(); err != nil {
-		t.Fatalf("a copy that fits: %v", err)
-	}
-}
-
 func TestStageSync_aCopyOnTheAppsDiskStopsAtATenthFree(t *testing.T) {
 	fullDisk(t, 1<<30+4<<20, 10<<30)
 	src, dst := t.TempDir(), t.TempDir()
@@ -107,34 +82,6 @@ func TestStageSync_aCopyOnTheAppsDiskStopsAtATenthFree(t *testing.T) {
 		if !errors.Is(err, room.ErrNoRoom) {
 			t.Fatalf("gentle=%v: %v", gentle, err)
 		}
-	}
-}
-
-func TestSetAside_aCopyThatDoesNotFitIsRefusedAndItsVolumeGoes(t *testing.T) {
-	from, to := t.TempDir(), t.TempDir()
-	mustWrite(t, filepath.Join(from, "data"), strings.Repeat("x", 4096))
-	fullDisk(t, 1<<30+1024, 10<<30)
-	var calls []string
-	run := func(_ context.Context, _ time.Duration, args ...string) (dockercli.Result, error) {
-		calls = append(calls, strings.Join(args, " "))
-		switch {
-		case args[0] == "volume" && args[1] == "inspect" && len(args) > 2 && args[2] == "--format":
-			if strings.Contains(args[len(args)-1], "aside") {
-				return dockercli.Result{Stdout: to}, nil
-			}
-			return dockercli.Result{Stdout: from}, nil
-		case args[0] == "volume" && args[1] == "inspect":
-			return dockercli.Result{Code: 1}, nil
-		}
-		return dockercli.Result{}, nil
-	}
-	_, err := setAside(context.Background(), run, "web", []string{"deplo-web_data"}, "", time.Now())
-	if !errors.Is(err, room.ErrNoRoom) {
-		t.Fatalf("set aside with no room: %v", err)
-	}
-	all := strings.Join(calls, "\n")
-	if strings.Contains(all, "cp -a") || !strings.Contains(all, "volume rm deplo-web_data-aside-") {
-		t.Fatalf("docker was asked:\n%s", all)
 	}
 }
 
