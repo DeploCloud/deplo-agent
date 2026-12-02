@@ -808,3 +808,207 @@ func TestReplica_aReceiverThatStopsEndsItsSenderWithoutAnError(t *testing.T) {
 		t.Fatal("the sender still sends to a receiver that stopped")
 	}
 }
+
+// cutProxy joins the receiver to the sender's listener and, once cut, forwards nothing either way and closes
+// nothing: a cut inside the cluster's own network, where the stream stalls without an error.
+func cutProxy(t *testing.T, to string) (addr string, cut func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var off atomic.Bool
+	var conns []net.Conn
+	var mu sync.Mutex
+	t.Cleanup(func() {
+		ln.Close()
+		off.Store(false)
+		mu.Lock()
+		for _, c := range conns {
+			c.Close()
+		}
+		mu.Unlock()
+	})
+	fwd := func(dst, src net.Conn) {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := src.Read(buf)
+			for off.Load() {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if n > 0 {
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		a, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		b, err := net.Dial("tcp", to)
+		if err != nil {
+			a.Close()
+			return
+		}
+		mu.Lock()
+		conns = append(conns, a, b)
+		mu.Unlock()
+		go fwd(a, b)
+		go fwd(b, a)
+	}()
+	return ln.Addr().String(), func() { off.Store(true) }
+}
+
+// c51: a copy cut 20 s inside the cluster's network left no line on either side and was made again 74 s later. Both
+// ends of a stream that brings nothing for StallAfter end it, saying so.
+func TestReplica_aStalledStreamEndsOnBothSides(t *testing.T) {
+	was, wasProbe := StallAfter, ProbeEvery
+	StallAfter, ProbeEvery = 300*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { StallAfter, ProbeEvery = was, wasProbe })
+	src := t.TempDir()
+	putWhole(t, filepath.Join(src, "a.txt"), []byte("one"))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	sent := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			sent <- err
+			return
+		}
+		defer c.Close()
+		sent <- Send(context.Background(), c, []string{VolumeRoot("data")}, []string{src})
+	}()
+	addr, cut := cutProxy(t, ln.Addr().String())
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	st := &Status{}
+	got := make(chan error, 1)
+	go func() {
+		got <- Receive(context.Background(), c, t.TempDir(), []string{VolumeRoot("data")}, st, NewIndex())
+	}()
+	eventually(t, "a whole copy", synced(st))
+	// The stream runs a while: its sender has heard the receiver's probes.
+	time.Sleep(200 * time.Millisecond)
+	cut()
+	for _, end := range []struct {
+		side string
+		err  <-chan error
+	}{{"receiver", got}, {"sender", sent}} {
+		select {
+		case err := <-end.err:
+			if !errors.Is(err, ErrStalled) {
+				t.Fatalf("the %s ended with %v", end.side, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("the %s still waits on a stream that stalled", end.side)
+		}
+	}
+}
+
+// A sender reading a big file the receiver already holds writes nothing of it for a while: it still keeps the stream
+// heard, so a receiver never takes it for a stalled one.
+func TestReplica_aQuietSnapshotIsNoStall(t *testing.T) {
+	was, wasFlush := StallAfter, flushRange
+	flushRange = func(*os.File, int64, int64) {}
+	t.Cleanup(func() { StallAfter, flushRange = was, wasFlush })
+	src, dir := t.TempDir(), t.TempDir()
+	putWhole(t, filepath.Join(src, "big"), noise(32<<20, 5))
+	st, _, stop := stream(t, src, dir, NewIndex())
+	eventually(t, "a whole copy", synced(st))
+	stop()
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(filepath.Join(src, "big"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	// The next stream reads the whole file again, 200 ms every 8 MB, and finds every chunk held.
+	StallAfter = 500 * time.Millisecond
+	wasDrop := dropPages
+	dropPages = func(*os.File, int64, int64) { time.Sleep(200 * time.Millisecond) }
+	t.Cleanup(func() { dropPages = wasDrop })
+	st, got, stop := stream(t, src, dir, NewIndex())
+	t.Cleanup(stop)
+	eventually(t, "the next snapshot", synced(st))
+	select {
+	case err := <-got:
+		t.Fatalf("the quiet stream ended: %v", err)
+	default:
+	}
+}
+
+// c51: a move asked as its App rewrote 120 MB found the copy "Up to date" and carried the 120 MiB itself. A copy says
+// it caught up only once its sender sent every change it saw before then.
+func TestReplica_aCopyCaughtUpHoldsEveryChangeSeenBefore(t *testing.T) {
+	// Changes wait 300 ms before they are looked at: beats come meanwhile.
+	wasFor, wasMax := settleFor, settleMax
+	settleFor, settleMax = 300*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { settleFor, settleMax = wasFor, wasMax })
+	src, dir := t.TempDir(), t.TempDir()
+	putWhole(t, filepath.Join(src, "a.txt"), []byte("one"))
+	st := &Status{}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	// Small buffers: the sender waits on its slow receiver while it sends the big file.
+	small := func(c net.Conn) net.Conn {
+		_ = c.(*net.TCPConn).SetReadBuffer(32 << 10)
+		_ = c.(*net.TCPConn).SetWriteBuffer(32 << 10)
+		return c
+	}
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			defer c.Close()
+			_ = Send(ctx, small(c), []string{VolumeRoot("data")}, []string{src})
+		}
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	go func() { _ = Receive(ctx, slowConn{small(c)}, dir, []string{VolumeRoot("data")}, st, NewIndex()) }()
+	eventually(t, "a copy caught up", func() bool { return !st.CaughtUpAt().IsZero() })
+	// Two files in one look: a beat between them says the copy is still behind.
+	big1, big2 := noise(3<<20, 9), noise(3<<20, 10)
+	asked := time.Now()
+	putWhole(t, filepath.Join(src, "big1"), big1)
+	putWhole(t, filepath.Join(src, "big2"), big2)
+	// While they are on their way, another change waits behind them.
+	time.Sleep(200 * time.Millisecond)
+	second := time.Now()
+	putWhole(t, filepath.Join(src, "b.txt"), []byte("two"))
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		at := st.CaughtUpAt()
+		if at.After(asked) && (read(filepath.Join(dir, "volume-data", "big1")) != string(big1) ||
+			read(filepath.Join(dir, "volume-data", "big2")) != string(big2)) {
+			t.Fatal("a copy still taking 6 MB says it caught up")
+		}
+		if at.After(second) {
+			if read(filepath.Join(dir, "volume-data", "b.txt")) != "two" {
+				t.Fatal("a copy says it caught up past a change it does not hold")
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the copy never caught up")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

@@ -89,7 +89,7 @@ func TestReply_shufflesTheServers(t *testing.T) {
 func TestReply_zoneRecords(t *testing.T) {
 	c := mustCompile(t, testTable())
 	r := c.reply(query("go.example.com.", dns.TypeNS), true, visitor{})
-	if len(r.Answer) != 2 || r.Answer[0].(*dns.NS).Ns != "ns1.go.example.com." || r.Answer[0].Header().Ttl != nsTTL {
+	if len(r.Answer) != 2 || r.Answer[0].(*dns.NS).Ns != "ns1.go.example.com." || r.Answer[0].Header().Ttl != 60 {
 		t.Fatalf("NS: %v", r.Answer)
 	}
 	if got := strings.Join(addrsIn(r.Extra), " "); got != "2001:db8::1 203.0.113.1 203.0.113.2" {

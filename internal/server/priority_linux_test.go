@@ -133,7 +133,7 @@ func TestStartStandbyProxy_startsAsideOfTheProxy(t *testing.T) {
 "run -d"*) echo sid;;
 esac`)
 	weights := weightsAt(t, argv)
-	_, _, _ = startStandbyProxy(context.Background(), t.TempDir(), 0)
+	_, _, _ = startStandbyProxy(context.Background(), t.TempDir(), routeCheck{})
 	if slices.ContainsFunc(*weights, func(w string) bool { return strings.HasSuffix(w, " sid") }) {
 		t.Fatalf("the standby took a weight while it started: %v in %q", *weights, argv())
 	}
@@ -145,7 +145,7 @@ func TestProxyRestart_theProxyCarryingTheVisitorsComesFirst(t *testing.T) {
 	was, up := containerCgroup, standbyUp
 	t.Cleanup(func() { containerCgroup, standbyUp = was, up })
 	containerCgroup = func(_ context.Context, id string) (string, error) { return dirs[id], nil }
-	standbyUp = func(context.Context, string, uint32) (standbyDialer, func(), error) {
+	standbyUp = func(context.Context, string, routeCheck) (standbyDialer, func(), error) {
 		return func(context.Context, uint32) (net.Conn, error) { return nil, errors.New("none") }, func() {}, nil
 	}
 	weight := func(id string) string {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -48,6 +49,75 @@ func TestLease_aLeaseFileThatHangsHoldsNoRenewalUp(t *testing.T) {
 	}
 	if len(f.fenced) != 0 {
 		t.Fatalf("fenced %v while the leader renewed every second", f.fenced)
+	}
+}
+
+// holdFirstLeaseWrite holds the next lease file write until release is closed; got is each written renewal.
+func holdFirstLeaseWrite(t *testing.T) (got func() []time.Time, held, release chan struct{}) {
+	var mu sync.Mutex
+	var seen []time.Time
+	held, release = make(chan struct{}, 1), make(chan struct{})
+	writeLease = func(path string, data []byte, perm os.FileMode) error {
+		var c map[string]clusterLease
+		_ = json.Unmarshal(data, &c)
+		mu.Lock()
+		seen = append(seen, c["clu_1"].RenewedAt)
+		first := len(seen) == 1
+		mu.Unlock()
+		if first {
+			held <- struct{}{}
+			<-release
+		}
+		return writeFileAtomic(path, data, perm)
+	}
+	t.Cleanup(func() { writeLease = writeFileAtomic })
+	return func() []time.Time { mu.Lock(); defer mu.Unlock(); return slices.Clone(seen) }, held, release
+}
+
+// renewsBehindASlowWrite renews n times a second apart while the first write hangs 1.5 s, and says when each was.
+func renewsBehindASlowWrite(t *testing.T, n int) (said *lines, got, want []time.Time) {
+	leaseWritesInline = false
+	t.Cleanup(func() { leaseWritesInline = true })
+	f := newGuard(t)
+	said = &lines{}
+	f.g.logf = said.logf
+	f.g.Renew(orderFor(1))
+	f.g.work.Wait()
+	written, held, release := holdFirstLeaseWrite(t)
+	for i := 0; i < n; i++ {
+		f.clk.Add(time.Second)
+		want = append(want, f.clk.Now())
+		f.g.Renew(orderFor(1))
+		if i == 0 {
+			<-held
+			f.clk.Add(1500 * time.Millisecond)
+		}
+	}
+	close(release)
+	f.g.work.Wait()
+	return said, written(), want
+}
+
+// c51: a write that took over a second dropped the renewal queued behind it, and the file showed 2.00 s gaps no
+// renewal had. Every renewal reaches the file, in order, and the slow write is said.
+func TestLease_aSlowLeaseFileSkipsNoRenewal(t *testing.T) {
+	said, got, want := renewsBehindASlowWrite(t, 3)
+	if !slices.EqualFunc(got, want, time.Time.Equal) {
+		t.Fatalf("the lease file got renewals %v, want %v", got, want)
+	}
+	if n := said.count("took %d ms to write"); n != 1 {
+		t.Fatalf("the slow write was said %d times", n)
+	}
+}
+
+// A disk further behind than leaseFileBacklog drops the oldest waiting renewals, and says so once.
+func TestLease_aLeaseFileTooFarBehindSaysWhatItSkipped(t *testing.T) {
+	said, got, want := renewsBehindASlowWrite(t, leaseFileBacklog+3)
+	if want = append(want[:1], want[len(want)-leaseFileBacklog:]...); !slices.EqualFunc(got, want, time.Time.Equal) {
+		t.Fatalf("the lease file got renewals %v, want %v", got, want)
+	}
+	if n := said.count("skipped %d leases"); n != 1 {
+		t.Fatalf("the skip was said %d times", n)
 	}
 }
 

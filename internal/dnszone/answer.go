@@ -12,8 +12,8 @@ const (
 	// negTTL is how long a resolver keeps "no such name": one that asked before a new App was ready finds it
 	// within seconds (c39: 31 s at 30).
 	negTTL = 5
-	// nsTTL is the registrar's side, which changes only when a name server leaves.
-	nsTTL = 86400
+	// nsTTL is short: Deplo replaces a name server 30 s after its server goes silent, and resolvers must follow.
+	nsTTL = 60
 	// maxUDP is the largest answer sent over UDP whatever a resolver offers (DNS flag day 2020); past it, TCP.
 	maxUDP = 1232
 	// maxTCP is a whole DNS message.

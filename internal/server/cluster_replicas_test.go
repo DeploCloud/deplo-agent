@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,7 +40,33 @@ var (
 	directInTest atomic.Bool
 	dialsInTest  atomic.Int32
 	slowInTest   atomic.Bool
+	// stallNextInTest makes b's next stream a stalling one, kept in stalledInTest.
+	stallNextInTest atomic.Bool
+	stalledInTest   atomic.Pointer[stalling]
 )
+
+// stalling carries a stream until cut, then delivers nothing either way and closes nothing: a cut inside the
+// cluster's own network.
+type stalling struct {
+	net.Conn
+	cut atomic.Bool
+}
+
+func (c *stalling) Read(p []byte) (int, error) {
+	for {
+		n, err := c.Conn.Read(p)
+		if !c.cut.Load() || err != nil {
+			return n, err
+		}
+	}
+}
+
+func (c *stalling) Write(p []byte) (int, error) {
+	if c.cut.Load() {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
 
 // slowConn reads at most 16 KB at a time, 5 ms apart: a busy member.
 type slowConn struct{ net.Conn }
@@ -72,6 +99,11 @@ func replicatingHanded(t *testing.T, aRuns, handB bool) (a, b *Service, vol, liv
 		c, err := dial(ctx, fp)
 		if err == nil && slowInTest.Load() {
 			c = slowConn{c}
+		}
+		if err == nil && stallNextInTest.CompareAndSwap(true, false) {
+			sc := &stalling{Conn: c}
+			stalledInTest.Store(sc)
+			c = sc
 		}
 		return c, err
 	}
@@ -512,4 +544,65 @@ func TestReplicas_aHeldCopyEndsItsSendersStream(t *testing.T) {
 	eventually(t, "a to send", func() bool { return replicaStatus(t, a, "prj_1").GetStreams() == 1 })
 	holdCopy(t, a, b, "Queued: srv_a is busy with a copy of shop")
 	eventually(t, "a's stream to end", func() bool { return replicaStatus(t, a, "prj_1").GetStreams() == 0 })
+}
+
+// c51: a copy cut 20 s inside the cluster's network stalled with no line on either side, and was made again 74 s
+// later. Each side says once why it ends a stalled stream, and the copy dials again at once.
+func TestReplicas_aStalledCopySaysWhyAndDialsAgainAtOnce(t *testing.T) {
+	wasStall, wasBeat, wasProbe, wasRetry := replica.StallAfter, replica.BeatEvery, replica.ProbeEvery, replRetryMin
+	replica.StallAfter, replica.BeatEvery, replica.ProbeEvery, replRetryMin = 300*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond, time.Minute
+	t.Cleanup(func() {
+		replica.StallAfter, replica.BeatEvery, replica.ProbeEvery, replRetryMin = wasStall, wasBeat, wasProbe, wasRetry
+	})
+	stallNextInTest.Store(true)
+	t.Cleanup(func() { stallNextInTest.Store(false) })
+	a, b, vol, _ := replicating(t, true)
+	if err := os.WriteFile(filepath.Join(vol, "data.txt"), []byte("one"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "b to follow", func() bool { return replicaStatus(t, b, "prj_1").GetAppliedAt() != "" })
+	time.Sleep(200 * time.Millisecond)
+	dials := dialsInTest.Load()
+	logs := captureStderr(t, func() {
+		stalledInTest.Load().cut.Store(true)
+		eventually(t, "b to dial again", func() bool {
+			return dialsInTest.Load() > dials && replicaStatus(t, b, "prj_1").GetAppliedAt() != ""
+		})
+		eventually(t, "a to end the stalled stream", func() bool { return replicaStatus(t, a, "prj_1").GetStreams() == 1 })
+	})
+	if n := strings.Count(logs, "replica of web from srv_a: nothing came from the sender"); n != 1 {
+		t.Fatalf("b said %d times that its stream stalled:\n%s", n, logs)
+	}
+	if !strings.Contains(logs, "replica of web to srv_b: nothing came from the receiver") {
+		t.Fatalf("a never said why it ended the stalled stream:\n%s", logs)
+	}
+}
+
+// A copy says, on its sender's clock, up to when it holds every change; its member says what its clock reads.
+func TestReplicas_aCopySaysUpToWhenItHoldsEveryChange(t *testing.T) {
+	if !slices.Contains(Capabilities, "cluster.replicas.caught-up") {
+		t.Fatal("Hello does not name cluster.replicas.caught-up")
+	}
+	was := replica.BeatEvery
+	replica.BeatEvery = 50 * time.Millisecond
+	t.Cleanup(func() { replica.BeatEvery = was })
+	a, b, vol, _ := replicating(t, true)
+	before := time.Now()
+	if err := os.WriteFile(filepath.Join(vol, "data.txt"), []byte("one"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "b to catch up", func() bool {
+		at, err := time.Parse(time.RFC3339Nano, replicaStatus(t, b, "prj_1").GetCaughtUpAt())
+		return err == nil && at.After(before)
+	})
+	res, err := a.ClusterReplicaStatus(context.Background(), &pb.ClusterReplicaStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now, err := time.Parse(time.RFC3339Nano, res.GetNow()); err != nil || now.Before(before) {
+		t.Fatalf("a's clock reads %q", res.GetNow())
+	}
+	if st := replicaStatus(t, a, "prj_1"); st.GetCaughtUpAt() != "" {
+		t.Fatalf("the sender says its own copy caught up at %s", st.GetCaughtUpAt())
+	}
 }

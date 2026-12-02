@@ -243,6 +243,7 @@ func (s *Service) SetClusterReplicas(_ context.Context, req *pb.SetClusterReplic
 func (s *Service) ClusterReplicaStatus(context.Context, *pb.ClusterReplicaStatusRequest) (*pb.ClusterReplicaStatusResponse, error) {
 	r := s.replicas()
 	out := r.status()
+	out.Now = time.Now().UTC().Format(time.RFC3339Nano)
 	// Measured outside the lock: a copy's size is a walk of its files.
 	for _, st := range out.Replicas {
 		if st.Role == "receiving" || st.Synced {
@@ -273,6 +274,9 @@ func (r *replicas) status() *pb.ClusterReplicaStatusResponse {
 			// Up to date only once its stream's snapshot landed: a copy back after a hold took 120 MiB at a move (c50).
 			if !at.IsZero() && synced {
 				st.AppliedAt = at.UTC().Format(time.RFC3339Nano)
+			}
+			if caught := run.status.CaughtUpAt(); !caught.IsZero() {
+				st.CaughtUpAt = caught.UTC().Format(time.RFC3339Nano)
 			}
 		}
 		if st.Role != "sending" && replica.Ready(r.dir(e.AppID)) {
@@ -416,6 +420,11 @@ func (r *replicas) start(parent context.Context, cluster string, e replicaEntry,
 			}
 			if err != nil {
 				run.status.Fail(oneLine(err.Error()))
+			}
+			// c51: a copy cut 20 s stalled with no line on either side; a stalled one dials again at once.
+			if errors.Is(err, replica.ErrStalled) {
+				fmt.Fprintf(os.Stderr, "deplo-agent: replica of %s from %s: %v: dialing again\n", e.Slug, member, err)
+				continue
 			}
 			// A stream that ran for a while was fine: the next try starts quick.
 			if _, _, at, _, _ := run.status.Snapshot(); time.Since(at) < wait {
@@ -649,7 +658,13 @@ func (s *Service) serveReplica(from wire.Party, c net.Conn, arg string) {
 		}
 	}()
 	if err := atLowPriority(func() error { return replica.Send(ctx, c, entry.roots(), dirs) }); err != nil && ctx.Err() == nil {
-		fmt.Fprintf(os.Stderr, "deplo-agent: replica of %s: %v\n", entry.Slug, err)
+		to := "a member"
+		for id, fp := range tab.Members {
+			if from.Is(fp) {
+				to = id
+			}
+		}
+		fmt.Fprintf(os.Stderr, "deplo-agent: replica of %s to %s: %v\n", entry.Slug, to, err)
 		r.mu.Lock()
 		r.sendFailed[appID] = oneLine(err.Error())
 		r.mu.Unlock()
