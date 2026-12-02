@@ -195,6 +195,10 @@ func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigReques
 		if strings.TrimSpace(yaml) == "" {
 			return &pb.TraefikConfigResponse{Ok: false, Error: "no Traefik configuration was sent"}, nil
 		}
+		if msg := s.dropsPassedDomains(path, yaml); msg != "" {
+			fmt.Fprintf(os.Stderr, "deplo-agent: a proxy configuration was refused: %s\n", msg)
+			return &pb.TraefikConfigResponse{Ok: false, Error: msg, ComposeYaml: readFileOrEmpty(path)}, nil
+		}
 		if err := os.Rename(path, path+".bak"); err != nil {
 			return &pb.TraefikConfigResponse{
 				Ok:    false,
@@ -215,7 +219,11 @@ func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigReques
 	if _, err := s.startProxy(ctx, path, req.GetRestartOnly()); err != nil {
 		if !req.GetRestartOnly() {
 			if rerr := os.Rename(path+".bak", path); rerr == nil {
-				_ = s.applyTraefik(ctx, path, false)
+				// Like any start: under the start lock, with the store merged.
+				fmt.Fprintf(os.Stderr, "deplo-agent: the proxy did not start with its new configuration (%v): the previous one is back\n", err)
+				if _, rerr := s.startProxy(ctx, path, false); rerr != nil {
+					fmt.Fprintf(os.Stderr, "deplo-agent: the previous proxy configuration did not start either: %v\n", rerr)
+				}
 			}
 			return &pb.TraefikConfigResponse{
 				Ok:          false,
@@ -571,5 +579,29 @@ func regularFile(path string) bool {
 // mountsAnswerRoutes says whether the proxy's stack file names the routes file of its answers.
 func mountsAnswerRoutes(compose string) bool {
 	raw, err := os.ReadFile(compose)
-	return err == nil && strings.Contains(string(raw), "./"+answerRoutesFile+":")
+	return err == nil && namesAnswerRoutes(string(raw))
+}
+
+func namesAnswerRoutes(yaml string) bool { return strings.Contains(yaml, "./"+answerRoutesFile+":") }
+
+// dropsPassedDomains says why yaml may not replace the proxy's file: it takes away the routes of the domains this
+// member passes on (c51: a new member's proxy answered 404 to every App for 54 s). Empty when it may.
+func (s *Service) dropsPassedDomains(path, yaml string) string {
+	if namesAnswerRoutes(yaml) || !mountsAnswerRoutes(path) {
+		return ""
+	}
+	m := s.clusterMember()
+	m.mu.Lock()
+	member := m.st.Member
+	m.mu.Unlock()
+	n := 0
+	for _, a := range s.forwarders().state().Answers {
+		if a.Routes != nil {
+			n += len(a.Routes.hosts())
+		}
+	}
+	if !member || n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("this server passes on %d domains of its cluster, and this proxy configuration has no route for them: it would answer 404 to every one, so the current one stays", n)
 }

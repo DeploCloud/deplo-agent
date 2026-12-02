@@ -3,8 +3,8 @@ package server
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,6 +33,13 @@ const (
 
 // standbyDialer reaches a port of the standby proxy, inside its own network.
 type standbyDialer func(ctx context.Context, port uint32) (net.Conn, error)
+
+// routeCheck is what a proxy is asked before it takes visitors: its answer entrypoint, and a domain this server
+// passes on, empty when it passes none.
+type routeCheck struct {
+	answerPort uint32
+	passed     string
+}
 
 var (
 	// standbyUp starts the standby and returns how to reach it and how to end it; tests replace it.
@@ -115,7 +122,7 @@ func fileProviderDir(cmd []string) string {
 }
 
 // startStandbyProxy runs the standby beside this server's proxy and waits until it answers and read its routes.
-func startStandbyProxy(ctx context.Context, agentDir string, answerPort uint32) (standbyDialer, func(), error) {
+func startStandbyProxy(ctx context.Context, agentDir string, rc routeCheck) (standbyDialer, func(), error) {
 	standbyMu.Lock()
 	defer standbyMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, standbyWait)
@@ -185,29 +192,35 @@ func startStandbyProxy(ctx context.Context, agentDir string, answerPort uint32) 
 		}
 	}
 	time.Sleep(standbySettle)
-	if err := routesLike(ctx, frontDoorDial, dial, answerPort); err != nil {
+	if err := routesLike(ctx, frontDoorDial, dial, rc); err != nil {
 		end()
 		return nil, nil, fmt.Errorf("the standby proxy did not route %v in %s", err, standbyWait)
 	}
 	return dial, end, nil
 }
 
-// routesLike waits until dial answers a routed domain as ref does, and errs with that domain when ctx ends first. A
-// cluster App's routes are on the answer entrypoint, behind the PROXY header its visitors come with.
-func routesLike(ctx context.Context, ref, dial standbyDialer, answerPort uint32) error {
+// routesLike waits until dial answers each domain checked as ref does, and errs with the domain when ctx ends first: a
+// local App's domain, on the answer entrypoint behind the PROXY header for a cluster server, and one passed on.
+func routesLike(ctx context.Context, ref, dial standbyDialer, rc routeCheck) error {
 	port, header := uint32(443), ""
-	if answerPort != 0 {
-		port, header = answerPort, "PROXY TCP4 127.0.0.1 127.0.0.1 1 443\r\n"
+	if rc.answerPort != 0 {
+		port, header = rc.answerPort, "PROXY TCP4 127.0.0.1 127.0.0.1 1 443\r\n"
 	}
-	host := routedHost(ctx)
-	if host == "" {
-		return nil
-	}
-	if want := statusVia(ctx, ref, port, header, host); want != 0 && want != 404 {
-		for statusVia(ctx, dial, port, header, host) != want {
+	for _, p := range []struct {
+		port         uint32
+		header, host string
+	}{{port, header, routedHost(ctx)}, {443, "", rc.passed}} {
+		if p.host == "" {
+			continue
+		}
+		want := answerVia(ctx, ref, p.port, p.header, p.host)
+		if want.status == 0 {
+			continue
+		}
+		for answerVia(ctx, dial, p.port, p.header, p.host) != want {
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("%s", host)
+				return fmt.Errorf("%s", p.host)
 			case <-time.After(200 * time.Millisecond):
 			}
 		}
@@ -227,9 +240,23 @@ func (s *Service) newProxyRoutes(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, standbyWait)
 	defer cancel()
-	if err := routesLike(ctx, standby, frontDoorDial, s.forwarders().state().AnswerPort); err != nil {
+	if err := routesLike(ctx, standby, frontDoorDial, s.routeCheck()); err != nil {
 		fmt.Fprintf(os.Stderr, "deplo-agent: the new proxy did not route %v in %s: its visitors move to it anyway\n", err, standbyWait)
 	}
+}
+
+// routeCheck is this server's: its answer entrypoint and the first domain it passes on.
+func (s *Service) routeCheck() routeCheck {
+	st := s.forwarders().state()
+	rc := routeCheck{answerPort: st.AnswerPort}
+	for _, a := range st.Answers {
+		if a.Routes != nil && rc.passed == "" {
+			if h := a.Routes.hosts(); len(h) > 0 {
+				rc.passed = h[0]
+			}
+		}
+	}
+	return rc
 }
 
 var routerRule = regexp.MustCompile("Host\\(`([a-z0-9.-]+)`\\)")
@@ -246,33 +273,40 @@ var routedHost = func(ctx context.Context) string {
 	return ""
 }
 
-// statusRoots verifies the proxies' certificates: the system's when nil; tests set their own.
-var statusRoots *x509.CertPool
+// proxyAnswer is what a proxy answers for a domain over HTTPS: its status and the certificate it shows, zero when it
+// does not answer. A proxy without the domain's route shows its default certificate.
+type proxyAnswer struct {
+	status int
+	cert   [32]byte
+}
 
-// statusVia is the status a proxy answers for host over HTTPS, 0 when it does not answer.
-func statusVia(ctx context.Context, dial standbyDialer, port uint32, header, host string) int {
+func answerVia(ctx context.Context, dial standbyDialer, port uint32, header, host string) proxyAnswer {
 	actx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	raw, err := dial(actx, port)
 	if err != nil {
-		return 0
+		return proxyAnswer{}
 	}
 	defer raw.Close()
 	_ = raw.SetDeadline(time.Now().Add(3 * time.Second))
 	if _, err := io.WriteString(raw, header); err != nil {
-		return 0
+		return proxyAnswer{}
 	}
-	// A domain with no valid certificate yet answers 0 here: its check is skipped, the settle stands.
-	c := tls.Client(raw, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: statusRoots})
+	// Read, never trusted: compared with what the other proxy shows (c51: an untrusted one skipped the check).
+	c := tls.Client(raw, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true})
 	if _, err := fmt.Fprintf(c, "HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", host); err != nil {
-		return 0
+		return proxyAnswer{}
 	}
 	res, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
-		return 0
+		return proxyAnswer{}
 	}
 	res.Body.Close()
-	return res.StatusCode
+	a := proxyAnswer{status: res.StatusCode}
+	if certs := c.ConnectionState().PeerCertificates; len(certs) > 0 {
+		a.cert = sha256.Sum256(certs[0].Raw)
+	}
+	return a
 }
 
 // endStandby stops the standby, letting what it carries finish, and removes it and its copies.

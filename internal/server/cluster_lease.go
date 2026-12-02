@@ -229,12 +229,12 @@ type leaseGuard struct {
 	asked   map[string]string
 	// started is when this agent read its leases back: a cold one waits for its leader from then (see askToLead).
 	started time.Time
-	// unsaved is the newest leases to write and version their number; written is the last on disk (see save). All three
-	// under mu; wmu keeps one write at a time.
-	unsaved          []byte
-	version, written uint64
-	writing          bool
-	wmu              sync.Mutex
+	// unsaved is every lease file save took that is not on disk yet, oldest first (see queue); skipped counts those
+	// dropped past leaseFileBacklog. All three under mu; wmu keeps one write at a time.
+	unsaved [][]byte
+	skipped int
+	writing bool
+	wmu     sync.Mutex
 	// relinquished is the member each stack was last said to run on, so the stop is said once (see relinquishLocked).
 	relinquished map[string]string
 	// renewals counts the renewals this run took; firstRenewal is closed at the first one (see afterStart).
@@ -363,13 +363,19 @@ func (g *leaseGuard) save() {
 	g.queue(raw)
 }
 
-// queue makes raw the next lease file, nil none; the caller holds g.mu.
+// leaseFileBacklog is how many lease files wait for a slow disk before the oldest is dropped, and said.
+const leaseFileBacklog = 5
+
+// queue has raw written after every lease file before it, nil none; the caller holds g.mu. c51: one write past a
+// second dropped the renewal behind it, and the file showed a 2 s gap memory never had.
 func (g *leaseGuard) queue(raw []byte) {
-	g.unsaved, g.version = raw, g.version+1
 	if leaseWritesInline {
 		g.write(raw)
-		g.written = g.version
 		return
+	}
+	g.unsaved = append(g.unsaved, raw)
+	if n := len(g.unsaved) - leaseFileBacklog; n > 0 {
+		g.unsaved, g.skipped = g.unsaved[n:], g.skipped+n
 	}
 	if !g.writing {
 		g.writing = true
@@ -381,21 +387,32 @@ func (g *leaseGuard) queue(raw []byte) {
 	}
 }
 
-// sync writes the newest leases save asked for, unless they are on disk already; the caller does not hold g.mu.
+// sync writes every lease file save asked for, in order; the caller does not hold g.mu.
 func (g *leaseGuard) sync() {
 	g.wmu.Lock()
 	defer g.wmu.Unlock()
-	g.mu.Lock()
-	raw, v, done := g.unsaved, g.version, g.written
-	g.writing = false
-	g.mu.Unlock()
-	if v == done || g.file == "" {
-		return
+	for {
+		g.mu.Lock()
+		if len(g.unsaved) == 0 || g.file == "" {
+			g.unsaved, g.writing = nil, false
+			g.mu.Unlock()
+			return
+		}
+		raw, skipped := g.unsaved[0], g.skipped
+		g.unsaved, g.skipped = g.unsaved[1:], 0
+		g.mu.Unlock()
+		if skipped > 0 {
+			g.logf("deplo-agent: the lease file in %s skipped %d leases: the disk was %d behind", g.file, skipped, leaseFileBacklog)
+		}
+		start := g.now()
+		g.write(raw)
+		if took := g.now().Sub(start); took >= time.Second {
+			g.mu.Lock()
+			behind := len(g.unsaved)
+			g.mu.Unlock()
+			g.logf("deplo-agent: the lease file in %s took %d ms to write, %d newer leases wait behind it", g.file, took.Milliseconds(), behind)
+		}
 	}
-	g.write(raw)
-	g.mu.Lock()
-	g.written = max(g.written, v)
-	g.mu.Unlock()
 }
 
 // write puts raw in the lease file, or removes it for nil.

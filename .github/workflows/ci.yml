@@ -4,7 +4,7 @@ name: ci
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "canary"]
     # The CLA bot commits a signature here on every new contributor. No Go code
     # changes, so nothing to test.
     paths-ignore: ["signatures/**"]
