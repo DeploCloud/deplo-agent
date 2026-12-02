@@ -16,8 +16,7 @@ import (
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
-// A busy disk or CPU never costs a lease (deplo ADR-0043): the agent, and the leader it runs, come first, and every
-// copy, replica and backup last.
+// On a busy disk or CPU the agent comes first, and every copy and backup last.
 const (
 	agentWeights = "CPUWeight=1000 IOWeight=1000 MemoryLow=128M"
 	// copySlice holds every helper container: a tenth of an App's share of the CPU, and the disk only when idle; its
@@ -33,14 +32,10 @@ const (
 // inside the agent never outranks it (c37: eu-2's proxy waited for the CPU and every App timed out).
 const proxyWeight = "1000"
 
-// proxyFirst puts a proxy (this server's or its standby) level with the agent on the CPU, in its cgroup: Docker's
+// proxyFirst puts this server's proxy level with the agent on the CPU, in its cgroup: Docker's
 // --cpu-shares maps to a weight that differs between runc versions. Best effort; again at every restart or recreate.
 // ponytail: a restart Docker makes on its own keeps the default until the agent's next start.
 func proxyFirst(ctx context.Context, container string) { proxyWeigh(ctx, container, proxyWeight) }
-
-// proxyAside gives a proxy that carries no visitor Docker's default weight: one starting or draining beside the one
-// that does never takes its CPU (c44: 2.75 s on one core while the standby started at the proxy's weight).
-func proxyAside(ctx context.Context, container string) { proxyWeigh(ctx, container, "100") }
 
 func proxyWeigh(ctx context.Context, container, weight string) {
 	dir, err := containerCgroup(ctx, container)
@@ -108,12 +103,10 @@ var systemctl = func(ctx context.Context, args ...string) error {
 // host without systemd keeps its defaults.
 func (s *Service) TakePriority(ctx context.Context) {
 	raw, _ := os.ReadFile("/proc/self/cgroup")
-	takePriority(ctx, string(raw), s.afterStart)
+	takePriority(ctx, string(raw))
 }
 
-// takePriority asks docker only once settled returns: on one core the start's docker calls held its first renewal
-// past 500 ms (c50).
-func takePriority(ctx context.Context, cgroup string, settled func(context.Context)) {
+func takePriority(ctx context.Context, cgroup string) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if unit := ownUnit(cgroup); unit != "" {
@@ -126,7 +119,6 @@ func takePriority(ctx context.Context, cgroup string, settled func(context.Conte
 		!dockercli.UseCgroup("/sys/fs/cgroup/"+cliSlice) {
 		fmt.Fprintf(os.Stderr, "deplo-agent: docker commands run beside the agent: %s takes no process\n", cliSlice)
 	}
-	settled(ctx)
 	proxyFirst(ctx, traefikContainer)
 	res, err := dockercli.Run(ctx, 10*time.Second, "info", "--format", "{{.CgroupDriver}}")
 	if err != nil || res.Code != 0 || strings.TrimSpace(res.Stdout) != "systemd" {

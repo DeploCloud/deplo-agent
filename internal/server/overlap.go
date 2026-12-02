@@ -241,8 +241,7 @@ func stackReplicas(composeYaml string) map[string]int {
 	return out
 }
 
-// runsAsProject: a stack that declares deploy.replicas has no container of its own name, even with one copy
-// (a member of a cluster holding one replica of an App spread over several).
+// runsAsProject: a stack that declares deploy.replicas has no container of its own name, even with one copy.
 func runsAsProject(composeYaml string) bool { return len(stackReplicas(composeYaml)) > 0 }
 
 // replicaCount is the most copies a service of the stack asks for through deploy.replicas (1 when none).

@@ -149,12 +149,6 @@ func importVolumeFrom(ctx context.Context, hdr *pb.VolumeChunk_Header, next func
 	if err := validateVolumeName(vol); err != nil {
 		return importResult(false, 0, "", fmt.Sprintf("import volume: %v", err), nil)
 	}
-	aside := hdr.GetAsideOf() != ""
-	if aside {
-		if err := createAsideTarget(ctx, setAsideRun, vol, hdr.GetAsideOf()); err != nil {
-			return importResult(false, 0, "", fmt.Sprintf("import volume: %v", err), nil)
-		}
-	}
 
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
@@ -203,7 +197,7 @@ func importVolumeFrom(ctx context.Context, hdr *pb.VolumeChunk_Header, next func
 			if received == 0 || received-looked >= room.Step/4 {
 				looked = received
 				if mount == "" {
-					mount = volumePath(ctx, helperDocker, vol)
+					mount = volumePath(ctx, vol)
 				}
 				if err := room.CheckDir(mount); mount != "" && err != nil {
 					recvErr = err
@@ -237,9 +231,6 @@ func importVolumeFrom(ctx context.Context, hdr *pb.VolumeChunk_Header, next func
 		failure = fmt.Sprintf("import volume %q: the source sent no data", vol)
 	}
 	if failure != "" {
-		if aside {
-			_, _ = setAsideRun(context.Background(), time.Minute, "volume", "rm", vol)
-		}
 		if wiped || wipeErr != nil {
 			failure += abandonImport(helper, func(c context.Context) error {
 				return wipeVolume(c, vol)
@@ -397,4 +388,13 @@ func importResult(ok bool, bytesWritten int64, sha256Hex, errMsg string, drops *
 		res.DroppedNames = drops.names
 	}
 	return res
+}
+
+// volumePath is where a volume's data sits on this host; empty when docker cannot say.
+func volumePath(ctx context.Context, name string) string {
+	res, err := dockercli.Run(ctx, volumeExistsTimeout, "volume", "inspect", "--format", "{{.Mountpoint}}", name)
+	if err != nil || res.Code != 0 {
+		return ""
+	}
+	return strings.TrimSpace(res.Stdout)
 }

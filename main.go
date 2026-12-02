@@ -21,9 +21,7 @@ import (
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/bootstrap"
 	"github.com/DeploCloud/deplo-agent/internal/capture"
-	"github.com/DeploCloud/deplo-agent/internal/dnszone"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
-	"github.com/DeploCloud/deplo-agent/internal/forwarder"
 	"github.com/DeploCloud/deplo-agent/internal/link"
 	"github.com/DeploCloud/deplo-agent/internal/logpipe"
 	"github.com/DeploCloud/deplo-agent/internal/reap"
@@ -38,14 +36,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "capture" {
 		os.Exit(capture.Main(os.Stdin, os.Stdout))
 	}
-	// The same binary, started unprivileged as the cluster's name server (ADR-0049).
-	if len(os.Args) > 1 && os.Args[1] == "dns" {
-		os.Exit(dnszone.Main(os.Stdin, os.Stdout, os.Stderr))
-	}
-	// The same binary, run once per boot before Docker starts the proxy (#266).
-	if len(os.Args) > 1 && os.Args[1] == "proxy-hold" {
-		os.Exit(proxyHold(os.Args[2:]))
-	}
 	// The same binary, mounted into a container as the health check its proxy waits for (deplo#281).
 	if len(os.Args) > 1 && os.Args[1] == "probe" {
 		os.Exit(server.Probe(os.Args[2:]))
@@ -57,10 +47,6 @@ func main() {
 	// The binary before a self-update, run beside the new one until it answers (deplo ADR-0043).
 	if len(os.Args) > 1 && os.Args[1] == "update-guard" {
 		os.Exit(server.UpdateGuard(os.Args[2:]))
-	}
-	// The same binary, mounted into a name forwarder's container (#200).
-	if len(os.Args) > 1 && os.Args[1] == "forward" {
-		os.Exit(forwarder.Main(os.Args[2:], os.Stderr))
 	}
 	var (
 		addr        = flag.String("addr", "", "listen address (host:port); none by default, the agent links out to its panel")
@@ -149,22 +135,16 @@ func main() {
 
 	srv := newGRPCServer(certMgr)
 	svc := server.New(*stackDir, *buildTmpDir, *dataDir, *dataBase)
-	server.ClearFrontDoorHold()
 	if err := svc.PlaceProbe(); err != nil {
 		fmt.Fprintf(os.Stderr, "deplo-agent: could not place the health check probe: %v\n", err)
 	}
 	svc.SetAgentDir(*agentDir)
 	go svc.TakePriority(context.Background())
-	go svc.ClearStandbyProxy(context.Background())
 	go svc.SweepStorePartials()
 	svc.SettlePanel()
 	svc.StartRestartWatch(context.Background())
 	svc.StartProxyResync(context.Background())
-	svc.StartCluster()
-	svc.StartClusterMember()
-	svc.StartClusterNetwork()
-	svc.StartClusterZone()
-	svc.EnsureProxyHold()
+	server.DropProxyHold()
 	if certMgr != nil {
 		svc.EnableCertRenewal(certMgr)
 	}
@@ -266,8 +246,6 @@ func serveAgent(ctx context.Context, srv *grpc.Server, lis *link.Port, lc *link.
 	case <-ctx.Done():
 	}
 	log.Printf("deplo-agent: signal received - draining in-flight RPCs…")
-	// Visitors first: new ones wait for the next run in the kept listeners' queue, the ones carried get a second.
-	server.DrainVisitors()
 	// The link closes first: a stream riding it would otherwise hold the drain to its cap.
 	closeLink()
 	<-unlinked
@@ -338,22 +316,4 @@ func portFromAddr(addr string) int {
 		return 9443
 	}
 	return port
-}
-
-// proxyHold moves the certificates the cluster may have moved out of the proxy's store; it never fails the boot.
-func proxyHold(args []string) int {
-	fs := flag.NewFlagSet("proxy-hold", flag.ContinueOnError)
-	dir := fs.String("agent-dir", "", "the agent's directory")
-	if fs.Parse(args) != nil || *dir == "" {
-		return 2
-	}
-	n, err := server.ProxyHold(*dir)
-	if err != nil {
-		log.Printf("deplo-agent: proxy-hold: %v", err)
-		return 0
-	}
-	if n > 0 {
-		log.Printf("deplo-agent: proxy-hold: %d certificates wait as files until the cluster says they are still this server's", n)
-	}
-	return 0
 }

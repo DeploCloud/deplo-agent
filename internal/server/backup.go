@@ -95,19 +95,12 @@ func s3cfg(t *pb.S3Target) s3client.Config {
 func (s *Service) Backup(req *pb.BackupRequest, stream pb.Agent_BackupServer) error {
 	e := &bkEmitter{send: stream.Send}
 	ctx := stream.Context()
-	if req.GetMemberFingerprint() != "" {
-		s.backupToMember(ctx, req, e)
-		return nil
-	}
-
 	dest, err := destinationFromBackup(s, req, e.data)
 	if err != nil {
 		e.result(false, statusMessage(err), "", 0)
 		return nil
 	}
 	switch {
-	case req.GetKind() == pb.BackupKind_BACKUP_KIND_DATABASE && req.GetArchive() != pb.PostgresArchive_POSTGRES_ARCHIVE_NONE:
-		s.backupPostgresArchive(ctx, req.GetArchive(), req.GetDatabase(), dest, e)
 	case req.GetKind() == pb.BackupKind_BACKUP_KIND_DATABASE:
 		s.backupDatabase(ctx, req.GetDatabase(), dest, e)
 	case req.GetKind() == pb.BackupKind_BACKUP_KIND_PROJECT:
@@ -121,10 +114,6 @@ func (s *Service) Backup(req *pb.BackupRequest, stream pb.Agent_BackupServer) er
 // Restore restores a database or project from an artifact this host can reach (an S3 object or a local store), in place.
 func (s *Service) Restore(req *pb.RestoreRequest, stream pb.Agent_RestoreServer) error {
 	ctx := stream.Context()
-	if req.GetMemberFingerprint() != "" && req.GetStore() != nil {
-		s.restoreFromMember(ctx, req, stream)
-		return nil
-	}
 	e := &rsEmitter{send: stream.Send}
 
 	src, err := sourceFromRestore(s, req)

@@ -336,20 +336,8 @@ func (s *Service) awaitStarted(ctx context.Context, req *pb.DeployRequest, conta
 // startStack writes the admitted stack and brings it up under the stack lock, so a Reroute, Stop
 // or Destroy of the same app cannot interleave with it. Builds stay outside the lock.
 func (s *Service) startStack(ctx context.Context, req *pb.DeployRequest, e *emitter) bool {
-	done, ok := s.lockToStart(req.GetSlug())
-	if !ok {
-		e.result(false, awaitingLeader, "")
-		return false
-	}
-	up := s.upLocked(ctx, req, e)
-	if done() {
-		if up {
-			e.result(false, awaitingLeader, "")
-		}
-		return false
-	}
-	s.writerRedeployed(ctx, req.GetSlug())
-	return up
+	defer s.lockStack(req.GetSlug())()
+	return s.upLocked(ctx, req, e)
 }
 
 // upLocked writes the stack and runs compose up; the caller holds the stack's lock.

@@ -51,11 +51,5 @@ func (s *Service) VolumeUsage(
 			LargestFileBytes: largest,
 		})
 	}
-	for _, n := range req.GetSetAsideOf() {
-		if err := validateVolumeName(n); err != nil {
-			return nil, status.Error(codes.InvalidArgument, err.Error())
-		}
-	}
-	out.Volumes = append(out.Volumes, asideCopies(cctx, helperDocker, req.GetSetAsideOf())...)
 	return out, nil
 }

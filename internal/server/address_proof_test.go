@@ -42,10 +42,3 @@ func TestProveAddresses_namesTheProxysCertificateAndOnlyPublicEchoes(t *testing.
 		}
 	}
 }
-
-func TestServerIdent_isTheCertificateHashed(t *testing.T) {
-	h := sha256.Sum256([]byte("deplo-server:abc"))
-	if serverIdent("abc") != hex.EncodeToString(h[:16]) || serverIdent("") != "" {
-		t.Fatal("the ident is not the certificate hashed")
-	}
-}

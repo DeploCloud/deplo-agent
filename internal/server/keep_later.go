@@ -22,7 +22,7 @@ var (
 )
 
 // keepLater writes raw to path in the background, never holding its caller up: a sync on a busy disk took seconds
-// under locks the cluster's answers, forwarders and restarts wait on (eu, 24 Nov 2026).
+// under locks other work waits on (eu, 24 Nov 2026).
 func keepLater(path string, raw []byte) {
 	if stateWritesInline {
 		writeLater(path, raw)
