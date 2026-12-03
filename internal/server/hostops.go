@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -251,9 +252,12 @@ func (s *Service) bringUpTraefik(ctx context.Context, path string, restartOnly b
 		proxyFirst(ctx, traefikContainer)
 		return nil
 	}
+	args := []string{"compose", "-f", path, "up", "-d", "--remove-orphans", "--timeout", "3"}
 	// The old proxy refuses every new visitor while it drains: 3 s, not Docker's 10.
-	res, err := dockercli.Run(ctx, 180*time.Second,
-		"compose", "-f", path, "up", "-d", "--force-recreate", "--remove-orphans", "--timeout", "3")
+	if !sidecarsOnly(path+".bak", path) {
+		args = slices.Insert(args, 5, "--force-recreate")
+	}
+	res, err := dockercli.Run(ctx, 180*time.Second, args...)
 	if err != nil {
 		return fmt.Errorf("could not apply the Traefik configuration: %v", err)
 	}
