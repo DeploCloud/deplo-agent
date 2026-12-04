@@ -31,7 +31,7 @@ benchmark write-ups, no competitor comparisons. Where a feature has a docs page,
 the explanation:
 
 ```go
-// https://deplo.build/docs/guides/backups-and-restore
+// https://deplo.build/docs/guides/data/backups-and-restore
 ```
 
 Go doc comments on exported identifiers stay and keep their `// Identifier ...` opening - capped at

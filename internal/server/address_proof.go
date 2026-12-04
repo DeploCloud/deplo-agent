@@ -17,7 +17,7 @@ import (
 )
 
 // Deplo proves an address reaches this server by comparing what answers there with what this server says it is
-// (ADR-0050): https://deplo.build/docs/operations/servers/addresses
+// (ADR-0050): https://deplo.build/docs/operations/servers/settings#free-domains-point-at
 const (
 	// addressCheckName is a name no route has, so the proxy presents its own default certificate.
 	addressCheckName = "deplo-address-check.invalid"

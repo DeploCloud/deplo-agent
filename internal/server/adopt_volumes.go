@@ -16,7 +16,7 @@ const adoptTimeout = 30 * time.Minute
 type dockerRun func(ctx context.Context, timeout time.Duration, args ...string) (dockercli.Result, error)
 
 // adoptVolumes carries each old unnamed volume into the named one Deplo now gives its place, before
-// compose up replaces the container (https://deplo.build/docs/guides/data/persistent-storage). false: the result is sent.
+// compose up replaces the container (https://deplo.build/docs/guides/configure/storage#rows-you-did-not-add). false: the result is sent.
 func (s *Service) adoptVolumes(ctx context.Context, req *pb.DeployRequest, e *emitter) bool {
 	run := func(ctx context.Context, timeout time.Duration, args ...string) (dockercli.Result, error) {
 		if len(args) > 0 && args[0] == "run" {

@@ -215,7 +215,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		e.result(true, "", commitSha)
 		return
 	}
-	// Read where it was built, so Deplo keeps what the image declares as a Volume (deplo.build/docs/guides/data).
+	// Read where it was built, so Deplo keeps what the image declares as a Volume (https://deplo.build/docs/guides/configure/storage#rows-you-did-not-add).
 	if req.GetSourceKind() != pb.SourceKind_SOURCE_KIND_IMAGE && !isStack(req) {
 		e.imageVolumes = builtImageVolumes(ctx, imageRef)
 	}
