@@ -32,19 +32,40 @@ func (s *Service) StopStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRes
 		}
 	}
 	defer s.lockStack(slug)()
+	return s.stopLocked(ctx, slug, services), nil
+}
+
+// stopLocked is StopStack for a caller that holds the stack's lock.
+func (s *Service) stopLocked(ctx context.Context, slug string, services []string) *pb.StackResult {
 	res, err := dockercli.Run(ctx, time.Minute, s.composeCtl(slug, append([]string{"stop"}, services...)...)...)
 	if err == nil && res.Code == 0 {
-		return &pb.StackResult{Ok: true}, nil
+		return &pb.StackResult{Ok: true}
 	}
 	// A single-image app has no compose service to name, so its fallback is the stack's own container.
 	if len(services) > 0 {
-		return &pb.StackResult{Ok: false, Error: stackFailure(res, err, dockercli.Result{}, nil)}, nil
+		return &pb.StackResult{Ok: false, Error: stackFailure(res, err, dockercli.Result{}, nil)}
 	}
 	r2, err2 := dockercli.Run(ctx, 30*time.Second, "stop", "deplo-"+slug)
 	if err2 == nil && r2.Code == 0 {
-		return &pb.StackResult{Ok: true}, nil
+		return &pb.StackResult{Ok: true}
 	}
-	return &pb.StackResult{Ok: false, Error: stackFailure(res, err, r2, err2)}, nil
+	return &pb.StackResult{Ok: false, Error: stackFailure(res, err, r2, err2)}
+}
+
+// stopForRestore stops the stack before its data is replaced; it fails while any of it still runs.
+func (s *Service) stopForRestore(ctx context.Context, slug string) error {
+	res := s.stopLocked(ctx, slug, nil)
+	if res.GetOk() {
+		return nil
+	}
+	// A server the App never ran on has nothing to stop, and that is no reason to refuse.
+	for _, f := range []string{"label=com.docker.compose.project=deplo-" + slug, "name=^deplo-" + slug + "$"} {
+		ps, err := dockercli.Run(ctx, 15*time.Second, "ps", "-q", "--filter", f, "--filter", "status=running")
+		if err != nil || ps.Code != 0 || strings.TrimSpace(ps.Stdout) != "" {
+			return fmt.Errorf("the app could not be stopped, so nothing was changed: %s", res.GetError())
+		}
+	}
+	return nil
 }
 
 // StartStack starts a previously stopped stack.

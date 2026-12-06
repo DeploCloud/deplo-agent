@@ -298,9 +298,12 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 		}
 	}
 
+	// Held to the end, so a deploy's compose up never meets half-restored volumes.
+	defer s.lockStack(slug)()
 	e.log("info", "Stopping the stack")
-	if _, err := dockercli.Run(ctx, 90*time.Second, s.composeCtl(slug, "stop")...); err != nil {
-		e.log("warn", "stack stop: "+err.Error()+" (continuing)")
+	if err := s.stopForRestore(ctx, slug); err != nil {
+		e.result(false, err.Error())
+		return
 	}
 
 	rd, closeSrc, oerr := src.open(ctx)
@@ -330,7 +333,7 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 		return
 	}
 	e.log("info", "Re-applying the backed-up stack configuration")
-	res, rerr := s.Reroute(ctx, rr)
+	res, rerr := s.rerouteLocked(ctx, rr)
 	if rerr != nil {
 		e.result(false, "restart stack: "+rerr.Error())
 		return
