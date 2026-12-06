@@ -192,6 +192,8 @@ func newGRPCServer(certMgr *server.CertManager) *grpc.Server {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(certMgr.ServerTLSConfig())))
 	}
 	opts = append(opts,
+		grpc.ChainUnaryInterceptor(recoverUnary),
+		grpc.ChainStreamInterceptor(recoverStream),
 		grpc.MaxRecvMsgSize(256*1024*1024),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
 			MinTime:             15 * time.Second,
