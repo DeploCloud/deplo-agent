@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -120,6 +121,73 @@ func TestRestore_s3ProvenArtifactRestoresFromTheLocalCopy(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(out); string(b) != string(payload) {
 		t.Errorf("restored %q, want %q", b, payload)
+	}
+	assertNoSpool(t, store)
+}
+
+func projectTar(t *testing.T, cut bool) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	body := []byte("restored")
+	size := int64(len(body))
+	if cut {
+		size = 1 << 20
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "files/keep.txt", Mode: 0o644, Size: size, Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if !cut {
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return buf.Bytes()
+}
+
+// An upload carries no digest, so it is read to its end before the stack is stopped or anything wiped.
+func TestRestore_cutUploadChangesNothing(t *testing.T) {
+	argv := dockerOnPath(t, "exit 0")
+	s, store := newStoreService(t)
+	recipient, identity := testKeypair(t)
+	const slug = "deplo-agent-test-restore"
+	keep := filepath.Join(s.filesRoot(slug), "keep.txt")
+	mustWrite(t, keep, "precious")
+	src := &artifactSource{stream: bytes.NewReader(encryptedArtifact(t, recipient, projectTar(t, true))), identity: identity}
+	e, result := collectRestore()
+	s.restoreArtifact(context.Background(), pb.BackupKind_BACKUP_KIND_PROJECT, nil,
+		&pb.ProjectDescriptor{Slug: slug, VolumeNames: []string{"deplo-agent-test-vol"}, IncludeFiles: true}, src, e)
+	if r := result(); r == nil || r.GetOk() || !strings.Contains(r.GetError(), "nothing was changed") {
+		t.Fatalf("want a refusal before the wipe, got %+v", r)
+	}
+	if b, _ := os.ReadFile(keep); string(b) != "precious" {
+		t.Error("the files dir was wiped for a cut upload")
+	}
+	if calls := argv(); len(calls) > 0 && calls[0] != "" {
+		t.Errorf("docker ran for a cut upload: %q", calls)
+	}
+	assertNoSpool(t, store)
+}
+
+func TestRestore_uploadRestoresFromTheLocalCopy(t *testing.T) {
+	dockerOnPath(t, "exit 0")
+	s, store := newStoreService(t)
+	recipient, identity := testKeypair(t)
+	const slug = "deplo-agent-test-restore"
+	keep := filepath.Join(s.filesRoot(slug), "keep.txt")
+	mustWrite(t, keep, "precious")
+	src := &artifactSource{stream: bytes.NewReader(encryptedArtifact(t, recipient, projectTar(t, false))), identity: identity}
+	e, result := collectRestore()
+	s.restoreArtifact(context.Background(), pb.BackupKind_BACKUP_KIND_PROJECT, nil,
+		&pb.ProjectDescriptor{Slug: slug, IncludeFiles: true}, src, e)
+	if r := result(); r == nil || !r.GetOk() {
+		t.Fatalf("want a successful restore, got %+v", r)
+	}
+	if b, _ := os.ReadFile(keep); string(b) != "restored" {
+		t.Errorf("files dir holds %q, want the backup's", b)
 	}
 	assertNoSpool(t, store)
 }

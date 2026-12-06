@@ -290,6 +290,14 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 	}
 	e.log("info", fmt.Sprintf("Restoring project %q from %s", slug, src.label))
 
+	if !src.integrityProven {
+		e.log("info", "Reading the whole backup before restoring it")
+		if err := checkProjectArchive(ctx, src); err != nil {
+			e.result(false, "this backup is damaged or incomplete, so nothing was changed: "+err.Error())
+			return
+		}
+	}
+
 	e.log("info", "Stopping the stack")
 	if _, err := dockercli.Run(ctx, 90*time.Second, s.composeCtl(slug, "stop")...); err != nil {
 		e.log("warn", "stack stop: "+err.Error()+" (continuing)")
@@ -302,6 +310,8 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 	}
 	defer closeSrc()
 
+	// From the wipe on, only finishing keeps the data: a dropped panel link must not stop it halfway.
+	ctx = context.WithoutCancel(ctx)
 	snapshot, err := s.unpackProjectArchive(ctx, slug, p.GetVolumeNames(), rd, e)
 	if err != nil {
 		e.result(false, err.Error())
@@ -389,6 +399,25 @@ func readSnapshotEntry(tr io.Reader, name string) ([]byte, error) {
 		return nil, fmt.Errorf("snapshot entry %q exceeds the %d-byte limit", name, int64(maxSnapshotBytes))
 	}
 	return b, nil
+}
+
+// checkProjectArchive reads an unproven archive to its end, so a cut or damaged one fails before the wipe.
+func checkProjectArchive(ctx context.Context, src *artifactSource) error {
+	rd, closeSrc, err := src.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeSrc()
+	tr := tar.NewReader(&budgetReader{r: rd, budget: maxProjectRestoreBytes})
+	for {
+		if _, err := tr.Next(); err == io.EOF {
+			break
+		} else if err != nil {
+			return err
+		}
+	}
+	_, err = io.Copy(io.Discard, rd)
+	return err
 }
 
 type budgetReader struct {

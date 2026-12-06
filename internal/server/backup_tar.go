@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
+	"github.com/DeploCloud/deplo-agent/internal/pace"
 )
 
 var volumeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -162,6 +163,9 @@ func parseEnvFile(s string) map[string]string {
 	return out
 }
 
+// ponytail: one deadline sized for the largest archive at the pace floor; an idle timeout if a stuck helper must die sooner.
+const restoreExtractTimeout = 10*time.Minute + time.Duration(maxProjectRestoreBytes/pace.Floor)*time.Second
+
 type volumeStreams struct {
 	ctx     context.Context
 	writers map[string]*volumeWriter
@@ -182,7 +186,7 @@ func newVolumeStreams(ctx context.Context, vols []string) *volumeStreams {
 		pr, pw := io.Pipe()
 		w := &volumeWriter{pw: pw, tw: tar.NewWriter(pw), done: make(chan error, 1)}
 		go func(v string, reader *io.PipeReader) {
-			code, err := dockercli.PipeIn(ctx, 10*time.Minute, reader, nil,
+			code, err := dockercli.PipeIn(ctx, restoreExtractTimeout, reader, nil,
 				volumeHelperRun(ctx, "-i", "-v", v+":/v", volumeHelperImage,
 					"tar", "-C", "/v", "-xf", "-")...)
 			if err == nil && code != 0 {
