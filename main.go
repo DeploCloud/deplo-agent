@@ -133,8 +133,8 @@ func main() {
 		log.Printf("deplo-agent: WARNING serving WITHOUT mTLS (--insecure)")
 	}
 
-	srv := newGRPCServer(certMgr)
 	svc := server.New(*stackDir, *buildTmpDir, *dataDir, *dataBase)
+	srv := newGRPCServer(certMgr, svc)
 	if err := svc.PlaceProbe(); err != nil {
 		fmt.Fprintf(os.Stderr, "deplo-agent: could not place the health check probe: %v\n", err)
 	}
@@ -186,14 +186,14 @@ func main() {
 }
 
 // newGRPCServer is the agent's one gRPC server; every listener and link it serves shares these credentials.
-func newGRPCServer(certMgr *server.CertManager) *grpc.Server {
+func newGRPCServer(certMgr *server.CertManager, svc *server.Service) *grpc.Server {
 	var opts []grpc.ServerOption
 	if certMgr != nil {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(certMgr.ServerTLSConfig())))
 	}
 	opts = append(opts,
 		grpc.ChainUnaryInterceptor(recoverUnary),
-		grpc.ChainStreamInterceptor(recoverStream),
+		grpc.ChainStreamInterceptor(recoverStream, svc.TrackWork),
 		grpc.MaxRecvMsgSize(256*1024*1024),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
 			MinTime:             15 * time.Second,

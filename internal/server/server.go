@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -165,6 +166,7 @@ type Service struct {
 	mu      sync.Mutex
 	deploys map[string]*inflight
 	jobs    map[string]*job
+	work    atomic.Int64
 
 	certMgr    *CertManager
 	pendingMu  sync.Mutex
@@ -409,6 +411,7 @@ func (s *Service) ReattachDeploy(req *pb.ReattachRequest, stream pb.Agent_Reatta
 }
 
 func (s *Service) driveDeploy(ctx context.Context, id string, req *pb.DeployRequest, contextFile string, f *inflight) {
+	defer s.working()()
 	defer f.cancel()
 	if contextFile != "" {
 		defer os.Remove(contextFile)

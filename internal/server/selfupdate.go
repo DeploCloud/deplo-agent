@@ -99,6 +99,9 @@ func (s *Service) applyUpdate(ctx context.Context, exePath string, req *pb.SelfU
 			"the agent release has no binary for this host's architecture (%s); re-run the installer once a release includes it", runtime.GOARCH)
 	}
 
+	if err := s.busy(); err != nil {
+		return nil, err
+	}
 	// Forward-only, like the control plane (DeploCloud/deplo docs/agents/fleet-rollout.md section 10).
 	if versionNewer(AgentVersion, req.GetVersion()) {
 		return nil, status.Errorf(codes.FailedPrecondition,
@@ -109,6 +112,11 @@ func (s *Service) applyUpdate(ctx context.Context, exePath string, req *pb.SelfU
 		return nil, err
 	}
 
+	// Asked again after the download. ponytail: work that starts in the grace before the re-exec is still cut.
+	if err := s.busy(); err != nil {
+		os.Remove(staged)
+		return nil, err
+	}
 	// The binary that runs now stays beside the new one until the new one answers (deplo ADR-0043).
 	prev := exePath + ".previous"
 	_ = os.Remove(prev)

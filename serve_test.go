@@ -234,8 +234,8 @@ func startAgentWith(t *testing.T, lis net.Listener, saved bool) *agentUnderTest 
 		t.Fatal(err)
 	}
 	lc.Logf = t.Logf
-	srv := newGRPCServer(cm)
 	svc := server.New(t.TempDir(), t.TempDir(), "/", "")
+	srv := newGRPCServer(cm, svc)
 	svc.EnableAgentLink(lc.Addresses)
 	var port *link.Port
 	if lis != nil {
