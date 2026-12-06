@@ -378,6 +378,45 @@ func TestNewArtifactWriter_rejectsBadRecipient(t *testing.T) {
 	}
 }
 
+// A copy that fails is what the backup says, without a "write backup artifact:" or "upload to S3:" in front: the
+// panel matches errNoVolumeFiles word for word. A destination's own failure keeps its words.
+func TestWriteArtifact_aFailedCopySaysItsOwnReason(t *testing.T) {
+	s, root := newStoreService(t)
+	recipient, _ := testKeypair(t)
+	key := "deplo/team_a/app/prj_1/20260101T000000Z-brun_1.tar.gz.age"
+	dest, err := destinationFromBackup(s, &pb.BackupRequest{
+		Store:        &pb.StoreTarget{ObjectKey: key},
+		AgeRecipient: recipient,
+	}, nil)
+	if err != nil {
+		t.Fatalf("destinationFromBackup: %v", err)
+	}
+
+	_, err = s.writeArtifact(context.Background(), dest, func(w io.Writer) error {
+		if _, werr := w.Write([]byte("partial")); werr != nil {
+			return werr
+		}
+		return errNoVolumeFiles
+	})
+	if err == nil || statusMessage(err) != errNoVolumeFiles.Error() {
+		t.Fatalf("the copy's own failure must be the answer, word for word: %v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, key)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, key), []byte("earlier"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.writeArtifact(context.Background(), dest, func(w io.Writer) error {
+		_, werr := w.Write(bytes.Repeat([]byte("data"), 1<<16))
+		return werr
+	})
+	if err == nil || !strings.Contains(statusMessage(err), "already exists") {
+		t.Fatalf("a destination that refused the backup must say so: %v", err)
+	}
+}
+
 func TestWriteArtifact_storeRoundTripThroughSource(t *testing.T) {
 	s, root := newStoreService(t)
 	recipient, identity := testKeypair(t)

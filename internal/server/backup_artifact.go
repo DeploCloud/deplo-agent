@@ -292,9 +292,12 @@ var errStreamStalled = errors.New("the control plane stopped taking the backup f
 func (s *Service) writeArtifact(ctx context.Context, dest *artifactDestination, produce func(io.Writer) error) (out artifactWritten, err error) {
 	pr, pw := io.Pipe()
 	var decrypted int64
+	// Sent before the pipe closes, so a destination that stopped on that close finds it here.
+	produced := make(chan error, 1)
 	go func() {
 		aw, aerr := newArtifactWriter(pw, dest.recipient)
 		if aerr != nil {
+			produced <- aerr
 			pw.CloseWithError(aerr)
 			return
 		}
@@ -303,10 +306,19 @@ func (s *Service) writeArtifact(ctx context.Context, dest *artifactDestination, 
 			perr = cerr
 		}
 		decrypted = aw.DecryptedSize()
+		produced <- perr
 		pw.CloseWithError(perr)
 	}()
 	defer func() {
 		if err != nil {
+			// A copy that failed is the reason, not its destination: the panel matches errNoVolumeFiles word for word.
+			select {
+			case perr := <-produced:
+				if perr != nil {
+					err = perr
+				}
+			default:
+			}
 			_ = pr.CloseWithError(err)
 		}
 	}()
