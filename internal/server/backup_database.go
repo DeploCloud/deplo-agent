@@ -92,7 +92,7 @@ func restoreArgv(d *pb.DatabaseDescriptor) (argv []string, env []string, err err
 	switch dbType {
 	case "postgres":
 		a, env := execWithSecretEnv(pw, "PGPASSWORD", "-i")
-		a = append(a, c, "pg_restore", "-U", user, "--clean", "--if-exists", "-d", db)
+		a = append(a, c, "pg_restore", "-U", user, "--clean", "--if-exists", "--single-transaction", "--exit-on-error", "-d", db)
 		return a, env, nil
 	case "mysql", "mariadb":
 		a, env := execWithSecretEnv(pw, "MYSQL_PWD", "-i")
@@ -182,7 +182,7 @@ func (s *Service) restoreDatabase(ctx context.Context, d *pb.DatabaseDescriptor,
 		return
 	}
 	defer closeSrc()
-	code, rerr := dockercli.PipeIn(ctx, backupStepTimeout, rd, env, argv...)
+	code, rerr := restorePipe(ctx, rd, env, argv...)
 	if rerr != nil {
 		e.result(false, "restore: "+rerr.Error())
 		return
@@ -239,7 +239,7 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 		e.result(false, "redis FLUSHALL: "+combineErr(err, res.Stderr))
 		return
 	}
-	if code, werr := dockercli.PipeIn(ctx, backupStepTimeout, rd, nil,
+	if code, werr := restorePipe(ctx, rd, nil,
 		"exec", "-i", c, "sh", "-c", "cat > "+shellQuote(rdbPath)); werr != nil {
 		e.result(false, "write RDB into container: "+werr.Error())
 		return

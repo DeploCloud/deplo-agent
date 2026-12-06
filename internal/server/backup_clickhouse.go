@@ -108,7 +108,7 @@ func (s *Service) restoreClickhouse(ctx context.Context, d *pb.DatabaseDescripto
 
 	argv, env := chClientPrefix(d, true)
 	argv = append(argv, "--multiquery")
-	code, rerr := dockercli.PipeIn(ctx, backupStepTimeout, rd, env, argv...)
+	code, rerr := restorePipe(ctx, rd, env, argv...)
 	if rerr != nil {
 		e.result(false, "restore: "+rerr.Error())
 		return

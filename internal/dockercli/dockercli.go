@@ -273,6 +273,8 @@ func pipe(ctx context.Context, timeout time.Duration, src io.Reader, dst io.Writ
 	defer cleanupIfCancelled(cctx, cleanup)
 	cmd := Command(cctx, "docker", args...)
 	cmd.Env = scopedEnv(extraEnv)
+	// A source stuck in Read would otherwise keep Wait from returning after the kill.
+	cmd.WaitDelay = WaitDelay
 	var errb strings.Builder
 	// What a pipe carries is a copy, a backup or a restore: it runs last (deplo ADR-0043).
 	if src != nil {

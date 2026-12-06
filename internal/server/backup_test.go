@@ -134,6 +134,10 @@ func TestRestoreArgv_postgresIfExists(t *testing.T) {
 	if !containsToken(argv, "--clean") || !containsToken(argv, "--if-exists") {
 		t.Errorf("postgres restore must pass --clean --if-exists, got %v", argv)
 	}
+	// A restore cut halfway must leave the database as it was, not with its tables dropped.
+	if !containsToken(argv, "--single-transaction") || !containsToken(argv, "--exit-on-error") {
+		t.Errorf("postgres restore must run in one transaction, got %v", argv)
+	}
 }
 
 // Redis restore must NOT go through the uniform stdin-pipe argv path: an RDB dump can't be fed to a restore tool's stdin (redis-cli --pipe speaks RESP, not RDB).
