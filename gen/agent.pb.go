@@ -391,9 +391,9 @@ const (
 	// attached and absent from live_networks: the networks of Environments and previews
 	// that are gone. Never the platform's own (`deplo`, `deplo-internal`, `deplo-socket`).
 	CleanupScope_CLEANUP_SCOPE_LEFTOVER_NETWORKS CleanupScope = 6
-	// ANONYMOUS volumes (a 64-hex name nothing can ever mount again by name) that NO
-	// container references, older than min_age_hours: the data dirs of removed
-	// containers. A NAMED volume is never a candidate, however dangling.
+	// Dangling volumes provably Deplo's and empty-handed, older than min_age_hours: a build
+	// cache with its sentinel, or an EMPTY `deplo-` volume. Never an anonymous volume:
+	// nothing on it says whose data it holds.
 	CleanupScope_CLEANUP_SCOPE_ORPHAN_VOLUMES CleanupScope = 7
 	// Tagged images Deplo did NOT build (no deplo.managed label) that NO container
 	// references, last pulled/tagged more than min_age_hours ago: the images of stacks

@@ -23,10 +23,11 @@ func isBuildkitCache(mountpoint string) bool {
 
 var anonymousVolume = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// An anonymous volume is never a candidate: nothing on it says whose data it holds.
 func cleanOrphanVolumes(ctx context.Context, p cleanupParams, idx *containerIndex) *pb.CleanupScopeResult {
 	return cleanDanglingVolumes(ctx, p, idx, pb.CleanupScope_CLEANUP_SCOPE_ORPHAN_VOLUMES,
 		func(name, mountpoint string) bool {
-			return isBuildkitCache(mountpoint) || anonymousVolume.MatchString(name) ||
+			return isBuildkitCache(mountpoint) ||
 				(strings.HasPrefix(name, deploVolumePrefix) && isEmptyDir(mountpoint))
 		})
 }

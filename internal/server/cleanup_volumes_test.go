@@ -54,8 +54,8 @@ func TestDockerCleanup_orphanBuildkit_skipsIndexedVolume(t *testing.T) {
 	}
 }
 
-// Only a dangling ANONYMOUS volume is a candidate: a named one, however dangling, is somebody's data and stays.
-func TestDockerCleanup_orphanVolumes_anonymousOnly(t *testing.T) {
+// An anonymous dangling volume is never removed, data or not: nothing proves it is Deplo's.
+func TestDockerCleanup_orphanVolumes_neverAnonymous(t *testing.T) {
 	h := newFixture(t)
 	anon := strings.Repeat("ab", 32)
 	anonMount := filepath.Join(t.TempDir(), "_data")
@@ -65,11 +65,10 @@ func TestDockerCleanup_orphanVolumes_anonymousOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(anonMount, "PG_VERSION"), []byte("18"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	held := strings.Repeat("cd", 32)
-	h.danglingVolumes = []string{"mongo-data", anon, held}
+	emptyAnon := strings.Repeat("cd", 32)
+	h.danglingVolumes = []string{"mongo-data", anon, emptyAnon}
 	h.volumeMounts[anon] = anonMount
-	h.volumeMounts[held] = anonMount
-	h.inspectRows = append(h.inspectRows, "sha256:fff|"+held+",")
+	h.volumeMounts[emptyAnon] = t.TempDir()
 	h.install(t)
 
 	resp, err := newService(t).DockerCleanup(context.Background(), &pb.DockerCleanupRequest{
@@ -79,11 +78,10 @@ func TestDockerCleanup_orphanVolumes_anonymousOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := resultFor(t, resp, pb.CleanupScope_CLEANUP_SCOPE_ORPHAN_VOLUMES)
-	if got := h.argv(); len(got) != 1 || got[0] != "volume rm "+anon {
-		t.Fatalf("want exactly the anonymous dangling volume removed, got %v", got)
+	if got := h.argv(); len(got) != 0 {
+		t.Fatalf("removed %v; an anonymous volume may be another tool's data", got)
 	}
-	if r.GetItemsRemoved() != 1 || r.GetReclaimedBytes() == 0 {
+	if r := resultFor(t, resp, pb.CleanupScope_CLEANUP_SCOPE_ORPHAN_VOLUMES); r.GetItemsRemoved() != 0 {
 		t.Fatalf("result: %+v", r)
 	}
 }
