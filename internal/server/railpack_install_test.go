@@ -112,3 +112,14 @@ func TestInstallTarBinaryMissingEntry(t *testing.T) {
 		t.Fatal("a failed install must not leave the destination behind")
 	}
 }
+
+func TestRailpackSHA256_coversEveryArchItInstalls(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		if _, err := railpackAssetURL(railpackVersion, "linux", arch); err != nil {
+			t.Fatalf("%s: %v", arch, err)
+		}
+		if sum := railpackSHA256[arch]; len(sum) != 64 {
+			t.Fatalf("no sha256 pinned for railpack %s on %s", railpackVersion, arch)
+		}
+	}
+}
