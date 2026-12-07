@@ -137,12 +137,13 @@ func wipeVolume(ctx context.Context, vol string) error {
 	}
 	code, err := dockercli.Stream(ctx, 5*time.Minute, func(string) {}, "",
 		volumeHelperRun(ctx, "-v", vol+":/v", volumeHelperImage,
-			"sh", "-c", "rm -rf /v/..?* /v/.[!.]* /v/* 2>/dev/null || true")...)
+			// A glob that matches nothing already exits 0, so a non-zero exit is a file that stayed.
+			"sh", "-c", `rm -rf /v/..?* /v/.[!.]* /v/* && [ -z "$(ls -A /v)" ]`)...)
 	if err != nil {
 		return err
 	}
 	if code != 0 {
-		return fmt.Errorf("wipe exited %d", code)
+		return fmt.Errorf("the volume could not be emptied (exit %d)", code)
 	}
 	return nil
 }
