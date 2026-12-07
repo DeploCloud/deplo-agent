@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -172,19 +170,27 @@ func (s *Service) ListFiles(ctx context.Context, req *pb.ListFilesRequest) (*pb.
 	if err := validateSlug(req.GetSlug()); err != nil {
 		return nil, err
 	}
-	root := s.filesRoot(req.GetSlug())
-	abs, err := resolveInside(root, req.GetPath())
+	rel, err := normalizeRel(req.GetPath())
 	if err != nil {
 		return nil, err
 	}
-	rel, _ := normalizeRel(req.GetPath())
-	dirents, err := os.ReadDir(abs)
+	r, err := s.openFiles(req.GetSlug(), false)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	dir, err := r.Open(inRoot(rel))
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound, "list %s: %v", rel, err)
+	}
+	dirents, err := dir.ReadDir(-1)
+	dir.Close()
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "list %s: %v", rel, err)
 	}
 	entries := make([]*pb.FileEntry, 0, len(dirents))
 	for _, d := range dirents {
-		info, err := os.Stat(filepath.Join(abs, d.Name()))
+		info, err := r.Stat(path.Join(inRoot(rel), d.Name()))
 		if err != nil {
 			continue
 		}
@@ -226,13 +232,16 @@ func (s *Service) ReadFile(ctx context.Context, req *pb.ReadFileRequest) (*pb.Re
 	if err := validateSlug(req.GetSlug()); err != nil {
 		return nil, err
 	}
-	root := s.filesRoot(req.GetSlug())
-	abs, err := resolveInside(root, req.GetPath())
+	rel, err := normalizeRel(req.GetPath())
 	if err != nil {
 		return nil, err
 	}
-	rel, _ := normalizeRel(req.GetPath())
-	f, err := os.Open(abs)
+	r, err := s.openFiles(req.GetSlug(), false)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	f, err := r.Open(inRoot(rel))
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "read %s: %v", rel, err)
 	}
@@ -282,12 +291,16 @@ func (s *Service) writeBytes(slug, p string, data []byte) (*pb.FileEntryResult, 
 	if err := validateSlug(slug); err != nil {
 		return nil, err
 	}
-	root := s.filesRoot(slug)
-	abs, rel, err := resolveParentInside(root, p)
+	rel, err := requiredRel(p)
 	if err != nil {
 		return nil, err
 	}
-	if li, e := os.Lstat(abs); e == nil {
+	r, err := s.openFiles(slug, true)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	if li, e := r.Lstat(rel); e == nil {
 		if li.Mode()&os.ModeSymlink != 0 {
 			return nil, status.Error(codes.InvalidArgument, "refusing to write through a symlink")
 		}
@@ -295,14 +308,11 @@ func (s *Service) writeBytes(slug, p string, data []byte) (*pb.FileEntryResult, 
 			return nil, status.Error(codes.InvalidArgument, "a folder already exists there")
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+	if err := r.MkdirAll(path.Dir(rel), 0o755); err != nil {
 		return nil, status.Errorf(codes.Internal, "mkdir: %v", err)
 	}
-	f, err := os.OpenFile(abs, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o644)
+	f, err := r.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
-			return nil, status.Error(codes.InvalidArgument, "refusing to write through a symlink")
-		}
 		return nil, status.Errorf(codes.Internal, "write %s: %v", rel, err)
 	}
 	if _, err := f.Write(data); err != nil {
@@ -312,40 +322,48 @@ func (s *Service) writeBytes(slug, p string, data []byte) (*pb.FileEntryResult, 
 	if err := f.Close(); err != nil {
 		return nil, status.Errorf(codes.Internal, "write %s: %v", rel, err)
 	}
-	return s.entryResult(abs, rel)
+	return entryResult(r, rel)
 }
 
 func (s *Service) CreateDir(ctx context.Context, req *pb.CreateDirRequest) (*pb.FileEntryResult, error) {
 	if err := validateSlug(req.GetSlug()); err != nil {
 		return nil, err
 	}
-	root := s.filesRoot(req.GetSlug())
-	abs, rel, err := resolveParentInside(root, req.GetPath())
+	rel, err := requiredRel(req.GetPath())
 	if err != nil {
 		return nil, err
 	}
-	if _, e := os.Stat(abs); e == nil {
+	r, err := s.openFiles(req.GetSlug(), true)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	if _, e := r.Lstat(rel); e == nil {
 		return nil, status.Error(codes.AlreadyExists, "that path already exists")
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	if err := r.MkdirAll(rel, 0o755); err != nil {
 		return nil, status.Errorf(codes.Internal, "mkdir %s: %v", rel, err)
 	}
-	return s.entryResult(abs, rel)
+	return entryResult(r, rel)
 }
 
 func (s *Service) DeleteFile(ctx context.Context, req *pb.DeleteFileRequest) (*pb.DeleteFileResult, error) {
 	if err := validateSlug(req.GetSlug()); err != nil {
 		return nil, err
 	}
-	root := s.filesRoot(req.GetSlug())
-	abs, err := resolveInside(root, req.GetPath())
+	rel, err := normalizeRel(req.GetPath())
 	if err != nil {
 		return nil, err
 	}
-	if abs == canonicalRoot(root) {
+	if rel == "" {
 		return nil, status.Error(codes.InvalidArgument, "cannot delete the project files root")
 	}
-	if err := os.RemoveAll(abs); err != nil {
+	r, err := s.openFiles(req.GetSlug(), false)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	if err := r.RemoveAll(rel); err != nil {
 		return nil, status.Errorf(codes.Internal, "delete: %v", err)
 	}
 	return &pb.DeleteFileResult{Ok: true}, nil
@@ -355,32 +373,67 @@ func (s *Service) RenameFile(ctx context.Context, req *pb.RenameFileRequest) (*p
 	if err := validateSlug(req.GetSlug()); err != nil {
 		return nil, err
 	}
-	root := s.filesRoot(req.GetSlug())
-	from, err := resolveInside(root, req.GetPath())
+	from, err := normalizeRel(req.GetPath())
 	if err != nil {
 		return nil, err
 	}
-	if from == canonicalRoot(root) {
+	if from == "" {
 		return nil, status.Error(codes.InvalidArgument, "cannot move the project files root")
 	}
-	to, rel, err := resolveParentInside(root, req.GetNewPath())
+	to, err := requiredRel(req.GetNewPath())
 	if err != nil {
 		return nil, err
 	}
-	if _, e := os.Stat(to); e == nil {
+	r, err := s.openFiles(req.GetSlug(), false)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	if _, e := r.Lstat(to); e == nil {
 		return nil, status.Error(codes.AlreadyExists, "the destination already exists")
 	}
-	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+	if err := r.MkdirAll(path.Dir(to), 0o755); err != nil {
 		return nil, status.Errorf(codes.Internal, "mkdir: %v", err)
 	}
-	if err := os.Rename(from, to); err != nil {
+	if err := r.Rename(from, to); err != nil {
 		return nil, status.Errorf(codes.Internal, "rename: %v", err)
 	}
-	return s.entryResult(to, rel)
+	return entryResult(r, to)
 }
 
-func (s *Service) entryResult(abs, rel string) (*pb.FileEntryResult, error) {
-	st, err := os.Stat(abs)
+// openFiles opens the app's files dir as a root, so no link its containers plant can lead an RPC out (AGT-03).
+func (s *Service) openFiles(slug string, create bool) (*os.Root, error) {
+	dir := s.filesRoot(slug)
+	if create {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, status.Errorf(codes.Internal, "mkdir: %v", err)
+		}
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound, "this app has no files yet: %v", err)
+	}
+	return r, nil
+}
+
+// inRoot names a normalized path for an os.Root, where the files dir itself is ".".
+func inRoot(rel string) string {
+	if rel == "" {
+		return "."
+	}
+	return rel
+}
+
+func requiredRel(p string) (string, error) {
+	rel, err := normalizeRel(p)
+	if err == nil && rel == "" {
+		err = status.Error(codes.InvalidArgument, "a path is required")
+	}
+	return rel, err
+}
+
+func entryResult(r *os.Root, rel string) (*pb.FileEntryResult, error) {
+	st, err := r.Stat(rel)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "stat: %v", err)
 	}

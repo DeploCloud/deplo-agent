@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,19 +34,26 @@ func validateVolumeName(name string) error {
 	return nil
 }
 
+// addDirToTar reads through an os.Root: an app's container can swap a file for a link mid-walk (AGT-03).
 func addDirToTar(tw *tar.Writer, root, prefix string) error {
-	return filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	fsys := r.FS()
+	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
+		if p == "." {
 			return nil
 		}
-		name := prefix + "/" + filepath.ToSlash(rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		name := prefix + "/" + p
 		switch {
 		case info.IsDir():
 			return tw.WriteHeader(&tar.Header{
@@ -65,7 +73,7 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 			if err := tw.WriteHeader(hdr); err != nil {
 				return err
 			}
-			f, err := os.Open(p)
+			f, err := fsys.Open(p)
 			if err != nil {
 				return err
 			}
