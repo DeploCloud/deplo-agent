@@ -167,6 +167,8 @@ type Service struct {
 	deploys map[string]*inflight
 	jobs    map[string]*job
 	work    atomic.Int64
+	// Held from the first SelfUpdate on: a second would keep the new binary as .previous.
+	updating sync.Mutex
 
 	certMgr    *CertManager
 	pendingMu  sync.Mutex

@@ -99,6 +99,15 @@ func (s *Service) applyUpdate(ctx context.Context, exePath string, req *pb.SelfU
 			"the agent release has no binary for this host's architecture (%s); re-run the installer once a release includes it", runtime.GOARCH)
 	}
 
+	if !s.updating.TryLock() {
+		return nil, status.Error(codes.FailedPrecondition, "this server agent is already updating itself")
+	}
+	applied := false
+	defer func() {
+		if !applied {
+			s.updating.Unlock()
+		}
+	}()
 	if err := s.busy(); err != nil {
 		return nil, err
 	}
@@ -145,11 +154,33 @@ func (s *Service) applyUpdate(ctx context.Context, exePath string, req *pb.SelfU
 		}
 	}()
 
+	applied = true
 	return &pb.SelfUpdateResponse{Version: req.GetVersion(), Restarting: true}, nil
 }
 
+// SweepStagedUpdates removes the downloads a self-update killed mid-way left beside the binary.
+func SweepStagedUpdates() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+		exe = resolved
+	}
+	sweepStaged(filepath.Dir(exe))
+}
+
+func sweepStaged(dir string) {
+	left, _ := filepath.Glob(filepath.Join(dir, stagedUpdatePattern))
+	for _, f := range left {
+		_ = os.Remove(f)
+	}
+}
+
+const stagedUpdatePattern = ".deplo-agent-update-*"
+
 func (s *Service) stageVerifiedBinary(ctx context.Context, exe, url, wantSha256 string) (string, error) {
-	return stageVerified(ctx, filepath.Dir(exe), ".deplo-agent-update-*", "agent", url, wantSha256)
+	return stageVerified(ctx, filepath.Dir(exe), stagedUpdatePattern, "agent", url, wantSha256)
 }
 
 // stageVerified downloads one release binary into dir and returns its path once the sha256 matches; `what` names it in errors.

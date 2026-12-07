@@ -4722,9 +4722,9 @@ func (x *ProbeHttpResponse) GetLocation() string {
 // checks the digest, and swaps itself.
 type SelfUpdateRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The target version, normalized without a leading v (e.g. "1.2.0"). Used only
-	// for logging + the response echo; the agent does not gate on it (the control
-	// plane already decided this is the version to install).
+	// The target version, normalized without a leading v (e.g. "1.2.0"). The agent
+	// refuses one older than its own, and the guard that puts the old binary back
+	// waits for this version to answer.
 	Version string `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
 	// The published binaries, keyed by Go arch ("amd64" | "arm64").
 	Binaries      map[string]*ArchBinary `protobuf:"bytes,2,rep,name=binaries,proto3" json:"binaries,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`

@@ -1314,9 +1314,9 @@ message ProbeHttpResponse {
 // not talk to the GitHub API or know the release repo, it just fetches the chosen URL,
 // checks the digest, and swaps itself.
 message SelfUpdateRequest {
-  // The target version, normalized without a leading v (e.g. "1.2.0"). Used only
-  // for logging + the response echo; the agent does not gate on it (the control
-  // plane already decided this is the version to install).
+  // The target version, normalized without a leading v (e.g. "1.2.0"). The agent
+  // refuses one older than its own, and the guard that puts the old binary back
+  // waits for this version to answer.
   string version = 1;
   // The published binaries, keyed by Go arch ("amd64" | "arm64").
   map<string, ArchBinary> binaries = 2;

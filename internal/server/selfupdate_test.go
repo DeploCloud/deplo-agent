@@ -255,3 +255,50 @@ func TestDownloadFileIsHTTPSOnly(t *testing.T) {
 		}
 	}
 }
+
+// A second update while the first is applied would keep the NEW binary as .previous (AGT-15).
+func TestSelfUpdate_oneAtATime(t *testing.T) {
+	ctx := context.Background()
+	exe := filepath.Join(t.TempDir(), "deplo-agent")
+	if err := os.WriteFile(exe, []byte("OLD"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	captureReexec(t)
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+
+	stubDownload(t, nil, io.ErrUnexpectedEOF)
+	req := func(b []byte) *pb.SelfUpdateRequest {
+		return &pb.SelfUpdateRequest{Version: "99.0.0", Binaries: binariesFor("https://example/a", sha256Hex(b))}
+	}
+	if _, err := s.applyUpdate(ctx, exe, req([]byte("X"))); status.Code(err) != codes.Unavailable {
+		t.Fatalf("failed download: got %v, want Unavailable", err)
+	}
+
+	stubDownload(t, []byte("NEW"), nil)
+	if _, err := s.applyUpdate(ctx, exe, req([]byte("NEW"))); err != nil {
+		t.Fatalf("an update after a failed one must run: %v", err)
+	}
+	stubDownload(t, []byte("NEWER"), nil)
+	_, err := s.applyUpdate(ctx, exe, req([]byte("NEWER")))
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("second update: got %v, want FailedPrecondition", err)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "NEW" {
+		t.Errorf("binary is %q, want the first update's", got)
+	}
+}
+
+func TestSweepStagedRemovesOnlyStagedDownloads(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{".deplo-agent-update-123", ".deplo-agent-update-abc", "deplo-agent", "deplo-agent.previous"} {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweepStaged(dir)
+	left, _ := filepath.Glob(filepath.Join(dir, "*"))
+	hidden, _ := filepath.Glob(filepath.Join(dir, ".*"))
+	if len(left) != 2 || len(hidden) != 0 {
+		t.Fatalf("left %v %v, want only the binary and .previous", left, hidden)
+	}
+}
