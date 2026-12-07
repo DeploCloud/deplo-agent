@@ -3,7 +3,7 @@ module github.com/DeploCloud/deplo-agent
 go 1.26.11
 
 require (
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/chromedp/cdproto v0.158.5
 	github.com/chromedp/chromedp v0.21.0
 	github.com/coder/websocket v1.8.15
