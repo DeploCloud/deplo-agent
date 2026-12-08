@@ -15,9 +15,9 @@ func fakeCgroupTree(t *testing.T, controllers string) string {
 	mustWrite(t, filepath.Join(root, "cgroup.controllers"), "cpu memory pids\n")
 	dir := filepath.Join(root, "system.slice")
 	mustWrite(t, filepath.Join(dir, "cgroup.subtree_control"), controllers)
-	prevDir, prevMem := buildStepCgroupDir, hostMemTotal
-	buildStepCgroupDir, hostMemTotal = dir, func() int64 { return 8 << 30 }
-	t.Cleanup(func() { buildStepCgroupDir, hostMemTotal = prevDir, prevMem })
+	prevDir, prevMem, prevCPUs := buildStepCgroupDir, hostMemTotal, hostCPUs
+	buildStepCgroupDir, hostMemTotal, hostCPUs = dir, func() int64 { return 8 << 30 }, func() int { return 4 }
+	t.Cleanup(func() { buildStepCgroupDir, hostMemTotal, hostCPUs = prevDir, prevMem, prevCPUs })
 	return dir
 }
 
@@ -26,6 +26,8 @@ func fakeStepCgroup(t *testing.T, dir, name string) string {
 	path := filepath.Join(dir, name)
 	mustWrite(t, filepath.Join(path, "memory.max"), "max\n")
 	mustWrite(t, filepath.Join(path, "memory.oom.group"), "0\n")
+	mustWrite(t, filepath.Join(path, "cpu.max"), "max 100000\n")
+	mustWrite(t, filepath.Join(path, "cpu.weight"), "100\n")
 	return path
 }
 
@@ -58,6 +60,12 @@ func TestCapBuildStepsCapsOnlyNewStepsWhileABuildRuns(t *testing.T) {
 	if got := readTrim(t, filepath.Join(step, "memory.oom.group")); got != "1" {
 		t.Fatalf("memory.oom.group = %q, want the whole step killed together", got)
 	}
+	if got := readTrim(t, filepath.Join(step, "cpu.max")); got != "300000 100000" {
+		t.Fatalf("cpu.max = %q, want 3 of the 4 cores", got)
+	}
+	if got := readTrim(t, filepath.Join(step, "cpu.weight")); got != buildStepCPUWeight {
+		t.Fatalf("cpu.weight = %q, want below an app's 100", got)
+	}
 	release()
 	late := fakeStepCgroup(t, dir, buildStepCgroupPrefix+"while-the-second-build-runs")
 	for readTrim(t, filepath.Join(late, "memory.max")) == "max" {
@@ -72,6 +80,9 @@ func TestCapBuildStepsCapsOnlyNewStepsWhileABuildRuns(t *testing.T) {
 	for _, p := range []string{before, app, after} {
 		if got := readTrim(t, filepath.Join(p, "memory.max")); got != "max" {
 			t.Errorf("%s was capped (%s)", filepath.Base(p), got)
+		}
+		if got := readTrim(t, filepath.Join(p, "cpu.max")); got != "max 100000" {
+			t.Errorf("%s had its CPU capped (%s)", filepath.Base(p), got)
 		}
 	}
 }
@@ -92,6 +103,18 @@ func TestCapBuildStepsSkipsAnUnknownLayout(t *testing.T) {
 	buildStepCgroupDir = ""
 	if limit, _ := capBuildSteps(); limit != 0 {
 		t.Fatal("capped with the cap turned off")
+	}
+}
+
+// A build leaves the apps one core, and half of the only one on a single-core server.
+func TestBuildStepCPUMax(t *testing.T) {
+	prev := hostCPUs
+	t.Cleanup(func() { hostCPUs = prev })
+	for cpus, want := range map[int]string{1: "50000 100000", 2: "100000 100000", 8: "700000 100000"} {
+		hostCPUs = func() int { return cpus }
+		if got := buildStepCPUMax(); got != want {
+			t.Errorf("%d cores: cpu.max = %q, want %q", cpus, got, want)
+		}
 	}
 }
 

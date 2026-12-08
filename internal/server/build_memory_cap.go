@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,16 @@ var hostMemTotal = func() int64 {
 	return int64(si.Totalram) * int64(si.Unit)
 }
 
+var hostCPUs = runtime.NumCPU
+
+// buildStepCPUWeight is below an app container's default 100, so apps win a contended CPU.
+const buildStepCPUWeight = "20"
+
+// buildStepCPUMax leaves one core to the apps, or half of a lone one.
+func buildStepCPUMax() string {
+	return fmt.Sprintf("%d 100000", max((hostCPUs()-1)*100000, 50000))
+}
+
 var buildMemCap struct {
 	sync.Mutex
 	builds int
@@ -41,8 +52,8 @@ var buildMemCap struct {
 var memCapUnavailable sync.Once
 
 // capBuildSteps caps every BuildKit step cgroup that appears from now on at 75% of the host's
-// memory, until release; builds running at once share one watcher. limit is 0 on a host
-// whose layout it does not know (cgroup v1, another driver), which it logs once.
+// memory and all its cores but one, until release; builds running at once share one watcher.
+// limit is 0 on a host whose layout it does not know (cgroup v1, another driver), which it logs once.
 func capBuildSteps() (limit int64, release func()) {
 	return capBuildStepsAt(0)
 }
@@ -134,6 +145,9 @@ func watchBuildSteps(dir string, limit *atomic.Int64, seen map[string]bool, stop
 				path := filepath.Join(dir, name)
 				_ = writeCgroupFile(filepath.Join(path, "memory.max"), strconv.FormatInt(limit.Load(), 10))
 				_ = writeCgroupFile(filepath.Join(path, "memory.oom.group"), "1")
+				// Missing without the cpu controller: the memory cap still holds.
+				_ = writeCgroupFile(filepath.Join(path, "cpu.max"), buildStepCPUMax())
+				_ = writeCgroupFile(filepath.Join(path, "cpu.weight"), buildStepCPUWeight)
 			}
 		}
 		seen = now
@@ -152,7 +166,7 @@ func stepCgroups(dir string) map[string]bool {
 }
 
 func writeCgroupFile(path, value string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		return err
 	}
