@@ -5,6 +5,7 @@ syntax = "proto3";
 // docs/adr/0006-server-agent-is-a-per-host-go-binary.md.
 package deplo.agent.v1;
 
+import "build.proto";
 import "health.proto";
 import "identity.proto";
 import "logs.proto";
@@ -491,143 +492,6 @@ message HostMetrics {
   // the reclaimable half rather than leaving the gap with htop unexplained.
   int64 mem_free = 16;   // MemFree
   int64 mem_cache = 17;  // Buffers + Cached + SReclaimable
-}
-
-// ---------------------------------------------------------------------------
-// Deploy
-// ---------------------------------------------------------------------------
-
-// Where the agent gets the bytes it builds/runs. Part B implements GIT (the agent
-// clones with a short-lived token, D3) so a remote build never ships the whole repo
-// over the wire - only the clone URL + branch + ephemeral token.
-enum SourceKind {
-  SOURCE_KIND_UNSPECIFIED = 0;
-  // The control plane streams a tar archive of the materialised build context
-  // inside this Deploy call (see DeployRequest.context_chunk). One direction of
-  // traffic, one mTLS channel, no second control-plane endpoint (D3).
-  SOURCE_KIND_UPLOAD = 1;
-  // The agent runs a prebuilt image as-is (source: docker-image). No build.
-  SOURCE_KIND_IMAGE = 2;
-  // The agent clones a git URL itself with a short-lived token. PART B.
-  SOURCE_KIND_GIT = 3;
-  // A multi-service compose stack: the control plane rendered the full stack
-  // (buildComposeStack - Traefik labels, deplo-network wiring, the deplo.* labels on
-  // EVERY service) into compose_yaml; the agent neither builds nor pulls an image (each
-  // service's image comes up via `docker compose up` itself).
-  SOURCE_KIND_COMPOSE = 4;
-  // PART D: "deploy from dev workspace". The build context is the project's PERSISTENT
-  // dev workspace already on THIS agent's host (<dev-dir>/<slug>) - the developer's
-  // live, edited tree.
-  SOURCE_KIND_DEV_WORKSPACE = 5;
-}
-
-// How the agent turns the build context into an image.
-enum BuildKind {
-  BUILD_KIND_UNSPECIFIED = 0;
-  BUILD_KIND_NONE = 1;        // SOURCE_KIND_IMAGE: run as-is, no build
-  BUILD_KIND_DOCKERFILE = 2;  // build from a Dockerfile in the context
-  // The static, nixpacks and buildpacks builders are gone: Railpack serves static sites.
-  reserved 3, 4, 5;
-  reserved "BUILD_KIND_STATIC", "BUILD_KIND_NIXPACKS", "BUILD_KIND_BUILDPACKS";
-  BUILD_KIND_RAILPACK = 6;    // railpack plan, built by the daemon's BuildKit (build_spec)
-  // The compose file the source carries (GIT or UPLOAD). With compose_yaml empty the agent
-  // only reads that file and returns it as DeployResult.source_compose; with compose_yaml
-  // (the control plane's render of it) it builds the services from the checkout and brings
-  // the stack up there. Advertised as `deploy.compose.source`.
-  BUILD_KIND_COMPOSE = 7;
-}
-
-// The build method's settings for BUILD_KIND_RAILPACK and BUILD_KIND_COMPOSE.
-message BuildSpec {
-  // The build method name, for logs ("railpack"|"dockerfile"|"compose"). The agent
-  // dispatches on build_kind, not this string.
-  string method = 1;
-  // The container port the app listens on. 0 => none set.
-  int32 port = 2;
-  // Build commands (empty => the method's own default / detection). Mirror
-  // BuildConfig.installCommand / buildCommand / startCommand.
-  string install_command = 3;
-  string build_command = 4;
-  string start_command = 5;
-  // The folder the build outputs, served as a static site (BuildConfig.outputDirectory).
-  // Empty => the builder decides.
-  string output_directory = 6;
-  // The runtime version the user pinned (BuildConfig.runtimeVersion), e.g. "20".
-  // Empty => the method's default.
-  string runtime_version = 7;
-  // The runtime language runtime_version is for ("node"|...). Empty with no version.
-  string runtime_language = 8;
-  // nixpacks_publish_directory, heroku_version, railpack_version: Railpack is the one
-  // builder now, at the version this agent ships.
-  reserved 9, 10, 11;
-  reserved "nixpacks_publish_directory", "heroku_version", "railpack_version";
-  // Serve the output folder as a single-page app (unknown paths get index.html).
-  bool static_single_page_app = 12;
-  // Run NO install / build step, as opposed to letting the method detect one.
-  // The command strings above cannot carry this: "" already means "detect", so
-  // the control plane's NULL and its empty string would arrive identical.
-  // Advertised as the `build.skip_steps` capability in Hello; an agent without
-  // it detects, which is the safe direction.
-  bool skip_install = 13;
-  bool skip_build = 14;
-  // Detect automatically (BUILD_KIND_RAILPACK only): a Dockerfile in the build dir is
-  // built instead, else a compose file is returned as source_compose, else Railpack.
-  // DeployResult.built_with says which. Advertised as `build.auto-method`.
-  bool auto_method = 15;
-  // The compose file, relative to the build dir. Empty => the first of compose.yaml,
-  // compose.yml, docker-compose.yaml, docker-compose.yml.
-  string compose_file = 16;
-}
-
-// A git source the agent clones itself (SOURCE_KIND_GIT, D3). The token is the only
-// secret here and it is ephemeral, nothing long-lived crosses the wire, and the agent
-// never persists it.
-message GitSource {
-  // The clone URL.
-  string url = 1;
-  // The branch (or ref) to check out. Empty => the remote's default branch.
-  string branch = 2;
-  // An optional short-lived credential the agent injects as the URL's
-  // x-access-token (when `url` does not already carry one). Empty for public
-  // repos or when the token is already baked into `url`. Never logged.
-  string token = 3;
-  // Sub-directory within the repo to build from (the project's rootDirectory),
-  // relative to the clone root. Empty => the repo root. Re-validated against the
-  // clone root inside the agent (anti-escape, like the Dockerfile paths).
-  string subdir = 4;
-  // A full commit SHA to build instead of the branch tip (a rollback whose image
-  // was pruned). Advertised as `git.commit` in Hello; an older agent ignores it.
-  string commit = 5;
-  // Also check out the repository's git submodules, recursively, only from the
-  // repository's own host. Advertised as `git.submodules`; an older agent ignores it.
-  bool submodules = 6;
-}
-
-message DockerfileBuild {
-  // Path to the Dockerfile, relative to the build context root. Re-validated against
-  // the context root inside the agent (the anti-escape check is re-ported to Go - path
-  // validation runs where the I/O runs, never trusting a path off the wire).
-  string dockerfile_path = 1;
-  // Build context dir, relative to the context root. Empty => ".".
-  string context_path = 2;
-  // Optional --target stage in a multi-stage Dockerfile.
-  string target_stage = 3;
-  // When true the agent has no Dockerfile in the context and must build the
-  // provided generated_dockerfile content instead (the legacy/auto path).
-  bool generated = 4;
-  // The generated Dockerfile body (only when `generated` is true). Rendered by
-  // the control plane (generateDockerfile) so the agent stays dumb about
-  // framework presets - same single-source-of-truth principle as the compose.
-  string generated_dockerfile = 5;
-}
-
-// One container-registry credential. `host` is the docker config key the CLI
-// matches an image against ("ghcr.io", "https://index.docker.io/v1/" for the Hub);
-// the control plane normalises it, the agent writes it verbatim.
-message RegistryAuth {
-  string host = 1;
-  string username = 2;
-  string password = 3;
 }
 
 message DeployRequest {
@@ -2226,11 +2090,6 @@ message CaptureScreenshotResponse {
   bytes dark_webp = 4;
   // Why it was not OK, for logs.
   string detail = 5;
-}
-
-message ReuseImage {
-  string image_ref = 1;
-  string commit_sha = 2;
 }
 
 message InstallClusterRequest {
