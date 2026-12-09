@@ -1066,7 +1066,3 @@ func TestStoreWrite_goesToDiskAStepAtATime(t *testing.T) {
 		t.Fatalf("flushed at sizes %v, want one every %d bytes and the last at %d", at, pace.Step, size)
 	}
 }
-
-type zeroReader struct{}
-
-func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }

@@ -3,6 +3,7 @@ package server
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -63,22 +64,34 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 				ModTime:  info.ModTime(),
 			})
 		case info.Mode().IsRegular():
-			hdr := &tar.Header{
-				Name:     name,
-				Mode:     int64(info.Mode().Perm()),
-				Size:     info.Size(),
-				Typeflag: tar.TypeReg,
-				ModTime:  info.ModTime(),
+			f, err := openRegular(r, p, os.O_RDONLY, 0)
+			if errors.Is(err, errNotRegular) {
+				return nil
 			}
-			if err := tw.WriteHeader(hdr); err != nil {
-				return err
-			}
-			f, err := fsys.Open(p)
 			if err != nil {
 				return err
 			}
 			defer f.Close()
-			_, err = io.Copy(tw, f)
+			// The header comes from the open file, and exactly its size is copied: a file that grows or
+			// shrinks while the app runs must not break the archive.
+			fi, err := f.Stat()
+			if err != nil {
+				return err
+			}
+			hdr := &tar.Header{
+				Name:     name,
+				Mode:     int64(fi.Mode().Perm()),
+				Size:     fi.Size(),
+				Typeflag: tar.TypeReg,
+				ModTime:  fi.ModTime(),
+			}
+			if err := tw.WriteHeader(hdr); err != nil {
+				return err
+			}
+			n, err := io.CopyN(tw, f, hdr.Size)
+			if err == io.EOF {
+				_, err = io.CopyN(tw, zeroReader{}, hdr.Size-n)
+			}
 			return err
 		default:
 			return nil
@@ -100,11 +113,13 @@ func addBytesToTar(tw *tar.Writer, name string, content []byte) error {
 	return err
 }
 
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
 func extractToDir(root, rel string, hdr *tar.Header, r io.Reader) error {
-	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
-		if seg == ".." {
-			return fmt.Errorf("archive entry %q escapes the target dir", rel)
-		}
+	if hasDotDot(rel) {
+		return fmt.Errorf("archive entry %q escapes the target dir", rel)
 	}
 	name := strings.TrimPrefix(filepath.Clean("/"+rel), "/")
 	if hdr.Typeflag != tar.TypeDir && hdr.Typeflag != tar.TypeReg {
@@ -130,7 +145,10 @@ func extractToDir(root, rel string, hdr *tar.Header, r io.Reader) error {
 			return err
 		}
 	}
-	f, err := dir.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777))
+	f, err := openRegular(dir, name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777))
+	if errors.Is(err, errNotRegular) {
+		return fmt.Errorf("%s is not a regular file here, so it is not overwritten", name)
+	}
 	if err != nil {
 		return err
 	}
