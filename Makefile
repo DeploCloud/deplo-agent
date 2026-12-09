@@ -2,7 +2,7 @@
 # one per server, that owns the host-coupled half of the platform over mTLS gRPC.
 #
 #   make build     -> ./bin/deplo-agent (static, this platform)
-#   make proto     -> regenerate Go + TS stubs from proto/agent.proto
+#   make proto     -> regenerate Go + TS stubs from proto/*.proto
 #   make test      -> go test ./...
 #   make vet       -> go vet ./...
 #   make fmt       -> gofmt the Go, Prettier the docs and workflows

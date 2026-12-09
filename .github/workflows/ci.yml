@@ -123,7 +123,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: latest
-      - name: The committed stubs are what agent.proto generates
+      - name: The committed stubs are what proto/*.proto generates
         env:
           PROTOC_VERSION: "29.3"
           PROTOC_SHA256: 3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
@@ -139,7 +139,9 @@ jobs:
           # The TS side needs ts-proto where a control-plane checkout keeps it; only the Go side is checked here.
           (cd "$t/deplo" && echo '{}' > package.json && bun add ts-proto@2.23.13 > /dev/null)
           PATH="$t/protoc/bin:$t/bin:$PATH" DEPLO_REPO="$t/deplo" bash proto/generate.sh
-          git diff --exit-code -- gen/ || { echo "::error::gen/ does not match proto/agent.proto: run make proto and commit it"; exit 1; }
+          # -N: a stub of a new proto file that was never committed shows up as drift too.
+          git add -N gen/
+          git diff --exit-code -- gen/ || { echo "::error::gen/ does not match proto/*.proto: run make proto and commit it"; exit 1; }
 
   vulncheck:
     needs: tested

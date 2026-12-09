@@ -1,27 +1,13 @@
 #!/usr/bin/env bash
-# Regenerate the agent gRPC stubs for BOTH sides from proto/agent.proto.
-#
-# The contract lives HERE (the agent owns its wire format). It has two consumers:
-#   1. the Go agent in THIS repo            -> gen/ (committed here)
-#   2. the TS control-plane client in the   -> <deplo>/lib/agent/gen/agent.ts
-#      IdraDev/deplo repo                       (committed THERE)
-#
-# Because the two repos are separate, this script writes the Go stubs in place and
-# writes the TS stub into a sibling checkout of the control-plane repo, which you
-# then commit over there. Point DEPLO_REPO at that checkout if it is not ../deplo.
-# Run this after editing agent.proto; commit gen/ here AND the TS stub in deplo.
-#
-# Requires on PATH: protoc, protoc-gen-go, protoc-gen-go-grpc (Go side, from
-# `go install`). The TS side uses ts-proto from the control-plane repo's
-# node_modules, so that repo must have had `bun install` / `npm install` run; without
-# it the script fails rather than regenerate one side only.
+# Regenerate the agent gRPC stubs from every proto/*.proto for BOTH sides: gen/ here and
+# lib/agent/gen/ in the control-plane checkout (DEPLO_REPO, default ../deplo, with its
+# node_modules installed for ts-proto). Commit both; AGENTS.md has the whole dance.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # this repo's root
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROTO_DIR="$ROOT/proto"
 GO_OUT="$ROOT/gen"
 
-# The control-plane checkout that owns the TS client. Override with DEPLO_REPO.
 DEPLO_REPO="${DEPLO_REPO:-$ROOT/../deplo}"
 TS_OUT="$DEPLO_REPO/lib/agent/gen"
 TS_PROTO_BIN="$DEPLO_REPO/node_modules/.bin/protoc-gen-ts_proto"
@@ -35,24 +21,27 @@ if [ ! -x "$TS_PROTO_BIN" ]; then
   exit 1
 fi
 
+cd "$PROTO_DIR"
+PROTOS=(*.proto)
+
+# Both folders hold generated output only: clearing them leaves no stub of a removed proto.
 mkdir -p "$GO_OUT" "$TS_OUT"
+rm -f "$GO_OUT"/*.pb.go "$TS_OUT"/*.ts
 
 echo "[generate] Go stubs -> gen/"
 protoc \
-  --proto_path="$PROTO_DIR" \
+  --proto_path=. \
   --go_out="$GO_OUT" --go_opt=paths=source_relative \
   --go-grpc_out="$GO_OUT" --go-grpc_opt=paths=source_relative \
-  agent.proto
+  "${PROTOS[@]}"
 
 echo "[generate] TS stubs -> $TS_OUT"
-# ts-proto with grpc-js client/server stubs. The options match the control
-# plane's hand-written client wrapper; keep them in sync if you change them.
+# outputIndex writes index.deplo.agent.v1.ts, the one module the control plane imports.
 protoc \
-  --proto_path="$PROTO_DIR" \
+  --proto_path=. \
   --plugin=protoc-gen-ts_proto="$TS_PROTO_BIN" \
   --ts_proto_out="$TS_OUT" \
-  --ts_proto_opt=outputServices=grpc-js,esModuleInterop=true,useOptionals=messages,snakeToCamel=true \
-  agent.proto
-echo "[generate] commit $TS_OUT/agent.ts in the control-plane repo (IdraDev/deplo)."
+  --ts_proto_opt=outputServices=grpc-js,esModuleInterop=true,useOptionals=messages,snakeToCamel=true,outputIndex=true \
+  "${PROTOS[@]}"
 
-echo "[generate] done"
+echo "[generate] done: commit gen/ here and $TS_OUT in the control-plane repo"
