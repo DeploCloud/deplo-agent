@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+// The console: attach, exec and the containers of an App. Every container RPC carries the
+// project id and the resolved container name; the agent re-validates the label.
+package deplo.agent.v1;
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+// A client->agent frame on the Attach stream. The first frame MUST be `open`.
+message AttachInput {
+  oneof frame {
+    AttachOpen open = 1;     // FIRST message: selects the container + tty + size
+    bytes data = 2;          // stdin keystrokes (raw bytes)
+    AttachResize resize = 3; // terminal resize (tty containers only)
+  }
+}
+
+message AttachOpen {
+  string project_id = 1;     // agent re-validates the container's label
+  string container = 2;
+  // True for a tty:true container (a real pseudo-terminal is allocated, Go
+  // creack/pty); false attaches over plain pipes. Resolved control-plane-side
+  // from inspectStdio and passed in.
+  bool tty = 3;
+  int32 cols = 4;            // initial terminal size (tty only); 0 => 80
+  int32 rows = 5;            // 0 => 24
+}
+
+message AttachResize {
+  int32 cols = 1;
+  int32 rows = 2;
+}
+
+// An agent->client frame on the Attach stream.
+message AttachOutput {
+  oneof frame {
+    bytes data = 1;          // merged container output
+    AttachExit exit = 2;     // the attach client exited (container stop/detach)
+  }
+}
+
+message AttachExit {
+  int32 code = 1;
+}
+
+message ListInstancesRequest {
+  string project_id = 1;     // label filter: deplo.project=<project_id>
+  string slug = 2;           // for the single-image synthetic service name
+  // The Traefik-exposed service name (project.expose.service), so the agent can
+  // flag the exposed instance for ordering. Empty => none exposed.
+  string expose_service = 3;
+}
+
+// Mirrors lib/data/console.ts ConsoleInstance exactly (field-for-field) so the
+// control plane maps it 1:1 without translation.
+message ConsoleInstance {
+  string name = 1;
+  string service = 2;
+  string image = 3;
+  bool running = 4;
+  bool exposed = 5;
+  string user = 6;
+  string workdir = 7;
+  bool open_stdin = 8;
+  bool tty = 9;
+
+  // Fields 10-12 are ADDITIVE (contract stays V1): an older agent simply omits them and
+  // the control plane falls back to `running`.
+
+  // Raw docker state: "running" | "restarting" | "exited" | "created" |
+  // "paused" | "dead" | "removing". Empty from an agent too old to send it.
+  string state = 10;
+  // Healthcheck verdict when the image defines one: "healthy" | "unhealthy" |
+  // "starting". Empty when the container has no healthcheck (the common case),
+  // NOT a synonym for healthy.
+  string health = 11;
+  // How many times docker has restarted this container. The number that turns
+  // "it is starting" into "it has been dying for an hour".
+  int32 restart_count = 12;
+  // When the container last started, epoch seconds. 0 = never started, or an
+  // agent too old to send it - both mean "no uptime to show", never 1970.
+  int64 started_at_unix = 13;
+  // What the restart rule's last probe said (health.restart): "starting" | "answering" |
+  // "not_answering". Empty when no rule watches this container or none has probed yet.
+  string answer = 14;
+}
+
+message ListInstancesResponse {
+  // Exposed/running first (the agent applies the same sort as listInstances).
+  repeated ConsoleInstance instances = 1;
+}
+
+message ExecRequest {
+  string project_id = 1;
+  string container = 2;
+  string command = 3;        // the raw command line (shell-interpreted or argv)
+  string image = 4;          // for the shell-plan cache key
+}
+
+message ExecResponse {
+  int32 code = 1;            // guest exit code (a non-zero exit is NOT an error)
+  string stdout = 2;
+  string stderr = 3;
+  // True when the image had no shell and the command ran as raw argv (no pipes/
+  // globbing) - the console renders a notice.
+  bool raw_mode = 4;
+}
+
+message ShellLabelRequest {
+  string project_id = 1;
+  string container = 2;
+  string image = 3;
+}
+
+message ShellLabelResponse {
+  string label = 1;          // "/bin/sh" | "/bin/bash" | "raw exec (no shell)"
+}
