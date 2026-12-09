@@ -15,6 +15,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/DeploCloud/deplo-agent/internal/atomicfile"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
@@ -117,38 +118,23 @@ func (st *acmeStore) write(path string) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".acme-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return atomicfile.Write(path, raw, 0o600)
 }
 
-// proxyACME is where this server's proxy keeps its ACME store, which resolver Deplo's routers name; read from the
-// proxy's compose file.
+// proxyACME is where this server's proxy keeps its ACME store, and the ACME directory each of its resolvers
+// orders from (its caserver, else Let's Encrypt); read from the proxy's compose file.
 type proxyACME struct {
-	Store    string
-	Resolver string
-	// Resolvers is every resolver the proxy is configured with.
-	Resolvers map[string]bool
+	Store       string
+	Authorities map[string]string
 }
 
-var storageFlag = regexp.MustCompile(`^--certificatesresolvers\.([^.=]+)\.acme\.storage=(.+)$`)
+var (
+	storageFlag  = regexp.MustCompile(`^--certificatesresolvers\.([^.=]+)\.acme\.storage=(.+)$`)
+	caserverFlag = regexp.MustCompile(`^--certificatesresolvers\.([^.=]+)\.acme\.caserver=(.+)$`)
+)
 
 func readProxyACME(composePath string) (proxyACME, error) {
-	out := proxyACME{Resolver: "letsencrypt", Resolvers: map[string]bool{}}
+	out := proxyACME{Authorities: map[string]string{}}
 	raw, err := os.ReadFile(composePath)
 	if err != nil {
 		return out, err
@@ -162,52 +148,55 @@ func readProxyACME(composePath string) (proxyACME, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return out, errors.New("the proxy's compose file is unreadable")
 	}
+	cas := map[string]string{}
 	for _, svc := range doc.Services {
-		var flags []string
-		switch c := svc.Command.(type) {
-		case []any:
-			for _, v := range c {
-				if s, ok := v.(string); ok {
-					flags = append(flags, s)
-				}
-			}
-		case string:
-			flags = strings.Fields(c)
-		}
 		inside := ""
-		for _, f := range flags {
-			m := storageFlag.FindStringSubmatch(f)
-			if m == nil {
-				continue
+		for _, f := range composeList(svc.Command, " ") {
+			if m := caserverFlag.FindStringSubmatch(f); m != nil {
+				cas[m[1]] = m[2]
 			}
-			out.Resolvers[m[1]] = true
-			if inside == "" {
-				out.Resolver, inside = m[1], m[2]
-			}
-		}
-		if inside == "" {
-			continue
-		}
-		for _, v := range svc.Volumes {
-			spec, ok := v.(string)
-			if !ok {
-				continue
-			}
-			parts := strings.Split(spec, ":")
-			if len(parts) < 2 {
-				continue
-			}
-			src, dst := parts[0], strings.TrimRight(parts[1], "/")
-			if rel, ok := strings.CutPrefix(inside, dst+"/"); ok {
-				if !filepath.IsAbs(src) {
-					src = filepath.Join(filepath.Dir(composePath), src)
+			if m := storageFlag.FindStringSubmatch(f); m != nil {
+				out.Authorities[m[1]] = letsEncryptDirectory
+				if inside == "" {
+					inside = m[2]
 				}
-				out.Store = filepath.Join(src, rel)
-				return out, nil
 			}
+		}
+		if inside != "" && out.Store == "" {
+			out.Store = storeOnHost(composePath, inside, svc.Volumes)
 		}
 	}
-	return out, errors.New("the proxy keeps no certificate store on this host")
+	for r := range out.Authorities {
+		if ca, ok := cas[r]; ok {
+			out.Authorities[r] = ca
+		}
+	}
+	if out.Store == "" {
+		return out, errors.New("the proxy keeps no certificate store on this host")
+	}
+	return out, nil
+}
+
+// storeOnHost is where the bind mount that holds the store path inside the proxy puts it on this host, or "".
+func storeOnHost(composePath, inside string, volumes []any) string {
+	for _, v := range volumes {
+		spec, ok := v.(string)
+		if !ok {
+			continue
+		}
+		parts := strings.Split(spec, ":")
+		if len(parts) < 2 {
+			continue
+		}
+		src, dst := parts[0], strings.TrimRight(parts[1], "/")
+		if rel, ok := strings.CutPrefix(inside, dst+"/"); ok {
+			if !filepath.IsAbs(src) {
+				src = filepath.Join(filepath.Dir(composePath), src)
+			}
+			return filepath.Join(src, rel)
+		}
+	}
+	return ""
 }
 
 // composeList reads a compose list, a "KEY: value" map as KEY=value, or a single string split on sep.
