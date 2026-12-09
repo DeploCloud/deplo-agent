@@ -3,16 +3,21 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
+	"go.yaml.in/yaml/v3"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -64,6 +69,110 @@ func (s *Service) checkFilesBinds(slug string, rels []string) error {
 	return nil
 }
 
+// checkStackBinds is checkFilesBinds over every source the stack mounts from the app's files, and it refuses
+// one inside another a service mounts writable: Docker follows a link swapped in there on every start.
+func (s *Service) checkStackBinds(slug, composeYaml string, rels []string) error {
+	root := s.filesRoot(slug)
+	reads, writable, err := filesMounts(composeYaml, root)
+	if err != nil {
+		return err
+	}
+	if msg := swappableUse(reads, writable, root); msg != "" {
+		return errors.New(msg)
+	}
+	all := slices.Clone(rels)
+	for _, u := range reads {
+		if r, _ := filepath.Rel(root, u.path); r != "." {
+			all = append(all, r)
+		}
+	}
+	return s.checkFilesBinds(slug, all)
+}
+
+// checkStoredBinds is checkStackBinds on the stack file a start or a restart mounts again.
+func (s *Service) checkStoredBinds(slug string) error {
+	stack, err := os.ReadFile(s.stackPath(slug))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.checkStackBinds(slug, string(stack), nil)
+}
+
+type composeFileRef struct {
+	File string `yaml:"file"`
+}
+
+// filesMounts gathers what composeYaml mounts from root, the app's files. A source with a variable is a
+// host path, which needs its own grant and is left to it.
+func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error) {
+	var doc struct {
+		Services map[string]struct {
+			Volumes []any `yaml:"volumes"`
+		} `yaml:"services"`
+		Secrets map[string]composeFileRef `yaml:"secrets"`
+		Configs map[string]composeFileRef `yaml:"configs"`
+	}
+	if err := yaml.Unmarshal([]byte(composeYaml), &doc); err != nil {
+		return nil, nil, fmt.Errorf("read the stack's mounts: %w", err)
+	}
+	under := func(src string) (string, bool) {
+		src = strings.TrimSpace(src)
+		switch {
+		case strings.Contains(src, "$"):
+			return "", false
+		case src == "." || strings.HasPrefix(src, "./"):
+			src = filepath.Join(root, src)
+		case !filepath.IsAbs(src):
+			return "", false
+		}
+		p := filepath.Clean(src)
+		return p, p == root || strings.HasPrefix(p, root+string(os.PathSeparator))
+	}
+	for _, name := range slices.Sorted(maps.Keys(doc.Services)) {
+		for _, v := range doc.Services[name].Volumes {
+			src, ro, ok := bindOf(v)
+			if p, in := under(src); ok && in {
+				reads = append(reads, hostUse{"service " + name + "'s volume", p})
+				if !ro {
+					writable = append(writable, hostUse{"service " + name, p})
+				}
+			}
+		}
+	}
+	for _, block := range []struct {
+		kind string
+		refs map[string]composeFileRef
+	}{{"secret", doc.Secrets}, {"config", doc.Configs}} {
+		for _, k := range slices.Sorted(maps.Keys(block.refs)) {
+			if p, in := under(block.refs[k].File); in {
+				reads = append(reads, hostUse{block.kind + " " + k, p})
+			}
+		}
+	}
+	return reads, writable, nil
+}
+
+// bindOf reads a service volume in either compose syntax; ok is false for a named, anonymous or tmpfs one.
+func bindOf(v any) (src string, ro, ok bool) {
+	switch v := v.(type) {
+	case string:
+		parts := strings.Split(v, ":")
+		if len(parts) < 2 {
+			return "", false, false
+		}
+		ro = len(parts) > 2 && slices.Contains(strings.Split(parts[2], ","), "ro")
+		return parts[0], ro, true
+	case map[string]any:
+		src, _ = v["source"].(string)
+		kind, _ := v["type"].(string)
+		return src, v["read_only"] == true || v["read_only"] == "true", kind == "bind" || kind == ""
+	}
+	return "", false, false
+}
+
 func normalizeRel(rel string) (string, error) {
 	r := strings.ReplaceAll(rel, "\\", "/")
 	r = strings.TrimLeft(r, "/")
@@ -74,11 +183,11 @@ func normalizeRel(rel string) (string, error) {
 	if r == "" || r == "." {
 		return "", nil
 	}
+	if hasDotDot(r) {
+		return "", status.Error(codes.InvalidArgument, "path traversal is not allowed")
+	}
 	var kept []string
 	for _, seg := range strings.Split(r, "/") {
-		if seg == ".." {
-			return "", status.Error(codes.InvalidArgument, "path traversal is not allowed")
-		}
 		if seg == "." || seg == "" {
 			continue
 		}
@@ -241,7 +350,10 @@ func (s *Service) ReadFile(ctx context.Context, req *pb.ReadFileRequest) (*pb.Re
 		return nil, err
 	}
 	defer r.Close()
-	f, err := r.Open(inRoot(rel))
+	f, err := openRegular(r, inRoot(rel), os.O_RDONLY, 0)
+	if errors.Is(err, errNotRegular) {
+		return nil, status.Error(codes.InvalidArgument, "not a file")
+	}
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "read %s: %v", rel, err)
 	}
@@ -249,9 +361,6 @@ func (s *Service) ReadFile(ctx context.Context, req *pb.ReadFileRequest) (*pb.Re
 	st, err := f.Stat()
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "read %s: %v", rel, err)
-	}
-	if !st.Mode().IsRegular() {
-		return nil, status.Error(codes.InvalidArgument, "not a file")
 	}
 	if st.Size() > maxViewBytes {
 		return &pb.ReadFileResponse{Path: rel, Size: st.Size(), Reason: "too-large"}, nil
@@ -311,7 +420,10 @@ func (s *Service) writeBytes(slug, p string, data []byte) (*pb.FileEntryResult, 
 	if err := r.MkdirAll(path.Dir(rel), 0o755); err != nil {
 		return nil, status.Errorf(codes.Internal, "mkdir: %v", err)
 	}
-	f, err := r.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, err := openRegular(r, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if errors.Is(err, errNotRegular) {
+		return nil, status.Error(codes.InvalidArgument, "only a regular file can be written there")
+	}
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "write %s: %v", rel, err)
 	}
@@ -414,6 +526,25 @@ func (s *Service) openFiles(slug string, create bool) (*os.Root, error) {
 		return nil, status.Errorf(codes.NotFound, "this app has no files yet: %v", err)
 	}
 	return r, nil
+}
+
+var errNotRegular = errors.New("not a regular file")
+
+// openRegular opens name as a regular file only: a container can plant a FIFO that hangs the open or a
+// device node of the host's disk. O_NONBLOCK keeps a FIFO swapped in after the Stat from hanging it.
+func openRegular(r *os.Root, name string, flag int, perm os.FileMode) (*os.File, error) {
+	if fi, err := r.Stat(name); err == nil && !fi.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	f, err := r.OpenFile(name, flag|syscall.O_NONBLOCK, perm)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, errNotRegular
+	}
+	return f, nil
 }
 
 // inRoot names a normalized path for an os.Root, where the files dir itself is ".".

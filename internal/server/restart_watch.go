@@ -38,6 +38,8 @@ type restartWatcher struct {
 	restart func(ctx context.Context, id string) error
 	// held reports a container paused for a volume copy; it is neither probed nor counted.
 	held func(id string) bool
+	// binds refuses a restart that would mount a link the app swapped into its files (checkStoredBinds).
+	binds func(slug string) error
 
 	mu     sync.Mutex
 	states map[string]*restartState
@@ -63,6 +65,7 @@ func (s *Service) restartWatch() *restartWatcher {
 	s.restartOnce.Do(func() {
 		s.rw = newRestartWatcher(s.stackDir)
 		s.rw.held = s.HeldForBackup
+		s.rw.binds = s.checkStoredBinds
 	})
 	return s.rw
 }
@@ -347,6 +350,12 @@ func (w *restartWatcher) check(ctx context.Context, slug string, st *restartStat
 	w.mu.Unlock()
 	if !v.restart {
 		return
+	}
+	if w.binds != nil {
+		if err := w.binds(slug); err != nil {
+			log.Printf("deplo-agent: %s is not restarted: %v", c.name, err)
+			return
+		}
 	}
 	if err := w.restart(ctx, c.id); err != nil {
 		log.Printf("deplo-agent: restart of %s failed: %v", c.name, err)

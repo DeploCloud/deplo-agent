@@ -84,6 +84,9 @@ func (s *Service) startLocked(ctx context.Context, slug string) (*pb.StackResult
 	if err := s.stripSourceLinks(slug); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
 	}
+	if err := s.checkStoredBinds(slug); err != nil {
+		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
+	}
 	var res dockercli.Result
 	var err error
 	stack, _ := os.ReadFile(s.stackPath(slug))
@@ -231,7 +234,7 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	if req.GetComposeYaml() == "" {
 		return &pb.StackResult{Ok: false, Error: "reroute request missing rendered compose"}, nil
 	}
-	if err := s.checkFilesBinds(slug, req.GetFilesBindSources()); err != nil {
+	if err := s.checkStackBinds(slug, req.GetComposeYaml(), req.GetFilesBindSources()); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
 	}
 

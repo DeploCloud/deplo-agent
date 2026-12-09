@@ -1,0 +1,95 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+)
+
+// A mount inside another one a service can write is a link waiting to happen: Docker follows it on every start.
+func TestCheckStackBinds_refusesAMountInsideAWritableOne(t *testing.T) {
+	const slug = "deplo-agent-test-binds"
+	s, root := newFilesService(t, slug)
+	stack := func(lines ...string) string {
+		return "services:\n  web:\n    image: x\n    volumes:\n" + "      - " + strings.Join(lines, "\n      - ") + "\n"
+	}
+	refused := map[string]string{
+		"the whole dir and a folder": stack(root+":/data", root+"/sub:/sub"),
+		"relative form, a file":      stack(".:/data", "./conf.yml:/etc/app.yml:ro"),
+		"a writable folder":          stack("./data:/data", "./data/conf:/conf:ro"),
+		"long syntax":                stack("{type: bind, source: ./data, target: /data}", "./data/x:/x"),
+		"a secret file":              stack("./:/data") + "secrets:\n  token:\n    file: ./token.txt\n",
+		"a mode without ro":          stack("./data:/data:z", "./data/x:/x"),
+	}
+	for name, yaml := range refused {
+		if err := s.checkStackBinds(slug, yaml, nil); err == nil || !strings.Contains(err.Error(), "mounts writable") {
+			t.Errorf("%s: want a refusal, got %v", name, err)
+		}
+	}
+	allowed := map[string]string{
+		"the whole dir read-only": stack(".:/data:ro", "./sub:/sub"),
+		"long read_only":          stack("{type: bind, source: ./data, target: /data, read_only: true}", "./data/x:/x"),
+		"siblings":                stack("./a:/a", "./b:/b"),
+		"a named volume":          stack("data:/data", "./data/x:/x"),
+		"a host path elsewhere":   stack("/srv/app:/app", "/srv/app/conf:/conf"),
+		"a variable":              stack("${DIR}:/data", "./x:/x"),
+		"one dir twice":           stack("./data:/a", "./data:/b"),
+	}
+	for name, yaml := range allowed {
+		if err := s.checkStackBinds(slug, yaml, nil); err != nil {
+			t.Errorf("%s: want it mountable, got %v", name, err)
+		}
+	}
+}
+
+// The panel never lists the whole files dir, so the stack's own YAML is what a reroute is judged on.
+func TestReroute_refusesAMountInsideAWritableOne(t *testing.T) {
+	argv := dockerOnPath(t, "exit 0")
+	const slug = "deplo-agent-test-binds"
+	s, _ := newFilesService(t, slug)
+	res, err := s.Reroute(context.Background(), &pb.RerouteRequest{
+		Slug: slug, Network: "deplo-env-agent-selftest", FilesBindSources: []string{"sub"},
+		ComposeYaml: "services:\n  web:\n    image: x\n    volumes: [\".:/data\", \"./sub:/sub\"]\n",
+	})
+	if err != nil || res.GetOk() || !strings.Contains(res.GetError(), "mounts writable") {
+		t.Fatalf("want a refusal, got %+v / %v", res, err)
+	}
+	if strings.Contains(strings.Join(argv(), "\n"), " up ") {
+		t.Fatal("the refused stack was brought up")
+	}
+}
+
+// A stack already on disk is checked again before a start: its container may have swapped a link in since.
+func TestStartStack_refusesALinkSwappedInSinceTheDeploy(t *testing.T) {
+	argv := dockerOnPath(t, "exit 0")
+	const slug = "deplo-agent-test-binds"
+	s, root := newFilesService(t, slug)
+	mustWrite(t, s.stackPath(slug), "services:\n  web:\n    image: x\n    volumes: [\"./data:/data\"]\n")
+	if err := os.Symlink("/", filepath.Join(root, "data")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.StartStack(context.Background(), &pb.StackRef{Slug: slug})
+	if err != nil || res.GetOk() || !strings.Contains(res.GetError(), "links outside") {
+		t.Fatalf("want a refusal, got %+v / %v", res, err)
+	}
+	if strings.Contains(strings.Join(argv(), "\n"), "start") {
+		t.Fatal("the stack was started over a link out of its files")
+	}
+}
+
+func TestWatcherDoesNotRestartOverASwappedLink(t *testing.T) {
+	h := &fakeHost{now: rt0.Add(10 * time.Minute), containers: []readySample{web(rt0)}}
+	w := newWatcherOn(t, h)
+	w.binds = func(string) error { return errors.New("links outside") }
+	w.release("web", httpRule(), true)
+	runTicks(w, h, 3)
+	if len(h.restarted) != 0 {
+		t.Fatalf("restarted %v over a refused mount", h.restarted)
+	}
+}
