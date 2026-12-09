@@ -102,8 +102,8 @@ func usableBinary(path string) bool {
 	return err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0
 }
 
-// installTarBinary downloads a release archive, refuses it when wantSHA256 is set and does not
-// match, and installs the named binary from it at dest.
+// installTarBinary downloads a release archive, refuses it unless its sha256 is wantSHA256 (an empty
+// pin matches nothing: a root-run binary is never installed unverified), and installs it at dest.
 func installTarBinary(ctx context.Context, url, binary, dest, wantSHA256 string) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return fmt.Errorf("create tools dir: %w", err)
@@ -182,7 +182,7 @@ func downloadArchive(ctx context.Context, url, binary, dir, wantSHA256 string) (
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, 512<<20))
 	f.Close()
-	if err == nil && wantSHA256 != "" && hex.EncodeToString(h.Sum(nil)) != wantSHA256 {
+	if err == nil && hex.EncodeToString(h.Sum(nil)) != wantSHA256 {
 		err = fmt.Errorf("download %s: checksum mismatch", binary)
 	}
 	if err != nil {
