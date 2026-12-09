@@ -383,3 +383,21 @@ func TestRunGitScopedSendsTheCredentialOnlyToItsHost(t *testing.T) {
 		t.Error(`Capabilities must advertise "git.submodules"`)
 	}
 }
+
+// A URL Go cannot read may still carry a password: it is neither logged, nor in an error, nor cloned.
+func TestMaterializeGitNeverShowsAnUnreadableURL(t *testing.T) {
+	raw := "https://user:pa%zzss@github.com/acme/app.git"
+	if clone, display, _ := authenticatedURL(raw, ""); clone != "" || display != "" {
+		t.Fatalf("an unreadable URL was kept: clone=%q display=%q", clone, display)
+	}
+	if clone, display, _ := authenticatedURL("git@github.com:acme/app.git", ""); clone != "git@github.com:acme/app.git" || display != "github.com:acme/app.git" {
+		t.Fatalf("ssh's scp form: clone=%q display=%q", clone, display)
+	}
+	var logged []string
+	e := &emitter{send: func(ev *pb.DeployEvent) error { logged = append(logged, ev.String()); return nil }}
+	s := &Service{buildTmpDir: t.TempDir()}
+	_, _, _, err := s.materializeGit(context.Background(), &pb.GitSource{Url: raw}, "deplo-agent-test-git", e)
+	if err == nil || strings.Contains(err.Error(), "pa%zzss") || strings.Contains(strings.Join(logged, "\n"), "pa%zzss") {
+		t.Fatalf("err=%v log=%q", err, logged)
+	}
+}
