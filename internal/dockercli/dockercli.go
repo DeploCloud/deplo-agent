@@ -118,7 +118,9 @@ type stringWriter interface {
 func capture(ctx context.Context, timeout time.Duration, extraEnv []string, redact bool, out, errb stringWriter, args ...string) (Result, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := Command(cctx, "docker", args...)
+	marked, cleanup := ephemeral(args)
+	defer cleanupIfCancelled(cctx, cleanup)
+	cmd := Command(cctx, "docker", marked...)
 	cmd.Env = scopedEnv(extraEnv)
 	cmd.Stdout = out
 	cmd.Stderr = errb

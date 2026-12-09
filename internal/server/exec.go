@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"regexp"
 	"strings"
 	"sync"
@@ -197,17 +196,10 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 	}, nil
 }
 
-// runExec is `docker exec <args>` for a call that may end first: the client dying leaves the command
-// running in the container, so its processes carry a marker and are killed with the call.
+// runExec is `docker exec <args>` for a call that may end first: RunTail marks the command, so the
+// processes it started in the container are killed with the call.
 func runExec(ctx context.Context, args ...string) (dockercli.Result, error) {
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	id := rand.Text()
-	res, err := dockercli.RunTail(cctx, 30*time.Second, execOutputTailBytes, append([]string{"exec", "-e", jobMarkerEnv + "=" + id}, args...)...)
-	if cctx.Err() != nil {
-		killMarkedProcesses(id, 5*time.Second)
-	}
-	return res, err
+	return dockercli.RunTail(ctx, 30*time.Second, execOutputTailBytes, append([]string{"exec"}, args...)...)
 }
 
 // ShellLabel returns the default/chosen container's shell label for the banner.
