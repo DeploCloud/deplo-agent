@@ -20,8 +20,9 @@ control plane never touches a Docker socket; everything host-coupled arrives her
   The panel's door holds the mTLS session and pins this agent's key (deplo ADR-0050); a link it closes with
   4003 means another machine uses this identity, noted as `identity-in-use` for `install-agent.sh`.
 - `internal/capture/` - the deployment screenshot browser (see below).
-- `proto/agent.proto` - the wire contract, owned here. Its cluster RPCs live on the `cluster` branch; here they
-  answer Unimplemented.
+- `proto/` - the wire contract, owned here: `agent.proto` holds the Agent service, one file per domain
+  holds its messages, all in one package. Its cluster RPCs live on the `cluster` branch; here they answer
+  Unimplemented.
 - `gen/` - generated. Never hand-edit; `make proto` owns it.
 
 ## Comments
@@ -56,24 +57,26 @@ chore(proto): regenerate the stubs
 
 ## The proto regen dance
 
-`proto/agent.proto` has two consumers and both must move together, or the wire contract silently
-splits.
+`proto/*.proto` has two consumers and both must move together, or the wire contract silently splits.
+A new message goes in its domain file, a new domain in a new file in the same package (so no name or
+method path moves); `agent.proto` imports it when the service uses it.
 
 ```sh
 make proto                 # or: bash proto/generate.sh, where make is absent
 ```
 
-It writes `gen/*.pb.go` HERE and `../deplo/lib/agent/gen/agent.ts` THERE.
+It writes `gen/*.pb.go` HERE and `../deplo/lib/agent/gen/*.ts` THERE, where the control plane imports
+`index.deplo.agent.v1.ts`.
 
 Needs `protoc`, `protoc-gen-go` and `protoc-gen-go-grpc` on PATH, plus a sibling `../deplo` checkout
 that has run `bun install` (ts-proto comes from its `node_modules`; override with
 `DEPLO_REPO=/path/to/deplo`). Without the TS plugin the script fails before it writes anything. **Use
 the tool versions CI pins** (protoc 29.3, protoc-gen-go v1.36.3, protoc-gen-go-grpc v1.6.2): its
 `proto` job regenerates `gen/` with them and fails on any drift. Commit `gen/` here and
-`lib/agent/gen/agent.ts` there, together.
+`lib/agent/gen/` there, together.
 
-**Proto comments are not private.** protoc copies every leading comment into `gen/agent.pb.go` and
-into the TypeScript client, so the 3-line cap applies to `agent.proto` too. Free-floating comments
+**Proto comments are not private.** protoc copies every leading comment into `gen/*.pb.go` and
+into the TypeScript client, so the 3-line cap applies to the proto files too. Free-floating comments
 are dropped by both generators; the file header reaches the Go stubs only.
 
 ## Build and verify
