@@ -10,6 +10,7 @@ import "identity.proto";
 import "images.proto";
 import "logs.proto";
 import "metrics.proto";
+import "self_update.proto";
 import "stack.proto";
 import "volumes.proto";
 
@@ -460,50 +461,6 @@ service Agent {
   // Which Deplo this server belongs to now (ADR-0050): the agent sets aside what another Deplo left
   // and restarts to load only this one's state. Advertised as `panel.claim`.
   rpc ClaimServer(ClaimServerRequest) returns (ClaimServerResponse);
-}
-
-// In-place agent binary update (SelfUpdate). The agent stays otherwise dumb - it does
-// not talk to the GitHub API or know the release repo, it just fetches the chosen URL,
-// checks the digest, and swaps itself.
-message SelfUpdateRequest {
-  // The target version, normalized without a leading v (e.g. "1.2.0"). The agent
-  // refuses one older than its own, and the guard that puts the old binary back
-  // waits for this version to answer.
-  string version = 1;
-  // The published binaries, keyed by Go arch ("amd64" | "arm64").
-  map<string, ArchBinary> binaries = 2;
-}
-
-// One published binary asset for a single architecture.
-message ArchBinary {
-  // The asset download URL. The agent treats the bytes as opaque until the
-  // checksum passes.
-  string url = 1;
-  // Lowercase hex sha256 the downloaded bytes MUST match. A mismatch aborts the
-  // update with FAILED_PRECONDITION and the running binary is left untouched -
-  // the agent never execs an unverified binary (install-agent.sh P2 parity).
-  string sha256 = 2;
-}
-
-// What SelfUninstall removes. Taking any of them from the caller would be handing a
-// remote peer an `rm -rf` argument.
-message SelfUninstallRequest {}
-
-message SelfUninstallResponse {
-  // The absolute paths actually removed, for the control plane's activity trail and for
-  // the operator to see what was on the box.
-  repeated string removed = 1;
-  // True once every removal has happened and the process is about to exit. The
-  // reply is sent FIRST and the exit follows after a short grace period, so this
-  // is the last thing this agent will ever say.
-  bool stopping = 2;
-}
-
-message SelfUpdateResponse {
-  // The version now staged on disk (echoes the request's version on success).
-  string version = 1;
-  // True once the new binary is in place and the agent is about to restart to exec it.
-  bool restarting = 2;
 }
 
 // ---------------------------------------------------------------------------
