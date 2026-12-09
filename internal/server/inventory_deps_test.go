@@ -1,9 +1,14 @@
 package server
 
 import (
+	"archive/tar"
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
@@ -122,5 +127,35 @@ func TestApplyDepMarks(t *testing.T) {
 	applyDepMarks(resp, doc, map[string]depMark{"i-mocha": {buildOnly: true}, "i-express": {direct: true}})
 	if !resp.Packages[0].BuildOnly || resp.Packages[1].BuildOnly || !resp.Packages[1].Direct || resp.Packages[0].Direct {
 		t.Fatalf("marks not applied: %v", resp.Packages)
+	}
+}
+
+// What an image keeps at package.json is the image's to choose: only the first entry's 1 MiB is ever read.
+func TestReadAppManifest_readsABoundedEntry(t *testing.T) {
+	dir := t.TempDir()
+	tarOf := func(name string, body []byte) string {
+		var b bytes.Buffer
+		tw := tar.NewWriter(&b)
+		_ = tw.WriteHeader(&tar.Header{Name: "package.json", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+		_, _ = tw.Write(body)
+		_ = tw.Close()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	small, big := tarOf("small.tar", []byte(manifest)), tarOf("big.tar", make([]byte, 2<<20))
+	for _, c := range []struct {
+		tarFile string
+		want    string
+	}{{small, manifest}, {big, ""}} {
+		// The entry is followed by output that never ends: the read must not wait for it.
+		dockerOnPath(t, `case "$1" in create) echo ctr ;; cp) cat `+c.tarFile+`; exec yes ;; esac`)
+		start := time.Now()
+		got := readAppManifest(t.Context(), "sha256:x", "/app/")
+		if string(got) != c.want || time.Since(start) > 20*time.Second {
+			t.Fatalf("read %d bytes in %s, want %q", len(got), time.Since(start), c.want)
+		}
 	}
 }
