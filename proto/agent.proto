@@ -1,8 +1,7 @@
 syntax = "proto3";
 
-// The Deplo server-agent contract: the second system boundary, alongside GraphQL (UI
-// <-> control plane). See docs/research/server-agent/PLAN.md and
-// docs/adr/0006-server-agent-is-a-per-host-go-binary.md.
+// The Deplo server-agent contract: the Agent service. Its messages live in one file per
+// domain beside this one, all in this package. See deplo's ADR-0006.
 package deplo.agent.v1;
 
 import "backups.proto";
@@ -117,10 +116,9 @@ service Agent {
   // gzipped tar. Same deferred wipe as ImportVolume: no data, no wipe.
   rpc ImportHostPath(stream HostPathChunk) returns (StackResult);
 
-  // Stream a BUILT IMAGE off this host, for a build server: the third sibling of the
-  // volume and files-dir relays, and the same star-topology reasoning - the control
-  // plane calls ExportImage on the BUILDER and feeds the chunks into ImportImage on the
-  // host that will run it.
+  // Stream a BUILT IMAGE off this host, for a build server: the control plane calls
+  // ExportImage on the BUILDER and feeds the chunks into ImportImage on the host that
+  // will run it, as for the volume and files-dir relays.
   rpc ExportImage(ExportImageRequest) returns (stream ImageChunk);
 
   // The destination half of an image copy (see ExportImage). The FIRST client message
@@ -147,10 +145,9 @@ service Agent {
   // never be added.
   rpc DockerCleanup(DockerCleanupRequest) returns (DockerCleanupResponse);
 
-  // Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping - the
-  // agent's mTLS materials (agent.crt/agent.key/ca.crt under --agent-dir) are NEVER
-  // touched, so the server keeps its identity and pinned fingerprint across the upgrade
-  // and stays "online".
+  // Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping: the
+  // mTLS materials under --agent-dir are NEVER touched, so the server keeps its identity
+  // and pinned fingerprint across the upgrade and stays "online".
   rpc SelfUpdate(SelfUpdateRequest) returns (SelfUpdateResponse);
 
   // Remove the agent's own footprint from this host and stop: the systemd unit, the
@@ -239,10 +236,9 @@ service Agent {
 
   // ---- REPLICATION OF APP DATA (Hello capability "cluster.replicas") ----
 
-  // Hand this member the cluster's replicated Apps. The member that runs one sends its Volumes and
-  // Files to every other member as they change; each other member keeps a copy of its own, which a
-  // failover restore marked from_replica puts in place. The full set each time; one not listed
-  // loses its copy here.
+  // Hand this member the cluster's replicated Apps. The member running one sends its Volumes and
+  // Files to every other member as they change; each keeps a copy, which a failover restore marked
+  // from_replica puts in place. The full set each time; one not listed loses its copy here.
   rpc SetClusterReplicas(SetClusterReplicasRequest) returns (SetClusterReplicasResponse);
 
   // How each copy on this member stands.
@@ -352,10 +348,8 @@ service Agent {
   // an unknown or already-finished job answers {found: false}, not an error.
   rpc KillJob(KillJobRequest) returns (KillJobResponse);
 
-  // ---- PART C: project config files (repoints lib/data/project-files.ts off the
-  // control plane's local fs onto the project's host; the anti-traversal sandbox is
-  // re-enforced agent-side via internal/safepath since the path arrives off the wire)
-  // ----
+  // ---- PROJECT CONFIG FILES: the path arrives off the wire, so the anti-traversal
+  // sandbox is re-enforced agent-side (internal/safepath). ----
 
   rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);

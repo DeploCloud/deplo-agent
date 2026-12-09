@@ -4,9 +4,8 @@
 // - protoc             v5.29.3
 // source: agent.proto
 
-// The Deplo server-agent contract: the second system boundary, alongside GraphQL (UI
-// <-> control plane). See docs/research/server-agent/PLAN.md and
-// docs/adr/0006-server-agent-is-a-per-host-go-binary.md.
+// The Deplo server-agent contract: the Agent service. Its messages live in one file per
+// domain beside this one, all in this package. See deplo's ADR-0006.
 
 package agentpb
 
@@ -197,10 +196,9 @@ type AgentClient interface {
 	// message carries the header (target path + wipe flag), the rest carry the
 	// gzipped tar. Same deferred wipe as ImportVolume: no data, no wipe.
 	ImportHostPath(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[HostPathChunk, StackResult], error)
-	// Stream a BUILT IMAGE off this host, for a build server: the third sibling of the
-	// volume and files-dir relays, and the same star-topology reasoning - the control
-	// plane calls ExportImage on the BUILDER and feeds the chunks into ImportImage on the
-	// host that will run it.
+	// Stream a BUILT IMAGE off this host, for a build server: the control plane calls
+	// ExportImage on the BUILDER and feeds the chunks into ImportImage on the host that
+	// will run it, as for the volume and files-dir relays.
 	ExportImage(ctx context.Context, in *ExportImageRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ImageChunk], error)
 	// The destination half of an image copy (see ExportImage). The FIRST client message
 	// MUST be an ImageChunk carrying `header`; every subsequent message carries `data`.
@@ -220,10 +218,9 @@ type AgentClient interface {
 	// Reclaim Docker disk on the host. Those verbs are absent from CleanupScope and must
 	// never be added.
 	DockerCleanup(ctx context.Context, in *DockerCleanupRequest, opts ...grpc.CallOption) (*DockerCleanupResponse, error)
-	// Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping - the
-	// agent's mTLS materials (agent.crt/agent.key/ca.crt under --agent-dir) are NEVER
-	// touched, so the server keeps its identity and pinned fingerprint across the upgrade
-	// and stays "online".
+	// Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping: the
+	// mTLS materials under --agent-dir are NEVER touched, so the server keeps its identity
+	// and pinned fingerprint across the upgrade and stays "online".
 	SelfUpdate(ctx context.Context, in *SelfUpdateRequest, opts ...grpc.CallOption) (*SelfUpdateResponse, error)
 	// Remove the agent's own footprint from this host and stop: the systemd unit, the
 	// binary, and the state dir under --agent-dir (mTLS materials included). The sibling
@@ -276,10 +273,9 @@ type AgentClient interface {
 	// "cluster.answers.certificates"): its ACME store's and those a failover installed as files. One whose
 	// digest Deplo already holds comes back without its key.
 	ReadProxyCertificates(ctx context.Context, in *ReadProxyCertificatesRequest, opts ...grpc.CallOption) (*ReadProxyCertificatesResponse, error)
-	// Hand this member the cluster's replicated Apps. The member that runs one sends its Volumes and
-	// Files to every other member as they change; each other member keeps a copy of its own, which a
-	// failover restore marked from_replica puts in place. The full set each time; one not listed
-	// loses its copy here.
+	// Hand this member the cluster's replicated Apps. The member running one sends its Volumes and
+	// Files to every other member as they change; each keeps a copy, which a failover restore marked
+	// from_replica puts in place. The full set each time; one not listed loses its copy here.
 	SetClusterReplicas(ctx context.Context, in *SetClusterReplicasRequest, opts ...grpc.CallOption) (*SetClusterReplicasResponse, error)
 	// How each copy on this member stands.
 	ClusterReplicaStatus(ctx context.Context, in *ClusterReplicaStatusRequest, opts ...grpc.CallOption) (*ClusterReplicaStatusResponse, error)
@@ -1666,10 +1662,9 @@ type AgentServer interface {
 	// message carries the header (target path + wipe flag), the rest carry the
 	// gzipped tar. Same deferred wipe as ImportVolume: no data, no wipe.
 	ImportHostPath(grpc.ClientStreamingServer[HostPathChunk, StackResult]) error
-	// Stream a BUILT IMAGE off this host, for a build server: the third sibling of the
-	// volume and files-dir relays, and the same star-topology reasoning - the control
-	// plane calls ExportImage on the BUILDER and feeds the chunks into ImportImage on the
-	// host that will run it.
+	// Stream a BUILT IMAGE off this host, for a build server: the control plane calls
+	// ExportImage on the BUILDER and feeds the chunks into ImportImage on the host that
+	// will run it, as for the volume and files-dir relays.
 	ExportImage(*ExportImageRequest, grpc.ServerStreamingServer[ImageChunk]) error
 	// The destination half of an image copy (see ExportImage). The FIRST client message
 	// MUST be an ImageChunk carrying `header`; every subsequent message carries `data`.
@@ -1689,10 +1684,9 @@ type AgentServer interface {
 	// Reclaim Docker disk on the host. Those verbs are absent from CleanupScope and must
 	// never be added.
 	DockerCleanup(context.Context, *DockerCleanupRequest) (*DockerCleanupResponse, error)
-	// Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping - the
-	// agent's mTLS materials (agent.crt/agent.key/ca.crt under --agent-dir) are NEVER
-	// touched, so the server keeps its identity and pinned fingerprint across the upgrade
-	// and stays "online".
+	// Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping: the
+	// mTLS materials under --agent-dir are NEVER touched, so the server keeps its identity
+	// and pinned fingerprint across the upgrade and stays "online".
 	SelfUpdate(context.Context, *SelfUpdateRequest) (*SelfUpdateResponse, error)
 	// Remove the agent's own footprint from this host and stop: the systemd unit, the
 	// binary, and the state dir under --agent-dir (mTLS materials included). The sibling
@@ -1745,10 +1739,9 @@ type AgentServer interface {
 	// "cluster.answers.certificates"): its ACME store's and those a failover installed as files. One whose
 	// digest Deplo already holds comes back without its key.
 	ReadProxyCertificates(context.Context, *ReadProxyCertificatesRequest) (*ReadProxyCertificatesResponse, error)
-	// Hand this member the cluster's replicated Apps. The member that runs one sends its Volumes and
-	// Files to every other member as they change; each other member keeps a copy of its own, which a
-	// failover restore marked from_replica puts in place. The full set each time; one not listed
-	// loses its copy here.
+	// Hand this member the cluster's replicated Apps. The member running one sends its Volumes and
+	// Files to every other member as they change; each keeps a copy, which a failover restore marked
+	// from_replica puts in place. The full set each time; one not listed loses its copy here.
 	SetClusterReplicas(context.Context, *SetClusterReplicasRequest) (*SetClusterReplicasResponse, error)
 	// How each copy on this member stands.
 	ClusterReplicaStatus(context.Context, *ClusterReplicaStatusRequest) (*ClusterReplicaStatusResponse, error)

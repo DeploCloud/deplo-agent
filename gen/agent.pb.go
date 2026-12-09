@@ -4,9 +4,8 @@
 // 	protoc        v5.29.3
 // source: agent.proto
 
-// The Deplo server-agent contract: the second system boundary, alongside GraphQL (UI
-// <-> control plane). See docs/research/server-agent/PLAN.md and
-// docs/adr/0006-server-agent-is-a-per-host-go-binary.md.
+// The Deplo server-agent contract: the Agent service. Its messages live in one file per
+// domain beside this one, all in this package. See deplo's ADR-0006.
 
 package agentpb
 
