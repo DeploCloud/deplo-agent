@@ -1,0 +1,181 @@
+syntax = "proto3";
+
+// A cluster: its leader on this host, this server as a member, and copies between members.
+package deplo.agent.v1;
+
+import "backups.proto";
+import "self_update.proto";
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+message InstallClusterRequest {
+  // The target version, normalized without a leading v. Never older than the one installed.
+  string version = 1;
+  // The published binaries, keyed by Go arch, as in SelfUpdateRequest.
+  map<string, ArchBinary> binaries = 2;
+  // Also run the cluster relay beside the leader (a host that answers on 443).
+  bool relay = 3;
+}
+
+message InstallClusterResponse {
+  // The version now installed and running.
+  string version = 1;
+  bool running = 2;
+}
+
+message RemoveClusterRequest {}
+
+message RemoveClusterResponse {
+  // True when something was installed and is now gone.
+  bool removed = 1;
+}
+
+message ClusterStatusRequest {}
+
+message ClusterStatusResponse {
+  bool installed = 1;
+  bool running = 2;
+  // The installed version; empty when nothing is installed.
+  string version = 3;
+  bool relay = 4;
+  // Whether this agent is a cluster member, and how many relays hold its connection now.
+  bool member = 5;
+  int32 relay_links = 6;
+}
+
+message ClusterCallRequest {
+  // The leader's method name, e.g. "place". A name starting "relay." goes to the relay on this host
+  // instead, which is where the control plane pushes a cluster's roster. Opaque otherwise.
+  string method = 1;
+  // The request body, forwarded as is.
+  bytes payload = 2;
+}
+
+message ClusterCallResponse {
+  // The leader's answer body, returned as is.
+  bytes payload = 1;
+}
+
+message SetClusterMemberRequest {
+  bool member = 1;
+  // Relay addresses (http or https origin, no path) to dial in addition to the one on this
+  // host and the panel's own. Only read when member is true.
+  repeated string relays = 2;
+  // The cluster this server is a member of.
+  string cluster_id = 3;
+  // Certificates (sha256 hex of the DER) that may lead that cluster. An order from any other
+  // certificate, or naming another cluster, is refused whatever the relay says.
+  repeated string leader_fingerprints = 4;
+}
+
+message SetClusterMemberResponse {
+  bool member = 1;
+  // Relays this agent is connected to at the moment of the answer.
+  int32 relay_links = 2;
+}
+
+// A cluster member's certificate, by the server id the leader's placement names it with.
+message ClusterForwarderMember {
+  string server_id = 1;
+  // sha256 hex of the member's certificate DER.
+  string fingerprint = 2;
+}
+
+message ClusterWatchRequest {
+  // The last sequence the caller applied; 0 asks for everything the leader still holds.
+  uint64 since = 1;
+}
+
+message ClusterWatchLine {
+  // One line of the leader's watch, forwarded as is (no trailing newline).
+  bytes line = 1;
+}
+
+message CopyClusterImageRequest {
+  // A deplo/<key>:<tag> image this host holds.
+  string image_ref = 1;
+  // The target member's certificate fingerprint (sha256 hex of its DER).
+  string target_fingerprint = 2;
+  // How many releases of the App the target keeps, this one included. 0 means 2.
+  int32 keep = 3;
+}
+
+message CopyClusterImageResponse {
+  // The target already held the image, so nothing was sent.
+  bool already_present = 1;
+  int64 bytes = 2;
+  // Releases the target removed to stay within keep.
+  repeated string pruned = 3;
+}
+
+message ExpectClusterImageRequest {
+  // The deplo/<key>:<tag> image the source is about to send.
+  string image_ref = 1;
+  // The sending member's certificate fingerprint (sha256 hex of its DER).
+  string source_fingerprint = 2;
+  // How many releases of the App this member keeps, this one included. 0 means 2.
+  int32 keep = 3;
+}
+
+message ExpectClusterImageResponse {}
+
+message FailoverImage {
+  string image_ref = 1;
+  // Its size where it is held, 0 when unknown: what a pull must leave room for.
+  int64 bytes = 2;
+  // In the response: whether this server holds it now, and why its last pull failed.
+  bool held = 3;
+  string error = 4;
+}
+
+message HoldFailoverImagesRequest {
+  repeated FailoverImage images = 1;
+}
+
+message HoldFailoverImagesResponse {
+  repeated FailoverImage images = 1;
+}
+
+message ExpectClusterBackupRequest {
+  // Where this member keeps it: its store's root and the artifact's key.
+  StoreTarget store = 1;
+  // The sending member's certificate fingerprint (sha256 hex of its DER).
+  string source_fingerprint = 2;
+}
+
+message ExpectClusterBackupResponse {}
+
+message ExpectClusterFetchRequest {
+  // Where this member keeps it: its store's root and the artifact's key.
+  StoreTarget store = 1;
+  // The reading member's certificate fingerprint (sha256 hex of its DER).
+  string reader_fingerprint = 2;
+}
+
+message ExpectClusterFetchResponse {}
+
+message ExpectClusterVolumeRequest {
+  string volume_name = 1;
+  // Empty the volume before the first byte lands, as ImportVolume's wipe_first does.
+  bool wipe_first = 2;
+  // The sending member's certificate fingerprint (sha256 hex of its DER).
+  string source_fingerprint = 3;
+}
+
+message ExpectClusterVolumeResponse {}
+
+message SendClusterVolumeRequest {
+  string volume_name = 1;
+  // The target member's certificate fingerprint (sha256 hex of its DER).
+  string target_fingerprint = 2;
+}
+
+message SendClusterVolumeResponse {
+  // The gzipped tar's size and sha256, as the target wrote it.
+  int64 bytes = 1;
+  string sha256 = 2;
+  // "direct" or "relay", how it went; "none" when the target could not be reached and nothing was read.
+  string path = 3;
+  // This host holds no such volume.
+  bool missing = 4;
+}

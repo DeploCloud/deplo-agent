@@ -1,0 +1,125 @@
+syntax = "proto3";
+
+// A cluster's name forwarders, the domains every member answers, and its proxies' certificates.
+package deplo.agent.v1;
+
+import "cluster.proto";
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+// The public name of a workload that runs on ANOTHER member, held on this member's network for
+// the Environment. The workload is addressed by id: the leader's placement says where it runs.
+message ClusterHeldName {
+  // The Environment's network (deplo-env-<id>, or deplo-team-<id> for an App with none).
+  string network = 1;
+  // "app" | "database".
+  string kind = 2;
+  // The workload's id, which is also the deplo.project label of its containers.
+  string workload_id = 3;
+  // The public name (db-<slug>, the App's name, or a compose service's name or hostname).
+  string name = 4;
+  // The port the forwarder listens on; the name answers on every other port too.
+  uint32 port = 5;
+  // The compose service the name belongs to; empty for a single-image App or a database.
+  string service = 6;
+}
+
+// A workload placed on THIS member that other members of its Environment may reach over the relay.
+message ClusterServedName {
+  string network = 1;
+  string kind = 2;
+  string workload_id = 3;
+  uint32 port = 4;
+  // Certificate fingerprints of the other members of the same Environment, and no one else.
+  repeated string source_fingerprints = 5;
+  // The compose service, as in ClusterHeldName.
+  string service = 6;
+}
+
+// An App whose domains answer on every server, and how this member's proxy passes them on.
+message ClusterAnswer {
+  string app_id = 1;
+  // The proxy's routers and services for its domains: Traefik dynamic configuration as JSON, Deplo's rendering,
+  // which the agent checks and writes to the proxy's routes file.
+  string routes = 2;
+  // The answer forwarder's ports its TLS and its certificate checks arrive on.
+  uint32 tls_port = 3;
+  uint32 web_port = 4;
+}
+
+message SetClusterForwardersRequest {
+  string cluster_id = 1;
+  repeated ClusterForwarderMember members = 2;
+  repeated ClusterHeldName hold = 3;
+  repeated ClusterServedName serve = 4;
+  // The Apps whose domains answer on every server (ADR-0048), on this one through its one answer forwarder.
+  repeated ClusterAnswer answers = 5;
+  // The Apps whose passed-on domains this member answers, while it runs them.
+  repeated string serve_answers = 6;
+  // The port of the proxy's internal entrypoint, on its own loopback, which reads the PROXY protocol header.
+  uint32 answer_port = 7;
+  // How many passed-on connections this member carries at once, waiting or carried (0: 2048), a quarter of which may
+  // wait; and how many may wait for one App (0: 128). Past either a connection is closed at once, and reported.
+  uint32 answer_max_conns = 8;
+  uint32 answer_max_waiting = 9;
+  // The newest proxy restart Deplo has recorded: this member forgets those up to it.
+  int64 proxy_restarts_seen_ms = 10;
+}
+
+// Connections this member turned away: app_id empty, past its own cap; set, past that App's waiting cap.
+message ClusterAnswerRefusal {
+  string app_id = 1;
+  uint32 count = 2;
+  int64 first_unix_ms = 3;
+  int64 last_unix_ms = 4;
+  // The cap they ran into: a server's waiting cap rather than its connection cap, and a connection cap this
+  // server's memory set lower than the cluster's.
+  uint32 cap = 5;
+  bool waiting = 6;
+  bool memory = 7;
+}
+
+// A restart of the proxy this agent made so that a certificate's renewal can happen.
+message ProxyRestart {
+  int64 at_unix_ms = 1;
+  // The hostnames whose certificate went into the proxy's store.
+  repeated string hosts = 2;
+  // True when it ran at once: no quiet hour was left before the renewal window.
+  bool urgent = 3;
+  // True when it took out of the store the certificate of an App that now runs elsewhere (hosts), so that this
+  // server never renews it.
+  bool dropped = 4;
+  // With dropped: what went is a zone's certificate another server renews, or certificates of names a zone's
+  // certificate now serves (ADR-0049).
+  bool zone = 5;
+}
+
+message SetClusterForwardersResponse {
+  // Connections turned away since the last table (ADR-0048): each is reported once, then forgotten.
+  repeated ClusterAnswerRefusal answer_refusals = 3;
+  // The restarts of this server's proxy made for a certificate's renewal (ADR-0048), kept until Deplo has
+  // read them (proxy_restarts_seen_ms).
+  repeated ProxyRestart proxy_restarts = 4;
+  int32 held = 1;
+  int32 served = 2;
+}
+
+message ReadProxyCertificatesRequest {
+  repeated string hosts = 1;
+  // Hostname to the sha256 (hex, of the leaf's DER) of the certificate Deplo already holds for it.
+  map<string, string> known = 2;
+}
+
+// One certificate, covering the hostnames asked for in hosts.
+message ProxyCertificate {
+  repeated string hosts = 1;
+  // The chain and its key as PEM; key_pem is empty when the digest is the one Deplo holds.
+  string cert_pem = 2;
+  string key_pem = 3;
+  string sha256 = 4;
+  int64 not_after_unix_ms = 5;
+}
+
+message ReadProxyCertificatesResponse {
+  repeated ProxyCertificate certificates = 1;
+}

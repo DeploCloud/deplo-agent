@@ -1,0 +1,130 @@
+syntax = "proto3";
+
+// A cluster's DNS zones and the location table its name servers place visitors with.
+package deplo.agent.v1;
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+message SetClusterZoneRequest {
+  string cluster_id = 1;
+  // The certificate of the server this is sent to, as its member entry names it.
+  string self_fingerprint = 2;
+  repeated ClusterZone zones = 3;
+  // Every member of the cluster.
+  repeated ClusterZoneServer servers = 4;
+  // ns1 to ns4 of every zone, in that order, by member certificate.
+  repeated string name_servers = 5;
+  // How long resolvers keep an answer (10 to 300 s), and how long a member may be silent before it
+  // leaves the answers (5 to 60 s); 0 is the default, 30 s and 10 s.
+  uint32 answer_ttl_seconds = 6;
+  uint32 drop_after_seconds = 7;
+  // The certificate checks over DNS the cluster's proxies may answer (ADR-0049 phase 3), the same list for every
+  // member; an agent without Hello "dns.challenge" ignores them.
+  repeated ClusterZoneChallenge challenges = 8;
+  // Each zone's own certificate and this server's part in it.
+  repeated ClusterZoneCertificate certificates = 9;
+}
+
+message ClusterZone {
+  // The zone itself, "go.example.com".
+  string name = 1;
+  // The names answered with the cluster's healthy servers; the zone itself may be one.
+  repeated string names = 2;
+  // A name whose App runs on one server at a time is answered with that server first, then the other healthy
+  // servers nearest first (Hello "dns.home"). Health still wins: a home not healthy is answered as if not named.
+  repeated ClusterZoneHome homes = 3;
+}
+
+message ClusterZoneHome {
+  // One of the zone's names.
+  string name = 1;
+  // The member that runs its App, by certificate.
+  string fingerprint = 2;
+}
+
+message ClusterZoneServer {
+  string fingerprint = 1;
+  // Its public addresses, IPv4 and IPv6, as the answers name it.
+  repeated string addresses = 2;
+  // Being emptied: it leaves the answers and still counts toward the majority.
+  bool emptying = 3;
+  // Where it is, in degrees, when Deplo knows (ADR-0049 phase 2): a visitor is answered with the
+  // servers nearest it, when every server of the answer has a place. An older agent ignores them.
+  bool located = 4;
+  double latitude = 5;
+  double longitude = 6;
+}
+
+// One name a certificate check sets a TXT record at, and the only member whose proxy may set it.
+message ClusterZoneChallenge {
+  // What the proxy asks for, "_acme-challenge.shop.example.com", and the name inside the zone that answers it: the
+  // same name inside the zone, the one its CNAME points at for a name outside it.
+  string asked = 1;
+  string at = 2;
+  string owner_fingerprint = 3;
+}
+
+// A zone's own certificate, for the zone and every name one label below it.
+message ClusterZoneCertificate {
+  string zone = 1;
+  // This server orders and renews it; every other member only holds it.
+  bool renew = 2;
+  // No valid certificate exists anywhere: the renewer orders one.
+  bool order = 3;
+  // The certificate Deplo holds, by the SHA-256 of its leaf, and the pair only when this server lacks it.
+  string sha256 = 4;
+  string cert_pem = 5;
+  string key_pem = 6;
+  // The hostnames it serves: a certificate of their own leaves this server's proxy.
+  repeated string covered = 7;
+  // A name's own certificate over DNS, in the zone its check points into: its names, each one of the
+  // request's checks. Empty for the zone's own (Hello dns.certificates; an older agent refuses it).
+  repeated string names = 8;
+}
+
+message SetClusterZoneResponse {
+  // Where this server answers, "address:53".
+  repeated string listening = 1;
+  // Why it answers on none of its addresses, or not on all of them.
+  string problem = 2;
+  // "answer", "stale" (exactly half heard: the last agreed set), "fail" (fewer than half: SERVFAIL)
+  // or "warming" (just started).
+  string state = 3;
+  // The members it names now, by certificate.
+  repeated string answering = 4;
+  // How many members it hears, itself included.
+  int32 heard = 5;
+  // The location table it places visitors with, by the SHA-256 of the table; empty when it holds none.
+  string geo_sha256 = 6;
+  // Each zone's certificate as this server holds it.
+  repeated ClusterZoneCertificateState certificates = 7;
+}
+
+message ClusterZoneCertificateState {
+  string zone = 1;
+  // The newest valid pair this server holds, by the SHA-256 of its leaf; empty for none.
+  string sha256 = 2;
+  int64 not_after_unix_ms = 3;
+  // The pair itself, only when it is not the one Deplo sent.
+  string cert_pem = 4;
+  string key_pem = 5;
+  // The proxy's last failed order or renewal of it, as the proxy logged it; empty once a newer pair is held.
+  string error = 6;
+  int64 error_at_unix_ms = 7;
+  // The proxy is asked to order it now.
+  bool ordering = 8;
+  // The names of a name's own certificate, as Deplo sent them; empty for the zone's.
+  repeated string names = 9;
+}
+
+message SetGeoTableRequest {
+  // The table, gzip-compressed, and the SHA-256 of the table itself, not of the compressed bytes.
+  bytes table_gz = 1;
+  string sha256 = 2;
+}
+
+message SetGeoTableResponse {
+  string sha256 = 1;
+  // DB-IP's release it was built from, YYYYMMDD.
+  uint32 release = 2;
+}

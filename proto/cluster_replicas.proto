@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+// Replication of App data between a cluster's members.
+package deplo.agent.v1;
+
+import "cluster.proto";
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+message SetClusterReplicasRequest {
+  string cluster_id = 1;
+  // Every member of the cluster, by the server id the leader's placement names it with.
+  repeated ClusterForwarderMember members = 2;
+  repeated ClusterReplicaEntry entries = 3;
+}
+
+// One replicated App: what it keeps, under the names its stack uses.
+message ClusterReplicaEntry {
+  string app_id = 1;
+  string slug = 2;
+  // Its Docker volumes, as the stack names them (deplo-<slug>-<name>, or a compose stack's own).
+  repeated string volume_names = 3;
+  // Whether its Files (<stack-dir>/files/<slug>) are part of it.
+  bool include_files = 4;
+  // Why this member keeps its copy as it is and receives nothing now: it waits its turn (Deplo's
+  // queue). Its status says this as its error, and the copy stays whole on disk. Empty receives.
+  string hold = 5;
+}
+
+message SetClusterReplicasResponse {
+  int32 entries = 1;
+}
+
+message ClusterReplicaStatusRequest {}
+
+message ClusterReplicaStatusResponse {
+  repeated ClusterReplicaState replicas = 1;
+  // RFC 3339, this member's clock as it answered: what a sender's copies caught up to is read against it.
+  string now = 2;
+}
+
+message ClusterReplicaState {
+  string app_id = 1;
+  // "sending": the App runs here. "receiving": this member keeps a copy. "idle": neither, see error.
+  string role = 2;
+  // A stream to or from another member is open now; for a sender, how many.
+  bool connected = 3;
+  int32 streams = 4;
+  // This member's copy once held all of the App's data: a failover may put it in place.
+  bool synced = 5;
+  // RFC 3339, when the last change or beat arrived; empty before one did.
+  string applied_at = 6;
+  // Bytes of file data this copy received since the agent started; a range it already held is not counted.
+  int64 bytes = 7;
+  string error = 8;
+  // The member it receives from.
+  string from_server_id = 9;
+  // A relay carries its stream, or the tunnel's packets under it.
+  bool relayed = 10;
+  // What this copy takes on this member's disk now, in bytes.
+  int64 disk_bytes = 11;
+  // RFC 3339 on its sender's clock: this copy holds every change the sender saw before it (Hello
+  // "cluster.replicas.caught-up"); empty while this stream has not said.
+  string caught_up_at = 12;
+}
+
+message PromoteClusterReplicaRequest {
+  string app_id = 1;
+  // The member the App left, by the server id the leader's placement names it with.
+  string from_server_id = 2;
+}
+
+message PromoteClusterReplicaResponse {
+  // The file data that crossed the network for the last changes.
+  int64 bytes = 1;
+}
