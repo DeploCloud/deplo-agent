@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DeploCloud/deplo-agent/internal/atomicfile"
 	"github.com/DeploCloud/deplo-agent/internal/link"
 )
 
@@ -70,12 +71,10 @@ func InstallURL(agentDir string) string {
 type Config struct {
 	// ControlPlaneURL is the base URL to call home to (http(s)://host[:port]).
 	ControlPlaneURL string
-	// Token is the single-use bootstrap token.
+	// Token is the single-use bootstrap token. It never leaves this host: the call proves it instead.
 	Token string
 	// Fingerprint is the expected control-plane cert sha256 (HTTPS only); "" => HTTP.
 	Fingerprint string
-	// AgentPort is the port the agent will serve gRPC on (reported to the control plane so it knows where to dial back).
-	AgentPort int
 	// AdvertisedHost is what the agent believes its address is (informational).
 	AdvertisedHost string
 	// AgentDir is where to write the resulting materials.
@@ -83,9 +82,9 @@ type Config struct {
 }
 
 type callHomeRequest struct {
-	Token          string `json:"token"`
-	CSRPem         string `json:"csrPem"`
-	AgentPort      int    `json:"agentPort,omitempty"`
+	CSRPem string `json:"csrPem"`
+	// Proof is csrProof: the token bound to this CSR, so the token itself never crosses the wire.
+	Proof          string `json:"proof"`
 	AdvertisedHost string `json:"advertisedHost,omitempty"`
 }
 
@@ -127,14 +126,12 @@ func Run(cfg Config) (Materials, error) {
 		return mats, fmt.Errorf("control plane returned no certificate")
 	}
 
-	// The scheme decides, not the flags: a fingerprint does nothing for a plain-HTTP call.
-	if !isHTTPS(cfg.ControlPlaneURL) {
-		if mac == "" {
-			return mats, fmt.Errorf("control plane did not sign the bootstrap response (refusing over plain HTTP)")
-		}
-		if !verifyMAC(cfg.Token, rawBody, mac) {
-			return mats, fmt.Errorf("bootstrap response HMAC did not verify - possible tampering")
-		}
+	// Whatever the scheme: only a panel that holds the token can sign the CA this agent will trust.
+	if mac == "" {
+		return mats, fmt.Errorf("control plane did not sign the bootstrap response")
+	}
+	if !verifyMAC(tokenKey(cfg.Token), rawBody, mac) {
+		return mats, fmt.Errorf("bootstrap response HMAC did not verify - possible tampering")
 	}
 	if err := verifyIssued(pub, resp.CertPem, resp.CAPem); err != nil {
 		return mats, err
@@ -146,36 +143,34 @@ func Run(cfg Config) (Materials, error) {
 	}
 	keyPem := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 
-	type material struct {
-		tmp, final string
-		data       []byte
-		perm       os.FileMode
+	staged := []struct {
+		final string
+		data  []byte
+		perm  os.FileMode
+	}{
+		{mats.KeyPath, keyPem, 0o600},
+		{mats.CertPath, []byte(resp.CertPem), 0o600},
+		{mats.CAPath, []byte(resp.CAPem), 0o644},
 	}
-	staged := []material{
-		{tmp: mats.KeyPath + ".tmp", final: mats.KeyPath, data: keyPem, perm: 0o600},
-		{tmp: mats.CertPath + ".tmp", final: mats.CertPath, data: []byte(resp.CertPem), perm: 0o600},
-		{tmp: mats.CAPath + ".tmp", final: mats.CAPath, data: []byte(resp.CAPem), perm: 0o644},
-	}
-	cleanupTmps := func() {
-		for _, m := range staged {
-			_ = os.Remove(m.tmp)
+	tmps := make([]string, 0, len(staged))
+	defer func() {
+		for _, t := range tmps {
+			_ = os.Remove(t)
 		}
-	}
+	}()
 	for _, m := range staged {
-		_ = os.Remove(m.tmp)
-		if err := os.WriteFile(m.tmp, m.data, m.perm); err != nil {
-			cleanupTmps()
+		tmp, err := atomicfile.Stage(m.final, m.data, m.perm)
+		if err != nil {
 			return mats, fmt.Errorf("stage %s: %w", filepath.Base(m.final), err)
 		}
+		tmps = append(tmps, tmp)
 	}
 	// Saved before the PEMs commit: an agent is provisioned only once its link address is on disk too.
 	if err := link.SaveAddresses(cfg.AgentDir, link.Addresses{Primary: primaryAddress(cfg.ControlPlaneURL, resp.LinkURL)}); err != nil {
-		cleanupTmps()
 		return mats, fmt.Errorf("save link address: %w", err)
 	}
-	for _, m := range staged {
-		if err := os.Rename(m.tmp, m.final); err != nil {
-			cleanupTmps()
+	for i, m := range staged {
+		if err := atomicfile.Commit(tmps[i], m.final); err != nil {
 			return mats, fmt.Errorf("commit %s: %w", filepath.Base(m.final), err)
 		}
 	}
@@ -184,9 +179,8 @@ func Run(cfg Config) (Materials, error) {
 
 func callHome(cfg Config, csrPem string) (callHomeResponse, []byte, string, error) {
 	body, _ := json.Marshal(callHomeRequest{
-		Token:          cfg.Token,
 		CSRPem:         csrPem,
-		AgentPort:      cfg.AgentPort,
+		Proof:          csrProof(cfg.Token, csrPem),
 		AdvertisedHost: cfg.AdvertisedHost,
 	})
 	url := strings.TrimRight(cfg.ControlPlaneURL, "/") + "/api/agent/bootstrap"
@@ -284,9 +278,23 @@ func pinnedTransport(expected string) *http.Transport {
 	}
 }
 
-func verifyMAC(token string, body []byte, mac string) bool {
-	h := hmac.New(sha256.New, []byte(token))
+// tokenKey keys both MACs: the token's sha256 in hex, which is all the panel keeps of it.
+func tokenKey(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return []byte(hex.EncodeToString(sum[:]))
+}
+
+// csrProof proves the token for this CSR only: whoever relays it can enroll nothing but this agent's key.
+func csrProof(token, csrPem string) string {
+	return macHex(tokenKey(token), []byte("deplo-bootstrap-csr\n"+csrPem))
+}
+
+func macHex(key, body []byte) string {
+	h := hmac.New(sha256.New, key)
 	h.Write(body)
-	expected := hex.EncodeToString(h.Sum(nil))
-	return hmac.Equal([]byte(expected), []byte(mac))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func verifyMAC(key, body []byte, mac string) bool {
+	return hmac.Equal([]byte(macHex(key, body)), []byte(mac))
 }
