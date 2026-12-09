@@ -11,13 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/atomicfile"
 )
 
 // CertManager owns the agent's live mTLS server materials and can hot-swap the leaf cert WITHOUT a restart.
@@ -141,40 +141,18 @@ func writeFiles(fs ...fileBytes) error {
 		}
 	}()
 	for _, f := range fs {
-		tmp, err := stageFile(f)
+		tmp, err := atomicfile.Stage(f.path, f.data, f.perm)
 		if err != nil {
 			return err
 		}
 		tmps = append(tmps, tmp)
 	}
 	for i, f := range fs {
-		if err := os.Rename(tmps[i], f.path); err != nil {
+		if err := atomicfile.Commit(tmps[i], f.path); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func stageFile(f fileBytes) (string, error) {
-	tmp, err := os.CreateTemp(filepath.Dir(f.path), "."+filepath.Base(f.path)+".tmp-*")
-	if err != nil {
-		return "", err
-	}
-	_, err = tmp.Write(f.data)
-	if err == nil {
-		err = tmp.Chmod(f.perm)
-	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
-		return "", err
-	}
-	return tmp.Name(), nil
 }
 
 // EnableCertRenewal wires the (mTLS-only) cert manager into the service so the RenewalCSR / InstallRenewedCert RPCs are live.
