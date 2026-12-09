@@ -67,9 +67,10 @@ It writes `gen/*.pb.go` HERE and `../deplo/lib/agent/gen/agent.ts` THERE.
 
 Needs `protoc`, `protoc-gen-go` and `protoc-gen-go-grpc` on PATH, plus a sibling `../deplo` checkout
 that has run `bun install` (ts-proto comes from its `node_modules`; override with
-`DEPLO_REPO=/path/to/deplo`). If the TS plugin is missing, the script prints `SKIPPED TS stubs` and
-**still exits 0** - check for that line. **Use the plugin versions already installed**; reinstalling
-one restamps every generated file. Commit `gen/` here and `lib/agent/gen/agent.ts` there, together.
+`DEPLO_REPO=/path/to/deplo`). Without the TS plugin the script fails before it writes anything. **Use
+the tool versions CI pins** (protoc 29.3, protoc-gen-go v1.36.3, protoc-gen-go-grpc v1.6.2): its
+`proto` job regenerates `gen/` with them and fails on any drift. Commit `gen/` here and
+`lib/agent/gen/agent.ts` there, together.
 
 **Proto comments are not private.** protoc copies every leading comment into `gen/agent.pb.go` and
 into the TypeScript client, so the 3-line cap applies to `agent.proto` too. Free-floating comments
