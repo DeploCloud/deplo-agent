@@ -147,11 +147,16 @@ func loadImageArchive(ctx context.Context, ref string, feed func(w io.Writer) er
 	unexpected := unexpectedTags(before, after, ref)
 	if len(unexpected) > 0 {
 		for _, tag := range unexpected {
-			_, _ = dockercli.Run(ctx, imageRemoveTimeout, "rmi", tag)
+			// A tag the archive moved goes back to the image it named; a new one goes.
+			if was := before[tag]; was != "" {
+				_, _ = dockercli.Run(ctx, imageRemoveTimeout, "tag", was, tag)
+			} else {
+				_, _ = dockercli.Run(ctx, imageRemoveTimeout, "rmi", tag)
+			}
 		}
-		return tally.n, tally.sum(), fmt.Errorf("the archive also carried %s - refused and removed", strings.Join(unexpected, ", "))
+		return tally.n, tally.sum(), fmt.Errorf("the archive also carried %s - refused and undone", strings.Join(unexpected, ", "))
 	}
-	if !after[ref] {
+	if after[ref] == "" {
 		return tally.n, tally.sum(), errors.New("the archive loaded but that tag is not present on this host")
 	}
 	return tally.n, tally.sum(), nil
@@ -161,10 +166,11 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-func unexpectedTags(before, after map[string]bool, declared string) []string {
+// unexpectedTags are the deplo/ tags the load added or moved to another image, but declared.
+func unexpectedTags(before, after map[string]string, declared string) []string {
 	var out []string
-	for tag := range after {
-		if tag == declared || before[tag] {
+	for tag, id := range after {
+		if tag == declared || before[tag] == id {
 			continue
 		}
 		if !strings.HasPrefix(tag, "deplo/") {
@@ -178,21 +184,22 @@ func unexpectedTags(before, after map[string]bool, declared string) []string {
 
 var imageLoadMu sync.Mutex
 
-func listImageTags(ctx context.Context) (map[string]bool, error) {
-	res, err := dockercli.Run(ctx, imageRemoveTimeout, "image", "ls", "--format", "{{.Repository}}:{{.Tag}}")
+// listImageTags maps every tag on this host to the image it names.
+func listImageTags(ctx context.Context) (map[string]string, error) {
+	res, err := dockercli.Run(ctx, imageRemoveTimeout, "image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}")
 	if err != nil {
 		return nil, fmt.Errorf("list images: %w", err)
 	}
 	if res.Code != 0 {
 		return nil, fmt.Errorf("list images: docker image ls exited %d", res.Code)
 	}
-	tags := make(map[string]bool)
+	tags := make(map[string]string)
 	for _, line := range strings.Split(res.Stdout, "\n") {
-		tag := strings.TrimSpace(line)
-		if tag == "" || strings.Contains(tag, "<none>") {
+		tag, id, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok || strings.Contains(tag, "<none>") {
 			continue
 		}
-		tags[tag] = true
+		tags[tag] = id
 	}
 	return tags, nil
 }
