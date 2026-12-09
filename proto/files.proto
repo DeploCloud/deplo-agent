@@ -1,0 +1,86 @@
+syntax = "proto3";
+
+// An App's config files. File RPCs key on the slug: the agent derives the root,
+// <stack-dir>/files/<slug>, itself and never takes a root path off the wire.
+package deplo.agent.v1;
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+// Mirrors lib/data/project-files.ts FileEntry.
+message FileEntry {
+  string path = 1;           // relative to the files root, POSIX, no leading /
+  string name = 2;
+  string kind = 3;           // "dir" | "file"
+  int64 size = 4;
+  string modified_at = 5;    // ISO timestamp
+}
+
+// The common return for the mutating file ops (write/upload/mkdir/rename).
+message FileEntryResult {
+  FileEntry entry = 1;
+}
+
+message ListFilesRequest {
+  string slug = 1;
+  string path = 2;           // "" => the root
+}
+
+message ListFilesResponse {
+  repeated FileEntry entries = 1;  // dirs first, then files, each alphabetical
+}
+
+message ReadFileRequest {
+  string slug = 1;
+  string path = 2;
+}
+
+message ReadFileResponse {
+  string path = 1;
+  // The UTF-8 text body. Empty when reason != "" (binary/too-large).
+  string text = 2;
+  int64 size = 3;
+  // "" when text is present; "binary" or "too-large" when it is withheld -
+  // matches lib/data/project-files.ts FileContent.reason byte-for-byte.
+  string reason = 4;
+}
+
+message WriteFileRequest {
+  string slug = 1;
+  string path = 2;
+  string content = 3;        // capped at 1 MiB agent-side
+}
+
+message UploadFileRequest {
+  string slug = 1;
+  string path = 2;
+  // Raw bytes (the GraphQL layer base64-decodes; the wire carries binary).
+  bytes data = 3;
+}
+
+message CreateDirRequest {
+  string slug = 1;
+  string path = 2;
+}
+
+message DeleteFileRequest {
+  string slug = 1;
+  string path = 2;
+}
+
+message DeleteFileResult {
+  bool ok = 1;
+}
+
+message RenameFileRequest {
+  string slug = 1;
+  string path = 2;
+  string new_path = 3;
+}
+
+message FilesExistRequest {
+  string slug = 1;
+}
+
+message FilesExistResponse {
+  bool exists = 1;
+}
