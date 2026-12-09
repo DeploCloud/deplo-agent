@@ -210,9 +210,9 @@ func TestChEscapeAndLines(t *testing.T) {
 	if got := chEscape(`a'b\c`); got != `a\'b\\c` {
 		t.Errorf("chEscape: %q", got)
 	}
-	got := nonEmptyLines("a\n\n  b  \n\nc\n")
+	got := splitLines("a\n\n  b  \n\nc\n")
 	if len(got) != 3 || got[0] != "a" || got[1] != "b" || got[2] != "c" {
-		t.Errorf("nonEmptyLines: %v", got)
+		t.Errorf("splitLines: %v", got)
 	}
 }
 
