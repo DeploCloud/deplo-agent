@@ -24,13 +24,14 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/atomicfile"
 	"github.com/DeploCloud/deplo-agent/internal/logpipe"
 )
 
 const selfUpdateGrace = 750 * time.Millisecond
 
 var reexec = func(path string, argv []string, env []string) error {
-	logpipe.Restore()
+	logpipe.Drain(time.Second)
 	return syscall.Exec(path, argv, env)
 }
 
@@ -130,7 +131,7 @@ func (s *Service) applyUpdate(ctx context.Context, exePath string, req *pb.SelfU
 	prev := exePath + ".previous"
 	_ = os.Remove(prev)
 	kept := os.Link(exePath, prev) == nil
-	if err := os.Rename(staged, exePath); err != nil {
+	if err := atomicfile.Commit(staged, exePath); err != nil {
 		os.Remove(staged)
 		os.Remove(prev)
 		return nil, status.Errorf(codes.FailedPrecondition,
@@ -217,6 +218,10 @@ func stageVerified(ctx context.Context, dir, pattern, what, url, wantSha256 stri
 	}
 	if err := tmp.Chmod(0o755); err != nil {
 		return cleanup(status.Errorf(codes.Internal, "chmod staged binary: %v", err))
+	}
+	// On disk before the rename: a crash after it must not leave an empty binary in the agent's place.
+	if err := tmp.Sync(); err != nil {
+		return cleanup(status.Errorf(codes.Internal, "sync staged binary: %v", err))
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpPath)

@@ -72,6 +72,25 @@ func TestLinkAddresses_theSavedPairWinsOverTheInstallFile(t *testing.T) {
 	}
 }
 
+// A pair that will not read left a linking agent with nowhere to link, so it stopped at start.
+func TestLinkAddresses_aPairThatWillNotReadFallsBackToTheInstallURL(t *testing.T) {
+	dir := t.TempDir()
+	writeInstallEnv(t, dir, "https://panel.example.com")
+	if err := os.WriteFile(link.AddressesPath(dir), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := linkAddresses(dir)
+	if err == nil {
+		t.Fatal("an unreadable pair must still be reported")
+	}
+	if got != (link.Addresses{Primary: "https://panel.example.com"}) {
+		t.Fatalf("addresses = %+v, want the install URL", got)
+	}
+	if again, err := link.LoadAddresses(dir); err != nil || again != got {
+		t.Fatalf("saved = %+v, %v; want the install URL in place of the broken file", again, err)
+	}
+}
+
 func TestLinkAddresses_noAddressAnywhereMeansNoLink(t *testing.T) {
 	dir := t.TempDir()
 	got, err := linkAddresses(dir)

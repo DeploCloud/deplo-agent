@@ -189,3 +189,20 @@ func TestRevive_aRunStartedWithADeadStderrLivesPastItsFirstLine(t *testing.T) {
 		t.Fatalf("the new run died on its first line: %v", err)
 	}
 }
+
+// A fatal error's own line went out with the process: what the pipe still held at the exit never reached the log.
+func TestDrain_everyLineWrittenBeforeItIsInTheLogOnceItReturns(t *testing.T) {
+	r, fd := journal(t)
+	if err := Unblock(fd); err != nil {
+		t.Fatal(err)
+	}
+	writeLines(fd, 250)
+	Drain(5 * time.Second)
+	n, err := unix.IoctlGetInt(int(r.Fd()), unix.TIOCINQ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 250*200 {
+		t.Fatalf("the log holds %d bytes once Drain returned, want %d", n, 250*200)
+	}
+}

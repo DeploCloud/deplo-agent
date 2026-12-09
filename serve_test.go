@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -192,6 +193,7 @@ type agentUnderTest struct {
 	lis    net.Listener
 	links  <-chan linked
 	stop   context.CancelFunc
+	busy   atomic.Bool // work in flight beside the service's own, which a stop waits for
 	served chan error
 }
 
@@ -246,7 +248,7 @@ func startAgentWith(t *testing.T, lis net.Listener, saved bool) *agentUnderTest 
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &agentUnderTest{pki: pki, dir: dir, url: url, lis: lis, links: links, stop: cancel, served: make(chan error, 1)}
 	go func() {
-		a.served <- serveAgent(ctx, srv, port, lc)
+		a.served <- serveAgent(ctx, srv, port, lc, func() bool { return svc.Idle() && !a.busy.Load() })
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -344,6 +346,42 @@ func TestServeAgent_stopsWithoutWaitingOnStreamsOverTheLink(t *testing.T) {
 	}
 	if took := time.Since(started); took > 10*time.Second {
 		t.Errorf("stopping took %v: the open stream on the link held the drain", took)
+	}
+	a.served <- nil // for the cleanup
+}
+
+// A stop used to close the link first, cutting a deploy riding it; now the link stays until the work has ended.
+func TestServeAgent_keepsTheLinkUntilWorkInFlightEnds(t *testing.T) {
+	a := startAgent(t)
+	a.busy.Store(true)
+	l := nextLinked(t, a.links)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := overLink(t, l.conn, a.pki.panelTLS(t, nil)).StreamMetrics(ctx, &pb.MetricsStreamRequest{IntervalMs: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatalf("first sample: %v", err)
+	}
+
+	a.stop()
+	if _, err := stream.Recv(); err != nil {
+		t.Fatalf("the link closed under work in flight: %v", err)
+	}
+	select {
+	case <-a.served:
+		t.Fatal("serveAgent returned while work was in flight")
+	default:
+	}
+	a.busy.Store(false)
+	select {
+	case err := <-a.served:
+		if err != nil {
+			t.Fatalf("serveAgent: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serveAgent did not return once the work ended")
 	}
 	a.served <- nil // for the cleanup
 }

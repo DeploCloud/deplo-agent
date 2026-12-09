@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"path"
 
 	"google.golang.org/grpc"
@@ -35,4 +36,16 @@ func (s *Service) busy() error {
 		return status.Errorf(codes.Aborted, "busy: %d backups, restores, copies, deploys or jobs are running", n)
 	}
 	return nil
+}
+
+// TrackCall is the unary interceptor that counts calls in flight, so a stop lets one end before the link closes.
+func (s *Service) TrackCall(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
+	s.calls.Add(1)
+	defer s.calls.Add(-1)
+	return h(ctx, req)
+}
+
+// Idle says no work and no unary call is in flight: what is still open, a log follow or a shell, holds nothing.
+func (s *Service) Idle() bool {
+	return s.work.Load() == 0 && s.calls.Load() == 0
 }

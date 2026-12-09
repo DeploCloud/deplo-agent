@@ -39,3 +39,25 @@ func TestSelfUpdateWaitsForWorkInFlight(t *testing.T) {
 		t.Fatalf("the binary changed while work ran: %q", got)
 	}
 }
+
+// A stop closes the link once nothing is in flight; a unary call still running, a stack being started, holds it.
+func TestIdle_countsUnaryCallsWithoutMakingAnUpdateBusy(t *testing.T) {
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	var idleDuring bool
+	var busyDuring error
+	_, _ = s.TrackCall(context.Background(), nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) {
+		idleDuring, busyDuring = s.Idle(), s.busy()
+		return nil, nil
+	})
+	if idleDuring || busyDuring != nil {
+		t.Fatalf("during a unary call: idle %v, busy %v; want not idle and not busy", idleDuring, busyDuring)
+	}
+	if !s.Idle() {
+		t.Fatal("still not idle once the call ended")
+	}
+	done := s.working()
+	if s.Idle() {
+		t.Fatal("idle while a deploy runs")
+	}
+	done()
+}
