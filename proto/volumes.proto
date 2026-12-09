@@ -1,0 +1,135 @@
+syntax = "proto3";
+
+// An App's stored data (volumes, files dir, host paths) and its copies across servers.
+package deplo.agent.v1;
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+message ExportVolumeRequest {
+  // The FULL Docker named volume to tar out (e.g. `deplo-db-mydb_db-mydb-data`). The
+  // volume must already exist on this host.
+  string volume_name = 1;
+}
+
+// A framed chunk of a cross-host volume transfer. ExportVolume emits a sequence of
+// `data` chunks (no header). ImportVolume expects the FIRST message to be a
+// `header` and all following messages to be `data`.
+message VolumeChunk {
+  message Header {
+    // The FULL Docker named volume on the DESTINATION host to untar into. Created
+    // on demand by the untar helper container if absent; re-validated like
+    // ExportVolumeRequest.volume_name.
+    string volume_name = 1;
+    // Empty the target volume before untarring (default true for a move, so the import
+    // overwrites rather than merges into whatever the freshly-provisioned stack
+    // initialised).
+    bool wipe_first = 2;
+    // Set: the stream is a set-aside copy of this volume, written into volume_name, a new dated copy
+    // (`<aside_of>-aside-<UTC time>`) made with its labels. Hello capability `volumes.newest-wins`.
+    string aside_of = 3;
+  }
+  oneof frame {
+    Header header = 1;
+    // A raw slice of the gzipped tar stream. Chunked well under the gRPC max
+    // message size; reassembled in order on the destination.
+    bytes data = 2;
+  }
+}
+
+message VolumeUsageRequest {
+  // FULL Docker named volumes, validated like ExportVolumeRequest.volume_name.
+  repeated string volume_names = 1;
+  // Also every dated copy a returning cluster member set aside of these volumes.
+  repeated string set_aside_of = 2;
+}
+
+message VolumeUsage {
+  string volume_name = 1;
+  // On-disk bytes (allocated blocks, so a sparse file counts what it occupies).
+  int64 bytes = 2;
+  // Set on a set-aside copy: the volume it is a copy of, and when it was made.
+  string set_aside_of = 3;
+  int64 set_aside_at_ms = 4;
+  // On-disk bytes of its biggest file: a copy that rebuilds it holds it twice meanwhile.
+  int64 largest_file_bytes = 5;
+}
+
+message VolumeUsageResponse {
+  // One entry per volume that EXISTS; an absent name is simply omitted, never
+  // reported as zero - "no such volume" is not "an empty volume".
+  repeated VolumeUsage volumes = 1;
+}
+
+message RemoveSetAsideRequest {
+  string volume_name = 1;
+}
+
+message SetAsideRequest {
+  // The stack whose volumes they are; it is locked while they are copied.
+  string slug = 1;
+  repeated string volume_names = 2;
+}
+
+message SetAsideResponse {
+  // One per volume copied aside, with set_aside_of and set_aside_at_ms set.
+  repeated VolumeUsage copies = 1;
+}
+
+message ExportFilesRequest {
+  // The service slug whose files dir (<stack_dir>/files/<slug>) to tar out.
+  // Re-validated agent-side (validateSlug) before it is joined into a path. A
+  // missing dir yields an empty archive, not an error.
+  string slug = 1;
+  // The app's working copy (<stack_dir>/<slug>.src) instead of its files dir:
+  // a stack built from its source reads it at every start. Hello `files.source`.
+  bool source = 2;
+}
+
+// A framed chunk of a cross-host FILES-DIR transfer, mirroring VolumeChunk.
+// ExportFiles emits `data` chunks (no header); ImportFiles expects a `header` first
+// then `data` frames.
+message FilesChunk {
+  message Header {
+    // The service slug whose files dir to untar into on the DESTINATION host.
+    string slug = 1;
+    // Empty the target files dir before untarring (default true for a move).
+    bool wipe_first = 2;
+    // Untar into the app's working copy instead (see ExportFilesRequest.source).
+    bool source = 3;
+  }
+  oneof frame {
+    Header header = 1;
+    bytes data = 2;
+  }
+}
+
+message ExportHostPathRequest {
+  // An ABSOLUTE, already-existing host directory. Refused when it is missing, is
+  // not a directory, climbs with "..", or names one of the system roots the agent
+  // will not hand over wholesale.
+  string path = 1;
+  // Accept a plain FILE at `path` too, streamed as a one-entry tar. Its DIRECTORY
+  // is deny-listed as well, so a file never reaches further than the directory
+  // holding it would.
+  bool allow_file = 2;
+}
+
+message HostPathChunk {
+  message Header {
+    // The ABSOLUTE host directory on the DESTINATION to untar into. Created if it
+    // does not exist (its PARENT must, so a typo cannot scatter a tree across the
+    // filesystem); refused for the same system roots as the export.
+    string path = 1;
+    // Empty the target first. Applied on the FIRST DATA FRAME, never on the header
+    // alone - see VolumeChunk.Header.wipe_first for why.
+    bool wipe_first = 2;
+    // `path` names a FILE, not a directory: the archive holds its single entry and
+    // replaces it in place. Without this the agent creates a DIRECTORY at `path`,
+    // which is what a stack that binds a config file comes back up on.
+    bool file = 3;
+  }
+  oneof frame {
+    Header header = 1;
+    bytes data = 2;
+  }
+}
