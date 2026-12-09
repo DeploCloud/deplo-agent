@@ -1,0 +1,121 @@
+syntax = "proto3";
+
+// Who a server is: the handshake, its agent link, its certificate and the Deplo it belongs to.
+package deplo.agent.v1;
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+// CONTRACT VERSION. Bumped when the wire contract changes incompatibly. The
+// control plane sends its version in HelloRequest and the agent echoes its own
+// in HelloResponse; a mismatch is surfaced, never silently tolerated.
+enum ContractVersion {
+  CONTRACT_VERSION_UNSPECIFIED = 0;
+  CONTRACT_VERSION_V1 = 1;
+}
+
+message HelloRequest {
+  // The contract version the control plane speaks.
+  ContractVersion contract_version = 1;
+  // Opaque control-plane build string, for the agent's logs (not a trust input).
+  string control_plane_version = 2;
+}
+
+message HelloResponse {
+  // The contract version the agent speaks. Compared against the request's.
+  ContractVersion contract_version = 1;
+  // Agent binary version (e.g. a git describe), for diagnostics.
+  string agent_version = 2;
+  // Whether a Docker daemon is reachable from the agent. A false here is a
+  // clear, early "server can't deploy" signal.
+  bool docker_available = 3;
+  // Docker server engine version, or "" if unreachable.
+  string docker_version = 4;
+  // Coarse capability flags so the control plane can route only what this agent
+  // supports (Part A: a localhost agent that handles the Dockerfile build +
+  // single-image compose-up path).
+  repeated string capabilities = 5;
+  // Whether a Traefik reverse proxy is running on this host (a container on the shared
+  // `deplo` network that reads the deploy labels and routes traffic). Without Traefik,
+  // deployed apps run on the host but are not reachable on their domains.
+  bool traefik_running = 6;
+  // This host's CPU architecture, from Go's runtime.GOARCH: "amd64" or "arm64" (the two
+  // the release publishes binaries for).
+  string host_arch = 7;
+  // The host's public IPv4 and IPv6 addresses, read from its own interfaces. Trusted only
+  // with the "host.addresses" capability: an older agent leaves it empty.
+  repeated string public_addresses = 8;
+  // The panel addresses this agent links to, as it keeps them. Trusted only with the
+  // "agent-link" capability, and unset on an agent that cannot link.
+  LinkAddresses link_addresses = 9;
+  // Whether this agent still listens on a port of its own, which it stops doing once its
+  // agent link works. Trusted only with the "agent-link" capability.
+  bool listening = 10;
+}
+
+// The panel addresses an agent links to: a primary and, while the panel keeps one, its fallback.
+message LinkAddresses {
+  string primary = 1;
+  string fallback = 2;
+}
+
+message StopListeningRequest {}
+
+message StopListeningResponse {}
+
+message RenewalCSRRequest {}
+
+message RenewalCSRResponse {
+  // PEM-encoded PKCS#10 CSR for a freshly generated keypair. The matching private
+  // key is held PENDING on the agent and never leaves the host.
+  string csr_pem = 1;
+}
+
+message InstallRenewedCertRequest {
+  // The CA-signed leaf certificate (PEM) produced from the last RenewalCSR's CSR.
+  string cert_pem = 1;
+  // The CA certificate (PEM); the agent refreshes its trust pool too if non-empty.
+  // Empty ⇒ keep the existing CA (the common case - only the leaf rotates).
+  string ca_pem = 2;
+}
+
+message ProveAddressesRequest {
+  // A URL of Deplo's that answers the caller's own address as text. Asked once over IPv4 and
+  // once over IPv6; empty asks neither.
+  string echo_url = 1;
+}
+
+message ProveAddressesResponse {
+  // sha256 (hex, of the DER) of the certificate the proxy presents on this machine's port 443
+  // for a name no route has. Empty when no proxy answers there.
+  string proxy_certificate_sha256 = 1;
+  // The address this server's traffic leaves from, at most one per family, as echo_url saw it.
+  repeated string traffic_addresses = 2;
+  // The TXT its name server answers for _deplo-server.<zone> in every zone; empty when it
+  // answers none.
+  string dns_ident = 3;
+}
+
+message ClaimServerRequest {
+  // Every cluster this Deplo has, on any server.
+  repeated string cluster_ids = 1;
+  // Whether this Deplo runs a cluster leader or relay on this server.
+  bool cluster_host = 2;
+}
+
+message ClaimServerResponse {
+  // The agent found another Deplo's state and restarts now to set it aside.
+  bool restarting = 1;
+  // The folder the last set-aside went to, and when (Unix ms); empty when nothing ever was.
+  string set_aside = 2;
+  int64 set_aside_at_ms = 3;
+  // Containers and volumes of another Deplo's Apps still on this server, left for its owner.
+  repeated LeftWorkload left = 4;
+}
+
+message LeftWorkload {
+  // "container" or "volume".
+  string kind = 1;
+  string name = 2;
+  // The App's slug on the Deplo that left it.
+  string app = 3;
+}
