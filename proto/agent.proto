@@ -7,6 +7,7 @@ package deplo.agent.v1;
 
 import "health.proto";
 import "identity.proto";
+import "logs.proto";
 
 option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
 
@@ -833,13 +834,6 @@ message CancelDeployResponse {
   bool found = 1;
 }
 
-message LogLine {
-  // info | warn | error | debug | command - mirrors lib/types.ts LogLevel so the
-  // control plane writes it straight into the deployment log.
-  string level = 1;
-  string text = 2;
-}
-
 enum DeployPhase {
   DEPLOY_PHASE_UNSPECIFIED = 0;
   DEPLOY_PHASE_PREPARING = 1;   // materialising context / pulling
@@ -1570,37 +1564,6 @@ message RestoreChunk {
     Header header = 1;
     bytes data = 2;
   }
-}
-
-// ---------------------------------------------------------------------------
-// PART C - console observability (logs / attach / exec / instances)
-// ---------------------------------------------------------------------------
-
-// Every container RPC carries BOTH the project id and the already-resolved container
-// NAME.
-
-message FollowLogsRequest {
-  // The project the container must belong to (agent re-validates the label).
-  string project_id = 1;
-  // The exact container name to stream (resolved control-plane-side from the
-  // project's instances; the agent confirms it carries project_id's label).
-  string container = 2;
-  // Seed the stream with the last N lines before following live. 0 => 500.
-  int32 tail = 3;
-  // Time window, in Unix SECONDS. 0 means unset on both ends: no lower bound, and
-  // follow live forever. Gated behind the `logs.timerange` capability; an agent without
-  // it ignores these and streams `--tail` as before.
-  int64 since_unix = 4;
-  int64 until_unix = 5;
-  // Prefix every line with its RFC3339Nano write time (`docker logs --timestamps`).
-  bool timestamps = 6;
-}
-
-// One raw chunk of merged stdout+stderr. Bytes, not lines: a multi-byte UTF-8
-// glyph or ANSI sequence split across reads is reassembled by the control
-// plane's StringDecoder, exactly as the local `docker logs` pipe path does.
-message LogChunk {
-  bytes data = 1;
 }
 
 // A client->agent frame on the Attach stream. The first frame MUST be `open`.
