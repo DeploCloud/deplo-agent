@@ -48,6 +48,10 @@ service Agent {
   // "deploy.context_stream"; events and reattach behave exactly as Deploy's.
   rpc DeployStream(stream DeployUpload) returns (stream DeployEvent);
 
+  // Stops a deploy before its new version goes live; one already going live finishes. Hello
+  // capability "deploy.cancel".
+  rpc CancelDeploy(CancelDeployRequest) returns (CancelDeployResponse);
+
   // Lifecycle control over an already-deployed stack. These replace the direct
   // stop/start/destroy docker calls in lib/deploy/build.ts for agent-owned
   // stacks. (Wired in a later step; defined now so the boundary is complete.)
@@ -944,6 +948,16 @@ message ReattachRequest {
   // Replay every buffered event with seq strictly greater than this. 0 => from
   // the very first event the agent still has buffered.
   uint64 from_seq = 2;
+}
+
+message CancelDeployRequest {
+  // The DeployRequest.deploy_id of the deploy to stop.
+  string deploy_id = 1;
+}
+
+message CancelDeployResponse {
+  // False when no deploy with that id is running here; not an error.
+  bool found = 1;
 }
 
 message LogLine {
@@ -2102,9 +2116,9 @@ enum CleanupScope {
   // `docker image prune` - untagged layers only, NEVER `-a`. A stopped container
   // still pins its image, so this cannot strand an app.
   CLEANUP_SCOPE_DANGLING_IMAGES = 2;
-  // Dangling anonymous volumes that are PROVABLY buildkitd stores: the railpack builder
-  // runs `moby/buildkit`, which declares VOLUME /var/lib/buildkit, and an orphaned one
-  // is identified by the `buildkitd.lock` sentinel file at its mountpoint, never by
+  // Dangling volumes, anonymous or named, that are PROVABLY buildkitd stores: the railpack
+  // builder runs `moby/buildkit`, which declares VOLUME /var/lib/buildkit, and an orphaned
+  // one is identified by the `buildkitd.lock` sentinel file at its mountpoint, never by
   // name, never by label.
   CLEANUP_SCOPE_ORPHAN_BUILDKIT_CACHE = 3;
   // Old `deplo/<slug>:<deployment>` images labelled deplo.managed=true that NO
@@ -2120,7 +2134,7 @@ enum CleanupScope {
   // that are gone. Never the platform's own (`deplo`, `deplo-internal`, `deplo-socket`).
   CLEANUP_SCOPE_LEFTOVER_NETWORKS = 6;
   // Dangling volumes provably Deplo's and empty-handed, older than min_age_hours: a build
-  // cache with its sentinel, or an EMPTY `deplo-` volume. Never an anonymous volume:
+  // cache with its sentinel, or an EMPTY `deplo-` volume. Never any other anonymous volume:
   // nothing on it says whose data it holds.
   CLEANUP_SCOPE_ORPHAN_VOLUMES = 7;
   // Tagged images Deplo did NOT build (no deplo.managed label) that NO container

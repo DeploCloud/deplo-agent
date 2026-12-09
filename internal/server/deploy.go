@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,6 +32,8 @@ type emitter struct {
 	imageVolumes []string
 	// The command that starts the services held back until the deploy is ready (see startLate).
 	lateArgs []string
+	// live: the new version started going live, so a cancel no longer stops it.
+	live atomic.Bool
 }
 
 func (e *emitter) log(level, text string) {
@@ -53,10 +56,6 @@ func (e *emitter) result(ready bool, errMsg, commitSha string) {
 func (e *emitter) finish(r *pb.DeployResult) {
 	r.BuiltWith, r.ImageVolumes = e.builtWith, e.imageVolumes
 	_ = e.send(&pb.DeployEvent{Event: &pb.DeployEvent_Result{Result: r}})
-}
-
-func (s *Service) runDeploy(ctx context.Context, req *pb.DeployRequest, e *emitter) {
-	s.runDeployFrom(ctx, req, "", e)
 }
 
 // runDeployFrom deploys, reading an upload's build context from contextFile when set, else from the request.
@@ -232,14 +231,17 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		e.result(false, "deploy request missing rendered compose", "")
 		return
 	}
-	if err := s.checkFilesBinds(slug, req.GetFilesBindSources()); err != nil {
+	if err := s.checkStackBinds(slug, req.GetComposeYaml(), req.GetFilesBindSources()); err != nil {
 		e.result(false, err.Error(), "")
 		return
 	}
 	var admitErr error
 	if isCompose {
-		// compose pull/build read the stack from disk; startStack writes it again under the lock.
+		// compose pull/build read the stack from disk. Written under the lock like every other write of it, and
+		// again by startStack.
+		unlock := s.lockStack(slug)
 		envFile, projectDir, ok := s.writeStackFiles(req, e)
+		unlock()
 		if !ok {
 			return
 		}
@@ -272,6 +274,13 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		return
 	}
 	defer leave()
+	// The last point a cancel stops the deploy: past it the new version goes live whole, never half switched.
+	if ctx.Err() != nil {
+		e.result(false, deployCanceled, commitSha)
+		return
+	}
+	e.live.Store(true)
+	ctx = context.WithoutCancel(ctx)
 	// The live container keeps serving until a copy of the new version is up beside it.
 	standIn := false
 	// A stack's stand-in is judged by the deploy's ready check, so one without it swaps in place.
@@ -695,10 +704,6 @@ func (s *Service) runBuild(ctx context.Context, req *pb.DeployRequest, args []st
 	return s.streamBuild(ctx, req, args, extraEnv, e, "")
 }
 
-func (s *Service) materializeUpload(tarBytes []byte, slug string) (string, func(), error) {
-	return s.materializeUploadFrom(bytes.NewReader(tarBytes), slug)
-}
-
 func (s *Service) materializeUploadFrom(src io.Reader, slug string) (string, func(), error) {
 	dir, err := os.MkdirTemp(s.buildTmpDir, "deplo-build-"+slug+"-")
 	if err != nil {
@@ -737,17 +742,23 @@ func (s *Service) materializeUploadFrom(src io.Reader, slug string) (string, fun
 				cleanup()
 				return "", func() {}, err
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if err != nil {
 				cleanup()
 				return "", func() {}, err
 			}
-			if _, err := io.Copy(f, tr); err != nil {
-				f.Close()
+			// The upload's own permission bits, so a script stays executable; never setuid, setgid or sticky.
+			_, err = io.Copy(f, tr)
+			if err == nil {
+				err = f.Chmod(os.FileMode(hdr.Mode) & 0o777)
+			}
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
 				cleanup()
 				return "", func() {}, err
 			}
-			f.Close()
 		}
 	}
 	return dir, cleanup, nil

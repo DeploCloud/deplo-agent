@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -107,5 +108,38 @@ func TestDeployWaitsForTheStackLockBeforeUp(t *testing.T) {
 	<-done
 	if !strings.Contains(readCalls(t, calls), " up -d") {
 		t.Fatalf("compose up never ran once the lock was free:\n%s", readCalls(t, calls))
+	}
+}
+
+// A stack's files are what Reroute, Stop and Destroy run from: a deploy writes them only while it holds the stack.
+func TestDeployWritesTheStackFilesOnlyUnderTheStackLock(t *testing.T) {
+	calls := fakeImageDocker(t, nil, nil, nil)
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	const slug = "deplo-agent-test-lockfiles"
+	unlock := s.lockStack(slug)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.runDeploy(context.Background(), &pb.DeployRequest{
+			DeployId: slug, Slug: slug, SourceKind: pb.SourceKind_SOURCE_KIND_COMPOSE,
+			ComposeYaml: "services: {}\n", Network: testNetwork, ReadyTimeoutMs: 1,
+		}, &emitter{send: func(*pb.DeployEvent) error { return nil }})
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(readCalls(t, calls), "network") {
+		if time.Now().After(deadline) {
+			t.Fatal("the deploy never reached its network")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(s.stackPath(slug)); err == nil {
+		unlock()
+		t.Fatal("the stack file was written while another operation held the stack")
+	}
+	unlock()
+	<-done
+	if _, err := os.Stat(s.stackPath(slug)); err != nil {
+		t.Fatalf("the stack file was never written once the lock was free: %v", err)
 	}
 }

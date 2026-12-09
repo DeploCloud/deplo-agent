@@ -12,6 +12,14 @@ import (
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
+func (s *Service) runDeploy(ctx context.Context, req *pb.DeployRequest, e *emitter) {
+	s.runDeployFrom(ctx, req, "", e)
+}
+
+func (s *Service) materializeUpload(tarBytes []byte, slug string) (string, func(), error) {
+	return s.materializeUploadFrom(bytes.NewReader(tarBytes), slug)
+}
+
 func tarball(t *testing.T, entries []tar.Header, bodies map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -86,6 +94,33 @@ func TestMaterializeUpload_rejectsSymlink(t *testing.T) {
 	)
 	if _, _, err := s.materializeUpload(data, "demo"); err == nil {
 		t.Fatal("expected symlink entry to be rejected")
+	}
+}
+
+// An uploaded script stays executable in the build, and no upload carries setuid, setgid or sticky onto the host.
+func TestMaterializeUpload_keepsEachFilesPermissionBitsOnly(t *testing.T) {
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	data := tarball(t,
+		[]tar.Header{
+			{Name: "run.sh", Typeflag: tar.TypeReg, Mode: 0o755},
+			{Name: "secret.env", Typeflag: tar.TypeReg, Mode: 0o600},
+			{Name: "su", Typeflag: tar.TypeReg, Mode: 0o4755 | 0o2000 | 0o1000},
+		},
+		map[string]string{"run.sh": "#!/bin/sh\n", "secret.env": "A=1\n", "su": "x"},
+	)
+	dir, cleanup, err := s.materializeUpload(data, "demo")
+	if err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	defer cleanup()
+	for name, want := range map[string]os.FileMode{"run.sh": 0o755, "secret.env": 0o600, "su": 0o755} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky); got != want {
+			t.Errorf("%s: mode %v, want %v", name, got, want)
+		}
 	}
 }
 

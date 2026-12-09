@@ -30,6 +30,7 @@ const (
 	Agent_Deploy_FullMethodName                = "/deplo.agent.v1.Agent/Deploy"
 	Agent_ReattachDeploy_FullMethodName        = "/deplo.agent.v1.Agent/ReattachDeploy"
 	Agent_DeployStream_FullMethodName          = "/deplo.agent.v1.Agent/DeployStream"
+	Agent_CancelDeploy_FullMethodName          = "/deplo.agent.v1.Agent/CancelDeploy"
 	Agent_StopStack_FullMethodName             = "/deplo.agent.v1.Agent/StopStack"
 	Agent_StartStack_FullMethodName            = "/deplo.agent.v1.Agent/StartStack"
 	Agent_DestroyStack_FullMethodName          = "/deplo.agent.v1.Agent/DestroyStack"
@@ -153,6 +154,9 @@ type AgentClient interface {
 	// request frame first, then context_chunk frames, then half-close. Hello capability
 	// "deploy.context_stream"; events and reattach behave exactly as Deploy's.
 	DeployStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[DeployUpload, DeployEvent], error)
+	// Stops a deploy before its new version goes live; one already going live finishes. Hello
+	// capability "deploy.cancel".
+	CancelDeploy(ctx context.Context, in *CancelDeployRequest, opts ...grpc.CallOption) (*CancelDeployResponse, error)
 	// Lifecycle control over an already-deployed stack. These replace the direct
 	// stop/start/destroy docker calls in lib/deploy/build.ts for agent-owned
 	// stacks. (Wired in a later step; defined now so the boundary is complete.)
@@ -539,6 +543,16 @@ func (c *agentClient) DeployStream(ctx context.Context, opts ...grpc.CallOption)
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Agent_DeployStreamClient = grpc.BidiStreamingClient[DeployUpload, DeployEvent]
+
+func (c *agentClient) CancelDeploy(ctx context.Context, in *CancelDeployRequest, opts ...grpc.CallOption) (*CancelDeployResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelDeployResponse)
+	err := c.cc.Invoke(ctx, Agent_CancelDeploy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
 func (c *agentClient) StopStack(ctx context.Context, in *StackRef, opts ...grpc.CallOption) (*StackResult, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -1609,6 +1623,9 @@ type AgentServer interface {
 	// request frame first, then context_chunk frames, then half-close. Hello capability
 	// "deploy.context_stream"; events and reattach behave exactly as Deploy's.
 	DeployStream(grpc.BidiStreamingServer[DeployUpload, DeployEvent]) error
+	// Stops a deploy before its new version goes live; one already going live finishes. Hello
+	// capability "deploy.cancel".
+	CancelDeploy(context.Context, *CancelDeployRequest) (*CancelDeployResponse, error)
 	// Lifecycle control over an already-deployed stack. These replace the direct
 	// stop/start/destroy docker calls in lib/deploy/build.ts for agent-owned
 	// stacks. (Wired in a later step; defined now so the boundary is complete.)
@@ -1916,6 +1933,9 @@ func (UnimplementedAgentServer) ReattachDeploy(*ReattachRequest, grpc.ServerStre
 }
 func (UnimplementedAgentServer) DeployStream(grpc.BidiStreamingServer[DeployUpload, DeployEvent]) error {
 	return status.Error(codes.Unimplemented, "method DeployStream not implemented")
+}
+func (UnimplementedAgentServer) CancelDeploy(context.Context, *CancelDeployRequest) (*CancelDeployResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelDeploy not implemented")
 }
 func (UnimplementedAgentServer) StopStack(context.Context, *StackRef) (*StackResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method StopStack not implemented")
@@ -2307,6 +2327,24 @@ func _Agent_DeployStream_Handler(srv interface{}, stream grpc.ServerStream) erro
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Agent_DeployStreamServer = grpc.BidiStreamingServer[DeployUpload, DeployEvent]
+
+func _Agent_CancelDeploy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelDeployRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).CancelDeploy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_CancelDeploy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).CancelDeploy(ctx, req.(*CancelDeployRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
 
 func _Agent_StopStack_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StackRef)
@@ -3828,6 +3866,10 @@ var Agent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ContainerStats",
 			Handler:    _Agent_ContainerStats_Handler,
+		},
+		{
+			MethodName: "CancelDeploy",
+			Handler:    _Agent_CancelDeploy_Handler,
 		},
 		{
 			MethodName: "StopStack",
