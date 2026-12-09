@@ -491,6 +491,13 @@ func TestVolumeBackup_pausedOnlyForWhatChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := argv()
+	for i, l := range lines {
+		// Every exec carries its own marker; what is checked here is the order.
+		if cmd, marked, ok := strings.Cut(l, " -e "+jobMarkerEnv+"="); ok {
+			_, rest, _ := strings.Cut(marked, " ")
+			lines[i] = cmd + " " + rest
+		}
+	}
 	at := func(pred func(string) bool) int {
 		for i, l := range lines {
 			if pred(l) {
