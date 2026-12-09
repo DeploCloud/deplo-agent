@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"regexp"
 	"strings"
 	"sync"
@@ -168,8 +169,7 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 
 	plan := resolveShellPlan(ctx, name, req.GetImage())
 	if !plan.raw() {
-		args := append(append([]string{"exec", name}, plan.run...), command)
-		res, err := dockercli.RunTail(ctx, 30*time.Second, execOutputTailBytes, args...)
+		res, err := runExec(ctx, append(append([]string{name}, plan.run...), command)...)
 		if err != nil {
 			return nil, err
 		}
@@ -185,8 +185,7 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 	if len(argv) == 0 {
 		return &pb.ExecResponse{Code: 0, RawMode: true}, nil
 	}
-	args := append([]string{"exec", name}, argv...)
-	res, err := dockercli.RunTail(ctx, 30*time.Second, execOutputTailBytes, args...)
+	res, err := runExec(ctx, append([]string{name}, argv...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +195,19 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 		Stderr:  res.Stderr,
 		RawMode: true,
 	}, nil
+}
+
+// runExec is `docker exec <args>` for a call that may end first: the client dying leaves the command
+// running in the container, so its processes carry a marker and are killed with the call.
+func runExec(ctx context.Context, args ...string) (dockercli.Result, error) {
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	id := rand.Text()
+	res, err := dockercli.RunTail(cctx, 30*time.Second, execOutputTailBytes, append([]string{"exec", "-e", jobMarkerEnv + "=" + id}, args...)...)
+	if cctx.Err() != nil {
+		killMarkedProcesses(id, 5*time.Second)
+	}
+	return res, err
 }
 
 // ShellLabel returns the default/chosen container's shell label for the banner.
