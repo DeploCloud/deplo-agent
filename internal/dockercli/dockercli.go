@@ -266,6 +266,8 @@ func PipeThrough(ctx context.Context, timeout time.Duration, src io.Reader, dst 
 	return pipe(ctx, timeout, src, dst, extraEnv, args)
 }
 
+const pipeStderrMax = 64 << 10
+
 func pipe(ctx context.Context, timeout time.Duration, src io.Reader, dst io.Writer, extraEnv []string, args []string) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -275,7 +277,8 @@ func pipe(ctx context.Context, timeout time.Duration, src io.Reader, dst io.Writ
 	cmd.Env = scopedEnv(extraEnv)
 	// A source stuck in Read would otherwise keep Wait from returning after the kill.
 	cmd.WaitDelay = WaitDelay
-	var errb strings.Builder
+	// A dump tool can write to stderr without end: the error keeps its last lines.
+	errb := NewTailBuf(pipeStderrMax)
 	// What a pipe carries is a copy, a backup or a restore: it runs last (deplo ADR-0043).
 	if src != nil {
 		cmd.Stdin = pace.Reader(src)
@@ -283,7 +286,7 @@ func pipe(ctx context.Context, timeout time.Duration, src io.Reader, dst io.Writ
 	if dst != nil {
 		cmd.Stdout = pace.Writer(dst)
 	}
-	cmd.Stderr = &errb
+	cmd.Stderr = errb
 	err := cmd.Run()
 	if err != nil {
 		label := redactArgs(args)
