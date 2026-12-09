@@ -216,6 +216,11 @@ func (s *Service) endHold(hold *volumeHold, e *bkEmitter) {
 	e.holding = false
 	e.held = held
 	e.mu.Unlock()
+	if hold.err != nil {
+		e.log("warn", fmt.Sprintf("The app was paused for %s and could not be resumed (%v). The server keeps trying every %s",
+			held.Round(time.Millisecond), hold.err, spoken(holdRetry)))
+		return
+	}
 	e.log("info", fmt.Sprintf("The app was paused for %s and is running again", held.Round(time.Millisecond)))
 }
 
@@ -242,12 +247,8 @@ func (s *Service) archiveVolume(ctx context.Context, argv []string, vol string, 
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			_, _ = io.Copy(io.Discard, pr)
-			if perr := <-done; perr != nil && (e.holding || e.staged) {
-				return perr
-			} else if perr != nil {
-				e.log("warn", fmt.Sprintf("volume %q: %v (archive completed; a file likely changed during read)", vol, perr))
-			}
-			return nil
+			// tar says when a file could not be read whole: an archive it complained about is no backup.
+			return <-done
 		}
 		if err != nil {
 			_ = pr.CloseWithError(err)
