@@ -7,6 +7,7 @@ package deplo.agent.v1;
 
 import "deploy.proto";
 import "identity.proto";
+import "images.proto";
 import "logs.proto";
 import "metrics.proto";
 import "stack.proto";
@@ -459,32 +460,6 @@ service Agent {
   // Which Deplo this server belongs to now (ADR-0050): the agent sets aside what another Deplo left
   // and restarts to load only this one's state. Advertised as `panel.claim`.
   rpc ClaimServer(ClaimServerRequest) returns (ClaimServerResponse);
-}
-
-message ExportImageRequest {
-  // The image tag to `docker save`, always the control plane's own
-  // `deplo/<deploy_key>:<deployment id[:12]>`.
-  string image_ref = 1;
-  // `docker rmi` the image here once the stream completes successfully. True for
-  // every build-server transfer: the builder holds no app images, only cache. A
-  // failed export never removes anything.
-  bool remove_after = 2;
-}
-
-// A framed chunk of a cross-host IMAGE transfer, mirroring VolumeChunk. ExportImage
-// emits `data` chunks (no header); ImportImage expects a `header` first then `data`.
-message ImageChunk {
-  message Header {
-    // The tag the stream is expected to carry. Must be `deplo/<name>:<tag>`; the
-    // namespace is re-validated agent-side because this RPC also deletes images.
-    string image_ref = 1;
-  }
-  oneof frame {
-    Header header = 1;
-    // A raw slice of the gzipped `docker save` stream. Same 1 MiB framing as the
-    // volume relay; reassembled in order on the destination.
-    bytes data = 2;
-  }
 }
 
 // In-place agent binary update (SelfUpdate). The agent stays otherwise dumb - it does
@@ -1447,90 +1422,6 @@ message UpdateControlPlaneResponse {
   string error = 2;
   // Where the run is transcribed on the host, for an update that did not take.
   string log_path = 3;
-}
-
-message ListWorkloadImagesRequest {}
-
-message WorkloadImage {
-  // The container's deplo.project label: an app, preview or database id.
-  string project_id = 1;
-  // The deplo.app label, set on a preview's containers only.
-  string app_id = 2;
-  // The compose service, empty for a container outside compose.
-  string service = 3;
-  // The image the container was created from, as written (Config.Image).
-  string image_ref = 4;
-  // The image's local id, the key InventoryImage takes.
-  string image_id = 5;
-  // The repo@digest entries the image is known by in its registries.
-  repeated string repo_digests = 6;
-  bool running = 7;
-}
-
-message ListWorkloadImagesResponse {
-  repeated WorkloadImage images = 1;
-}
-
-enum InventoryStatus {
-  INVENTORY_STATUS_UNSPECIFIED = 0;
-  INVENTORY_STATUS_OK = 1;
-  // Another inventory or a deploy is running on this host: ask again later.
-  INVENTORY_STATUS_BUSY = 2;
-  INVENTORY_STATUS_SKIPPED_LOW_DISK = 3;
-  INVENTORY_STATUS_SKIPPED_LOW_MEMORY = 4;
-  // The reader hit its memory cap.
-  INVENTORY_STATUS_TOO_LARGE = 5;
-  INVENTORY_STATUS_TIMED_OUT = 6;
-  // This host cannot cap the reader's memory (no systemd), so it never runs here.
-  INVENTORY_STATUS_UNSUPPORTED = 7;
-  INVENTORY_STATUS_FAILED = 8;
-}
-
-message InventoryImageRequest {
-  string image_id = 1;
-}
-
-message ImagePackage {
-  // Package URL as the reader wrote it, qualifiers included (distro, upstream).
-  string purl = 1;
-  string name = 2;
-  string version = 3;
-  // The reader's package type (deb, apk, npm, python, go-module, ...).
-  string type = 4;
-  // Where the package was found inside the image.
-  string location = 5;
-  // Reachable only from the app's devDependencies per its lockfile: built with, never run.
-  bool build_only = 6;
-  // Who pulls it in, from its parent up to the app's own dependency; empty when unknown.
-  repeated string via = 7;
-  // Named in the app's package.json dependencies (`image-inventory.direct`).
-  bool direct = 8;
-}
-
-message InventoryImageResponse {
-  InventoryStatus status = 1;
-  string error = 2;
-  // The image's os-release ID and VERSION_ID ("debian", "12.13").
-  string distro_id = 3;
-  string distro_version = 4;
-  // The image's Config.WorkingDir, which tells an app's own code from its base image.
-  string working_dir = 5;
-  repeated ImagePackage packages = 6;
-  string scanner_version = 7;
-  int64 duration_ms = 8;
-}
-
-message InventoryCandidateRequest {
-  // repository@sha256:<64 hex>, the same repository a workload's image comes from.
-  string image_ref = 1;
-  // The image that workload runs now: its size bounds the disk the pull may take.
-  string current_image_id = 2;
-}
-
-message InventoryCandidateResponse {
-  InventoryImageResponse result = 1;
-  // The pulled build's image id, which keys its package list.
-  string image_id = 2;
 }
 
 message CaptureScreenshotRequest {
