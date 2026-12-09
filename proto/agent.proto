@@ -5,6 +5,7 @@ syntax = "proto3";
 // docs/adr/0006-server-agent-is-a-per-host-go-binary.md.
 package deplo.agent.v1;
 
+import "health.proto";
 import "identity.proto";
 
 option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
@@ -778,55 +779,6 @@ message VolumeAdoption {
   string target = 2;
   // The named volume's host name.
   string volume = 3;
-}
-
-// How the agent decides an app has stopped answering, and when it restarts it.
-message RestartRule {
-  enum Probe {
-    PROBE_UNSPECIFIED = 0;
-    // GET port+path from the host; see fail_on_error_status.
-    PROBE_HTTP = 1;
-    // Docker's own health verdict (the app's command check); `unhealthy` is a failure.
-    PROBE_DOCKER_HEALTH = 2;
-  }
-  Probe probe = 1;
-  int32 port = 2;
-  string path = 3;
-  int32 interval_s = 4;
-  int32 timeout_s = 5;
-  // Failures in a row before a restart. Ignored for PROBE_DOCKER_HEALTH, where Docker already counted.
-  int32 retries = 6;
-  // Nothing counts this long after a container starts.
-  int32 start_period_s = 7;
-  // Compose stacks: the service to watch. Empty => the app's single container.
-  string service = 8;
-  // The App's own http check: a status of 400 or more is a failure. Unset (the default GET /)
-  // counts any HTTP status as alive.
-  bool fail_on_error_status = 9;
-}
-
-// Something the restart rule did, reported on the metrics stream (buffered while none is open).
-message RestartEvent {
-  enum Kind {
-    KIND_UNSPECIFIED = 0;
-    KIND_RESTARTED = 1;
-    // Too many restarts in 30 minutes: restarting stops, the app keeps running.
-    KIND_PAUSED = 2;
-    // Restarting is back on (a deploy, a manual restart or 30 quiet minutes).
-    KIND_RESUMED = 3;
-    // A restarted container answers again.
-    KIND_RECOVERED = 4;
-  }
-  Kind kind = 1;
-  string slug = 2;
-  string container = 3;
-  // KIND_RESTARTED: how long it had not answered. Otherwise 0.
-  int32 unanswered_s = 4;
-  // Restarts in the last 30 minutes, this one included.
-  int32 restarts = 5;
-  // KIND_RESUMED: "deploy" | "restart" | "quiet".
-  string reason = 6;
-  int64 at_unix_ms = 7;
 }
 
 
