@@ -39,6 +39,7 @@ func TestRenderHostGuard_refusesNewConnectionsToTheHostAndMetadata(t *testing.T)
 		`add rule inet deplo_hostguard input iifname "docker0" jump from_containers`,
 		`add rule inet deplo_hostguard forward iifname "br-*" ip daddr 169.254.0.0/16 counter reject with icmpx admin-prohibited`,
 		"add rule inet deplo_hostguard from_containers ct state established,related accept",
+		"add rule inet deplo_hostguard from_containers tcp dport { 80, 443 } accept",
 		"add rule inet deplo_hostguard from_containers counter reject with icmpx admin-prohibited",
 	} {
 		if !strings.Contains(got, want+"\n") {
@@ -48,6 +49,10 @@ func TestRenderHostGuard_refusesNewConnectionsToTheHostAndMetadata(t *testing.T)
 	// Replies to the host's own connections pass before anything is refused.
 	if strings.Index(got, "established,related") > strings.Index(got, "from_containers counter reject") {
 		t.Fatalf("refuses before letting replies through:\n%s", got)
+	}
+	// The panel dials its own address through the proxy, and must not be refused first.
+	if strings.Index(got, "dport { 80, 443 } accept") > strings.Index(got, "from_containers counter reject") {
+		t.Fatalf("refuses the proxy's ports:\n%s", got)
 	}
 }
 

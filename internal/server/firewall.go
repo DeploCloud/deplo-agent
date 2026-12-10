@@ -174,7 +174,7 @@ func renderSMTPBlock(open []string) string {
 	return w.String()
 }
 
-// renderHostGuard refuses a container any new connection to the host, and link-local addresses (cloud metadata);
+// renderHostGuard refuses a container any new connection to the host but the proxy's, and link-local addresses (cloud metadata);
 // replies to the host's own connections and ICMP (neighbour discovery) pass.
 func renderHostGuard() string {
 	var w strings.Builder
@@ -193,6 +193,8 @@ func renderHostGuard() string {
 	}
 	line("add rule %s from_containers ct state established,related accept", guardTable)
 	line("add rule %s from_containers meta l4proto { icmp, ipv6-icmp } accept", guardTable)
+	// The proxy's ports answer the whole world: a container on its own network reaches them through the host.
+	line("add rule %s from_containers tcp dport { 80, 443 } accept", guardTable)
 	line("add rule %s from_containers counter reject with icmpx admin-prohibited", guardTable)
 	return w.String()
 }
