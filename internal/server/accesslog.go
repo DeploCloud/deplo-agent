@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -165,24 +164,4 @@ func readAccessFrom(path string, pos *accessPos, j *journal) (int64, uint64, err
 	}
 	j.flush()
 	return st.Size(), ino, nil
-}
-
-// usernsRoot is the host uid and gid of a container's root when Docker remaps users; 0, 0 otherwise. Docker keeps
-// a remapped daemon's data in <root>/<uid>.<gid>.
-func usernsRoot(ctx context.Context) (uid, gid int, remapped bool) {
-	res, err := dockercli.Run(ctx, 10*time.Second, "info", "--format", "{{json .SecurityOptions}}|{{.DockerRootDir}}")
-	if err != nil || res.Code != 0 {
-		return 0, 0, false
-	}
-	opts, root, _ := strings.Cut(strings.TrimSpace(res.Stdout), "|")
-	if !strings.Contains(opts, "name=userns") {
-		return 0, 0, false
-	}
-	u, g, ok := strings.Cut(filepath.Base(root), ".")
-	uid, e1 := strconv.Atoi(u)
-	gid, e2 := strconv.Atoi(g)
-	if !ok || e1 != nil || e2 != nil {
-		return 0, 0, false
-	}
-	return uid, gid, true
 }

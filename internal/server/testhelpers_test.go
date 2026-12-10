@@ -73,6 +73,9 @@ func dockerOnPath(t *testing.T, body string) func() []string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Each fake docker answers `docker info` anew.
+	forgetUserns()
+	t.Cleanup(forgetUserns)
 	// A fake docker runs nothing to freeze: a hold pauses through it, unless a test gives it a cgroup.
 	was := containerCgroup
 	containerCgroup = func(context.Context, string) (string, error) { return "", errors.New("a fake docker runs nothing") }
@@ -99,4 +102,10 @@ func agentBinaryAt(t *testing.T, path string) {
 	was := captureExe
 	captureExe = func() (string, error) { return path, nil }
 	t.Cleanup(func() { captureExe = was })
+}
+
+func forgetUserns() {
+	userns.Lock()
+	defer userns.Unlock()
+	userns.read = false
 }

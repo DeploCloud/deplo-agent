@@ -135,9 +135,7 @@ func startTeamBuilder(ctx context.Context, team string, env []string) error {
 			return fmt.Errorf("start %s: %v %s", name, err, strings.TrimSpace(r.Stderr))
 		}
 	default:
-		// The slice by NAME for a container (an absolute path is for BuildKit's own cgroups).
-		r, err := dockercli.Run(ctx, 10*time.Minute, "run", "-d", "--name", name, "--privileged",
-			"--cgroup-parent="+slice, "-v", name+":/var/lib/buildkit", "--label", teamBuilderLabel+"="+team, teamBuilderImage)
+		r, err := dockercli.Run(ctx, 10*time.Minute, teamBuilderRunArgs(team, slice, usernsRemapped(ctx))...)
 		if err != nil || r.Code != 0 {
 			return fmt.Errorf("run %s: %v %s", name, err, strings.TrimSpace(r.Stderr))
 		}
@@ -161,6 +159,13 @@ func startTeamBuilder(ctx context.Context, team string, env []string) error {
 		return fmt.Errorf("buildx create: %v %s", err, strings.TrimSpace(r.Stderr))
 	}
 	return nil
+}
+
+// teamBuilderRunArgs starts the builder in the slice by NAME (an absolute path is for BuildKit's own cgroups).
+func teamBuilderRunArgs(team, slice string, remapped bool) []string {
+	name := teamBuilderName(team)
+	return slices.Concat([]string{"run", "-d", "--name", name, "--privileged"}, hostUserns(remapped),
+		[]string{"--cgroup-parent=" + slice, "-v", name + ":/var/lib/buildkit", "--label", teamBuilderLabel + "=" + team, teamBuilderImage})
 }
 
 // teamBuildArgs aims a docker build or compose build at the team's builder.
