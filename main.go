@@ -43,10 +43,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "stage-sync" {
 		os.Exit(server.StageSync(os.Args[2:], os.Stdout, os.Stderr))
 	}
-	// The same binary, in the container a host audit runs on a tenant network (DEP-287).
-	if len(os.Args) > 1 && os.Args[1] == "reach" {
-		os.Exit(server.Reach(os.Args[2:], os.Stdout))
-	}
 	// The binary before a self-update, run beside the new one until it answers (deplo ADR-0043).
 	if len(os.Args) > 1 && os.Args[1] == "update-guard" {
 		os.Exit(server.UpdateGuard(os.Args[2:]))
@@ -138,8 +134,6 @@ func main() {
 	}
 	svc.SetAgentDir(*agentDir)
 	go svc.TakePriority(context.Background())
-	go svc.StartQuota(context.Background())
-	go svc.StartHostNetwork(context.Background())
 	go svc.SweepStorePartials()
 	server.SweepStagedUpdates() // before serving, so it never races a SelfUpdate's own download
 	svc.SettlePanel()

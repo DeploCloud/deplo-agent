@@ -108,8 +108,6 @@ message CheckPortRequest {
   // The host port to test (1-65535). Out-of-range => the agent reports it as not
   // available with a reason, never a bind attempt.
   int32 port = 1;
-  // One address of the host to test the port on; empty tests every address.
-  string address = 2;
 }
 
 message CheckPortResponse {

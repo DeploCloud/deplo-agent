@@ -51,7 +51,6 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, e *emitte
 	}
 	e.log("command", upLog)
 	tail := &lineTail{max: 50}
-	forks := teamForks(req)
 	code, err := dockercli.StreamEnv(ctx, 15*time.Minute, func(l string) { tail.add(l); e.log("info", l) },
 		dockerConfigEnv(req), composeArgs...)
 	if err != nil {
@@ -60,10 +59,7 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, e *emitte
 	}
 	if code != 0 {
 		msg := fmt.Sprintf("docker compose up failed (exit %d)", code)
-		if processLimitHit(req, forks) {
-			e.quotaFailure = pb.QuotaFailure_QUOTA_FAILURE_PROCESSES
-			msg += ". " + processesMessage
-		} else if hint := startHint(0, tail.lines); hint != "" {
+		if hint := startHint(0, tail.lines); hint != "" {
 			msg += ". " + hint
 		}
 		e.result(false, msg, "")

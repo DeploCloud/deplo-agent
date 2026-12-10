@@ -4,7 +4,6 @@ syntax = "proto3";
 // domain beside this one, all in this package. See deplo's ADR-0006.
 package deplo.agent.v1;
 
-import "addresses.proto";
 import "backups.proto";
 import "capture.proto";
 import "cleanup.proto";
@@ -18,15 +17,12 @@ import "cron.proto";
 import "deploy.proto";
 import "dev.proto";
 import "files.proto";
-import "firewall.proto";
 import "host.proto";
 import "identity.proto";
 import "images.proto";
 import "logs.proto";
 import "metrics.proto";
-import "quota.proto";
 import "self_update.proto";
-import "server_logs.proto";
 import "stack.proto";
 import "volumes.proto";
 
@@ -472,32 +468,4 @@ service Agent {
   // Which Deplo this server belongs to now (ADR-0050): the agent sets aside what another Deplo left
   // and restarts to load only this one's state. Advertised as `panel.claim`.
   rpc ClaimServer(ClaimServerRequest) returns (ClaimServerResponse);
-
-  // A team's quota as a systemd slice with its App and database slices (deplo ADR-0057), written to
-  // /etc/systemd/system and applied live. Advertised as `quota.team-slice`.
-  rpc ApplyTeamQuota(ApplyTeamQuotaRequest) returns (ApplyTeamQuotaResponse);
-  // Lifts the team's limits live and removes its unit files and its builder.
-  rpc RemoveTeamQuota(RemoveTeamQuotaRequest) returns (RemoveTeamQuotaResponse);
-  // What each team uses now, read from its slice, and its traffic counters.
-  rpc TeamUsage(TeamUsageRequest) returns (TeamUsageResponse);
-  // One bandwidth ceiling per team and direction across its networks, and its traffic counters,
-  // kept across a restart. Advertised as `quota.bandwidth`.
-  rpc ApplyTeamBandwidth(ApplyTeamBandwidthRequest) returns (ApplyTeamBandwidthResponse);
-  rpc RemoveTeamBandwidth(RemoveTeamBandwidthRequest) returns (RemoveTeamBandwidthResponse);
-
-  // Puts an address on the host's interface, kept across a reboot. Advertised as `ip.bind`.
-  rpc BindAddress(BindAddressRequest) returns (BindAddressResponse);
-  rpc UnbindAddress(UnbindAddressRequest) returns (UnbindAddressResponse);
-  // The address a tenant network's traffic leaves from; a change makes the network again. Advertised as
-  // `network.egress-ip`.
-  rpc SetNetworkEgress(SetNetworkEgressRequest) returns (SetNetworkEgressResponse);
-  // Server-wide container firewall, kept across a restart. Advertised as `egress.smtp-block` and `host.guard`.
-  rpc ApplyHostFirewall(ApplyHostFirewallRequest) returns (ApplyHostFirewallResponse);
-  rpc ApplyTeamSmtp(ApplyTeamSmtpRequest) returns (ApplyTeamSmtpResponse);
-  // What a container on a tenant network reaches of the host and the platform. Advertised as `host.audit`.
-  rpc AuditHostReach(AuditHostReachRequest) returns (AuditHostReachResponse);
-  // Which logs this server keeps and for how long. Advertised as `egress.log` and `proxy.access-log`.
-  rpc ApplyServerLogs(ApplyServerLogsRequest) returns (ApplyServerLogsResponse);
-  rpc ReadConnectionLog(ReadServerLogRequest) returns (ReadConnectionLogResponse);
-  rpc ReadAccessLog(ReadServerLogRequest) returns (ReadAccessLogResponse);
 }

@@ -42,7 +42,7 @@ func (s *Service) buildDockerfile(ctx context.Context, req *pb.DeployRequest, df
 		}
 		envKeys := dockerfileBuildEnv(dfPath, req)
 		args := appendBuildArgKeys(s.buildArgv(req), envKeys)
-		args = append(args, imageOutputArgs(ctx, req)...)
+		args = append(args, imageOutputArgs(ctx, req.GetImageRef())...)
 		args = append(args, labels...)
 		args = append(args, buildDir)
 		return s.runBuild(ctx, req, args, envKV(req.GetEnv(), envKeys), e)
@@ -79,7 +79,7 @@ func (s *Service) buildDockerfile(ctx context.Context, req *pb.DeployRequest, df
 	}
 	envKeys := dockerfileBuildEnv(dockerfilePath, req)
 	args = appendBuildArgKeys(args, envKeys)
-	args = append(args, imageOutputArgs(ctx, req)...)
+	args = append(args, imageOutputArgs(ctx, req.GetImageRef())...)
 	args = append(args, labels...)
 	args = append(args, contextDir)
 	return s.runBuild(ctx, req, args, envKV(req.GetEnv(), envKeys), e)

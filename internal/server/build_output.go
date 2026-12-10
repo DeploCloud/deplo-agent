@@ -4,18 +4,13 @@ import (
 	"context"
 	"strings"
 
-	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 const buildCompressionOpts = "compression=zstd,compression-level=1"
 
-func imageOutputArgs(ctx context.Context, req *pb.DeployRequest) []string {
-	if req.GetTeamQuota() != nil {
-		// The team's builder keeps its own store: the image is loaded into Docker's.
-		return []string{"-t", req.GetImageRef(), "--load"}
-	}
-	return imageOutputArgsFor(req.GetImageRef(), dockercli.ImageExportOptsSupported(ctx))
+func imageOutputArgs(ctx context.Context, imageRef string) []string {
+	return imageOutputArgsFor(imageRef, dockercli.ImageExportOptsSupported(ctx))
 }
 
 func imageOutputArgsFor(imageRef string, fastExport bool) []string {

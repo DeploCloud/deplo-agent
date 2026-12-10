@@ -25,8 +25,24 @@ import (
 
 const traefikContainer = "deplo-traefik"
 
-func (s *Service) ensureTenantNetworkWarned(ctx context.Context, network string) (string, error) {
-	if err := s.ensureTenantNetwork(ctx, network); err != nil {
+func ensureTenantNetwork(ctx context.Context, network string) error {
+	if network == "" {
+		return fmt.Errorf("no network was sent for this stack")
+	}
+	if !dockercli.IsTenantNetwork(network) {
+		return fmt.Errorf("%q is not a tenant network", network)
+	}
+	if err := dockercli.EnsureNetwork(ctx, network); err != nil {
+		return err
+	}
+	if exists, _ := dockercli.State(ctx, traefikContainer); !exists {
+		return nil
+	}
+	return dockercli.ConnectNetwork(ctx, network, traefikContainer)
+}
+
+func ensureTenantNetworkWarned(ctx context.Context, network string) (string, error) {
+	if err := ensureTenantNetwork(ctx, network); err != nil {
 		return "", err
 	}
 	names, ok := dockercli.ListNetworks(ctx)

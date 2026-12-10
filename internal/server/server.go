@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -193,20 +191,6 @@ type Service struct {
 
 	restartOnce sync.Once
 	rw          *restartWatcher
-
-	bwOnce sync.Once
-	bw     *bandwidthState
-	// Dedicated addresses, network egress, the container firewall and the server logs (DEP-282..287).
-	addrOnce   sync.Once
-	addrs      *addressState
-	egressOnce sync.Once
-	egress     *egressState
-	fwOnce     sync.Once
-	fw         *firewallState
-	logsOnce   sync.Once
-	logs       *serverLogs
-	// builds holds one build at a time per team with a quota, and its builder's idle stop.
-	builds teamBuilds
 }
 
 type stackLock struct {
@@ -266,16 +250,12 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 func (s *Service) Hello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloResponse, error) {
 	s.noteAnswered()
 	version, available := dockercli.Server(ctx)
-	disk, why := diskQuota()
-	caps := append(slices.Clip(Capabilities), quotaCapabilities(ctx)...)
 	return &pb.HelloResponse{
 		ContractVersion: pb.ContractVersion_CONTRACT_VERSION_V1,
 		AgentVersion:    AgentVersion,
 		DockerAvailable: available,
 		DockerVersion:   version,
-		Capabilities:    append(caps, s.hostCapabilities(ctx, version)...),
-		DiskQuota:       disk,
-		DiskQuotaReason: why,
+		Capabilities:    Capabilities,
 		TraefikRunning:  available && dockercli.TraefikRunning(ctx),
 		HostArch:        runtime.GOARCH,
 		PublicAddresses: hostinfo.PublicAddresses(),
@@ -508,18 +488,8 @@ func (s *Service) CheckPort(ctx context.Context, req *pb.CheckPortRequest) (*pb.
 			Reason:    fmt.Sprintf("port %d is out of range (1-65535)", port),
 		}, nil
 	}
-	host := "0.0.0.0"
-	if a := req.GetAddress(); a != "" {
-		ip, err := netip.ParseAddr(a)
-		if err != nil || ip.Zone() != "" {
-			return &pb.CheckPortResponse{Reason: fmt.Sprintf("%q is not an address", a)}, nil
-		}
-		if _, ok := hostAddrs()[ip.Unmap()]; !ok {
-			return &pb.CheckPortResponse{Reason: fmt.Sprintf("%s is not an address of this server", ip)}, nil
-		}
-		host = ip.Unmap().String()
-	}
-	ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	addr := net.JoinHostPort("0.0.0.0", strconv.Itoa(int(port)))
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return &pb.CheckPortResponse{
 			Available: false,
