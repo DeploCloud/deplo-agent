@@ -41,7 +41,7 @@ func (s *Service) updateControlPlaneFromCommit(ctx context.Context, hint, versio
 	}
 	if free, ok := memFree(); ok && free < uint64(devBuildMemory) {
 		return &pb.UpdateControlPlaneResponse{Ok: false, Error: fmt.Sprintf(
-			"Building Deplo needs %s of free memory, and this server has %s.", gib(uint64(devBuildMemory)), gib(free))}, nil
+			"Building Deplo needs %s of free memory, and this server has %s currently.", gib(uint64(devBuildMemory)), gib(free))}, nil
 	}
 	if !devBuildRunning.TryLock() {
 		return &pb.UpdateControlPlaneResponse{Ok: false, Error: "Deplo is already being built on this server."}, nil
