@@ -28,6 +28,8 @@ type emitter struct {
 	lateArgs []string
 	// live: the new version started going live, so a cancel no longer stops it.
 	live atomic.Bool
+	// Why the deploy failed on its team's quota, sent with the result.
+	quotaFailure pb.QuotaFailure
 }
 
 func (e *emitter) log(level, text string) {
@@ -49,6 +51,9 @@ func (e *emitter) result(ready bool, errMsg, commitSha string) {
 // finish sends the deploy's result.
 func (e *emitter) finish(r *pb.DeployResult) {
 	r.BuiltWith, r.ImageVolumes = e.builtWith, e.imageVolumes
+	if !r.GetReady() && r.QuotaFailure == pb.QuotaFailure_QUOTA_FAILURE_UNSPECIFIED {
+		r.QuotaFailure = e.quotaFailure
+	}
 	_ = e.send(&pb.DeployEvent{Event: &pb.DeployEvent_Result{Result: r}})
 }
 
@@ -121,7 +126,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		return
 	}
 	if !req.GetBuildOnly() && !req.GetCheckoutOnly() && !readsCompose(req) {
-		warning, err := ensureTenantNetworkWarned(ctx, req.GetNetwork())
+		warning, err := s.ensureTenantNetworkWarned(ctx, req.GetNetwork())
 		if err != nil {
 			e.result(false, "ensure network: "+err.Error(), "")
 			return
@@ -129,6 +134,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		if warning != "" {
 			e.log("warn", warning)
 		}
+		s.bandwidth().kick()
 	}
 	dropAuth, err := writeDockerConfig(req)
 	if err != nil {

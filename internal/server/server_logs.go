@@ -1,0 +1,191 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+)
+
+// The connection and access logs live on this server's disk until the panel pulls them (hosting-logs-gdpr).
+type logSetting struct {
+	Enabled  bool  `json:"enabled,omitempty"`
+	KeepDays int32 `json:"keep_days,omitempty"`
+	MaxMB    int32 `json:"max_mb,omitempty"`
+}
+
+type serverLogsConfig struct {
+	Connections logSetting `json:"connections"`
+	Access      logSetting `json:"access"`
+}
+
+type serverLogs struct {
+	mu     sync.Mutex
+	path   string
+	cfg    serverLogsConfig
+	conns  *journal
+	access *journal
+	// The running producers, by log.
+	stop map[string]context.CancelFunc
+	lost atomic.Int64
+	once sync.Once
+}
+
+func (s *Service) serverLogs() *serverLogs {
+	s.logsOnce.Do(func() {
+		dir := filepath.Join(s.dataBase, "logs")
+		l := &serverLogs{path: filepath.Join(dir, "settings.json"), conns: newJournal(filepath.Join(dir, "connections")),
+			access: newJournal(filepath.Join(dir, "access")), stop: map[string]context.CancelFunc{}}
+		loadJSON(l.path, &l.cfg)
+		l.conns.setLimits(l.cfg.Connections.KeepDays, l.cfg.Connections.MaxMB)
+		l.access.setLimits(l.cfg.Access.KeepDays, l.cfg.Access.MaxMB)
+		s.logs = l
+	})
+	return s.logs
+}
+
+func (s *Service) ApplyServerLogs(ctx context.Context, req *pb.ApplyServerLogsRequest) (*pb.ApplyServerLogsResponse, error) {
+	for _, set := range []*pb.ServerLogSetting{req.GetConnections(), req.GetAccess()} {
+		if set.GetKeepDays() < 0 || set.GetMaxMb() < 0 {
+			return nil, status.Error(codes.InvalidArgument, "a log's keep time and ceiling cannot be negative")
+		}
+	}
+	setting := func(p *pb.ServerLogSetting) logSetting {
+		return logSetting{Enabled: p.GetEnabled(), KeepDays: p.GetKeepDays(), MaxMB: p.GetMaxMb()}
+	}
+	l := s.serverLogs()
+	l.mu.Lock()
+	l.cfg = serverLogsConfig{Connections: setting(req.GetConnections()), Access: setting(req.GetAccess())}
+	err := saveJSON(l.path, l.cfg)
+	l.mu.Unlock()
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "keep the log settings: %v", err)
+	}
+	if req.GetAccess().GetEnabled() {
+		if err := s.prepareAccessLogDir(ctx); err != nil {
+			return nil, status.Errorf(codes.Internal, "make the proxy's log folder: %v", err)
+		}
+	}
+	s.runServerLogs(context.WithoutCancel(ctx))
+	return &pb.ApplyServerLogsResponse{}, nil
+}
+
+// StartHostNetwork puts back what a restart lost: the bound addresses, the firewall tables and the server logs.
+func (s *Service) StartHostNetwork(ctx context.Context) {
+	keepRARoute()
+	s.restoreAddresses(ctx)
+	s.startFirewall(ctx)
+	s.runServerLogs(ctx)
+	every(ctx, time.Minute, func() { s.restoreAddresses(ctx) })
+}
+
+// runServerLogs starts and stops each producer to match the settings, and prunes both logs every hour.
+func (s *Service) runServerLogs(ctx context.Context) {
+	l := s.serverLogs()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.conns.setLimits(l.cfg.Connections.KeepDays, l.cfg.Connections.MaxMB)
+	l.access.setLimits(l.cfg.Access.KeepDays, l.cfg.Access.MaxMB)
+	for name, p := range map[string]struct {
+		on  bool
+		run func(context.Context)
+	}{
+		"connections": {l.cfg.Connections.Enabled, s.runConnectionLog},
+		"access":      {l.cfg.Access.Enabled && s.traefikDir() != "", s.runAccessLog},
+	} {
+		if stop, running := l.stop[name]; running && !p.on {
+			stop()
+			delete(l.stop, name)
+		} else if !running && p.on {
+			pctx, cancel := context.WithCancel(ctx)
+			l.stop[name] = cancel
+			go p.run(pctx)
+		}
+	}
+	l.once.Do(func() {
+		go func() {
+			tick := time.NewTicker(time.Hour)
+			defer tick.Stop()
+			for {
+				l.conns.prune(time.Now())
+				l.access.prune(time.Now())
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+			}
+		}()
+	})
+}
+
+func readLimit(n int32) int {
+	switch {
+	case n <= 0:
+		return 1000
+	case n > 5000:
+		return 5000
+	}
+	return int(n)
+}
+
+// rowTime is the "t" of a stored row, which both logs keep in unix milliseconds.
+func rowTime(raw []byte) (int64, bool) {
+	var r struct {
+		T int64 `json:"t"`
+	}
+	return r.T, json.Unmarshal(raw, &r) == nil
+}
+
+func (s *Service) ReadConnectionLog(ctx context.Context, req *pb.ReadServerLogRequest) (*pb.ReadConnectionLogResponse, error) {
+	l := s.serverLogs()
+	out := &pb.ReadConnectionLogResponse{}
+	out.NextCursor, out.Gap = l.conns.read(req.GetCursor(), req.GetSinceUnixMs(), readLimit(req.GetLimit()), rowTime,
+		func(raw []byte) {
+			var r connRow
+			if json.Unmarshal(raw, &r) == nil {
+				out.Rows = append(out.Rows, r.pb())
+			}
+		})
+	l.conns.mu.Lock()
+	out.Lost = l.lost.Load() + l.conns.dropped
+	l.conns.mu.Unlock()
+	return out, nil
+}
+
+func (s *Service) ReadAccessLog(ctx context.Context, req *pb.ReadServerLogRequest) (*pb.ReadAccessLogResponse, error) {
+	l := s.serverLogs()
+	out := &pb.ReadAccessLogResponse{}
+	out.NextCursor, out.Gap = l.access.read(req.GetCursor(), req.GetSinceUnixMs(), readLimit(req.GetLimit()), rowTime,
+		func(raw []byte) {
+			var r accessRow
+			if json.Unmarshal(raw, &r) == nil {
+				out.Rows = append(out.Rows, r.pb())
+			}
+		})
+	return out, nil
+}
+
+// every runs f every period until ctx ends.
+func every(ctx context.Context, period time.Duration, f func()) {
+	tick := time.NewTicker(period)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			f()
+		}
+	}
+}
+
+func logf(format string, a ...any) { log.Printf("deplo-agent: "+format, a...) }

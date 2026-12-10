@@ -409,7 +409,8 @@ func (s *Service) writeBytes(slug, p string, data []byte) (*pb.FileEntryResult, 
 		return nil, err
 	}
 	defer r.Close()
-	if li, e := r.Lstat(rel); e == nil {
+	li, missing := r.Lstat(rel)
+	if missing == nil {
 		if li.Mode()&os.ModeSymlink != 0 {
 			return nil, status.Error(codes.InvalidArgument, "refusing to write through a symlink")
 		}
@@ -417,7 +418,7 @@ func (s *Service) writeBytes(slug, p string, data []byte) (*pb.FileEntryResult, 
 			return nil, status.Error(codes.InvalidArgument, "a folder already exists there")
 		}
 	}
-	if err := r.MkdirAll(path.Dir(rel), 0o755); err != nil {
+	if err := mkdirOwned(r, path.Dir(rel)); err != nil {
 		return nil, status.Errorf(codes.Internal, "mkdir: %v", err)
 	}
 	f, err := openRegular(r, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
@@ -433,6 +434,9 @@ func (s *Service) writeBytes(slug, p string, data []byte) (*pb.FileEntryResult, 
 	}
 	if err := f.Close(); err != nil {
 		return nil, status.Errorf(codes.Internal, "write %s: %v", rel, err)
+	}
+	if missing != nil {
+		inheritOwner(r, rel)
 	}
 	return entryResult(r, rel)
 }
@@ -453,7 +457,7 @@ func (s *Service) CreateDir(ctx context.Context, req *pb.CreateDirRequest) (*pb.
 	if _, e := r.Lstat(rel); e == nil {
 		return nil, status.Error(codes.AlreadyExists, "that path already exists")
 	}
-	if err := r.MkdirAll(rel, 0o755); err != nil {
+	if err := mkdirOwned(r, rel); err != nil {
 		return nil, status.Errorf(codes.Internal, "mkdir %s: %v", rel, err)
 	}
 	return entryResult(r, rel)
@@ -504,7 +508,7 @@ func (s *Service) RenameFile(ctx context.Context, req *pb.RenameFileRequest) (*p
 	if _, e := r.Lstat(to); e == nil {
 		return nil, status.Error(codes.AlreadyExists, "the destination already exists")
 	}
-	if err := r.MkdirAll(path.Dir(to), 0o755); err != nil {
+	if err := mkdirOwned(r, path.Dir(to)); err != nil {
 		return nil, status.Errorf(codes.Internal, "mkdir: %v", err)
 	}
 	if err := r.Rename(from, to); err != nil {
@@ -520,12 +524,51 @@ func (s *Service) openFiles(slug string, create bool) (*os.Root, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, status.Errorf(codes.Internal, "mkdir: %v", err)
 		}
+		// Under a remap the App's root is not the host's, and it has to write what Files makes here.
+		if uid, gid, remapped := usernsRoot(context.Background()); remapped && ownerOf(dir) == 0 {
+			_ = os.Lchown(dir, uid, gid)
+		}
 	}
 	r, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "this app has no files yet: %v", err)
 	}
 	return r, nil
+}
+
+// mkdirOwned is MkdirAll where each new folder takes the owner of the one it is made in.
+func mkdirOwned(r *os.Root, rel string) error {
+	var made []string
+	for p := rel; p != "." && p != "/"; p = path.Dir(p) {
+		if _, err := r.Lstat(p); err == nil {
+			break
+		}
+		made = append(made, p)
+	}
+	if err := r.MkdirAll(rel, 0o755); err != nil {
+		return err
+	}
+	for _, p := range slices.Backward(made) {
+		inheritOwner(r, p)
+	}
+	return nil
+}
+
+func inheritOwner(r *os.Root, p string) {
+	if fi, err := r.Lstat(path.Dir(p)); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			_ = r.Lchown(p, int(st.Uid), int(st.Gid))
+		}
+	}
+}
+
+func ownerOf(p string) int {
+	if fi, err := os.Lstat(p); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			return int(st.Uid)
+		}
+	}
+	return -1
 }
 
 var errNotRegular = errors.New("not a regular file")
