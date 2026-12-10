@@ -80,6 +80,7 @@ func (s *Service) ApplyServerLogs(ctx context.Context, req *pb.ApplyServerLogsRe
 
 // StartHostNetwork puts back what a restart lost: the bound addresses, the firewall tables and the server logs.
 func (s *Service) StartHostNetwork(ctx context.Context) {
+	keepRARoute()
 	s.restoreAddresses(ctx)
 	s.startFirewall(ctx)
 	s.runServerLogs(ctx)
