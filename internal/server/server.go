@@ -203,6 +203,8 @@ type Service struct {
 	egress     *egressState
 	fwOnce     sync.Once
 	fw         *firewallState
+	logsOnce   sync.Once
+	logs       *serverLogs
 	// builds holds one build at a time per team with a quota, and its builder's idle stop.
 	builds teamBuilds
 }

@@ -1,0 +1,71 @@
+package server
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type testRow struct {
+	T int64  `json:"t"`
+	V string `json:"v"`
+}
+
+func readAll(j *journal, cursor string, since int64, limit int) (vals []string, next string, gap bool) {
+	next, gap = j.read(cursor, since, limit, rowTime, func(raw []byte) { vals = append(vals, string(raw)) })
+	return vals, next, gap
+}
+
+func TestJournal_readsOnFromItsCursorAcrossDays(t *testing.T) {
+	j := newJournal(t.TempDir())
+	d1 := time.Date(2026, 12, 9, 23, 0, 0, 0, time.UTC)
+	d2 := d1.Add(2 * time.Hour)
+	for i, at := range []time.Time{d1, d1.Add(time.Minute), d2} {
+		if err := j.add(at, testRow{T: at.UnixMilli(), V: string(rune('a' + i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, next, gap := readAll(j, "", 0, 2)
+	if len(got) != 2 || gap || !strings.HasPrefix(next, "20261209:") {
+		t.Fatalf("first read %q %q %v", got, next, gap)
+	}
+	got, next, _ = readAll(j, next, 0, 10)
+	if len(got) != 1 || !strings.Contains(got[0], `"v":"c"`) || !strings.HasPrefix(next, "20261210:") {
+		t.Fatalf("second read %q %q", got, next)
+	}
+	if got, again, _ := readAll(j, next, 0, 10); len(got) != 0 || again != next {
+		t.Fatalf("nothing new still moved: %q %q", got, again)
+	}
+	// since skips what is older, even on the same day.
+	if got, _, _ := readAll(j, "", d1.Add(time.Minute).UnixMilli(), 10); len(got) != 2 {
+		t.Fatalf("since read %q", got)
+	}
+}
+
+func TestJournal_saysWhenItsCursorsDayIsGoneAndKeepsUnderItsCeiling(t *testing.T) {
+	dir := t.TempDir()
+	j := newJournal(dir)
+	j.setLimits(2, 0)
+	now := time.Now().UTC()
+	old := now.AddDate(0, 0, -5)
+	_ = j.add(old, testRow{T: old.UnixMilli(), V: "old"})
+	_, cursor, _ := readAll(j, "", 0, 10)
+	_ = j.add(now, testRow{T: now.UnixMilli(), V: "new"})
+	j.prune(now)
+	if _, err := os.Stat(filepath.Join(dir, old.Format("20060102")+journalExt)); !os.IsNotExist(err) {
+		t.Fatalf("a day past keep_days stayed: %v", err)
+	}
+	got, _, gap := readAll(j, cursor, 0, 10)
+	if !gap || len(got) != 1 || !strings.Contains(got[0], "new") {
+		t.Fatalf("after the prune: %q gap=%v", got, gap)
+	}
+	j.maxBytes = 40
+	for range 5 {
+		_ = j.add(now, testRow{T: now.UnixMilli(), V: "more"})
+	}
+	if j.dropped == 0 {
+		t.Fatal("today over the ceiling still grew")
+	}
+}
