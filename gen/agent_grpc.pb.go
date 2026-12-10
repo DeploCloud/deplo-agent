@@ -127,6 +127,15 @@ const (
 	Agent_TeamUsage_FullMethodName             = "/deplo.agent.v1.Agent/TeamUsage"
 	Agent_ApplyTeamBandwidth_FullMethodName    = "/deplo.agent.v1.Agent/ApplyTeamBandwidth"
 	Agent_RemoveTeamBandwidth_FullMethodName   = "/deplo.agent.v1.Agent/RemoveTeamBandwidth"
+	Agent_BindAddress_FullMethodName           = "/deplo.agent.v1.Agent/BindAddress"
+	Agent_UnbindAddress_FullMethodName         = "/deplo.agent.v1.Agent/UnbindAddress"
+	Agent_SetNetworkEgress_FullMethodName      = "/deplo.agent.v1.Agent/SetNetworkEgress"
+	Agent_ApplyHostFirewall_FullMethodName     = "/deplo.agent.v1.Agent/ApplyHostFirewall"
+	Agent_ApplyTeamSmtp_FullMethodName         = "/deplo.agent.v1.Agent/ApplyTeamSmtp"
+	Agent_AuditHostReach_FullMethodName        = "/deplo.agent.v1.Agent/AuditHostReach"
+	Agent_ApplyServerLogs_FullMethodName       = "/deplo.agent.v1.Agent/ApplyServerLogs"
+	Agent_ReadConnectionLog_FullMethodName     = "/deplo.agent.v1.Agent/ReadConnectionLog"
+	Agent_ReadAccessLog_FullMethodName         = "/deplo.agent.v1.Agent/ReadAccessLog"
 )
 
 // AgentClient is the client API for Agent service.
@@ -446,6 +455,21 @@ type AgentClient interface {
 	// kept across a restart. Advertised as `quota.bandwidth`.
 	ApplyTeamBandwidth(ctx context.Context, in *ApplyTeamBandwidthRequest, opts ...grpc.CallOption) (*ApplyTeamBandwidthResponse, error)
 	RemoveTeamBandwidth(ctx context.Context, in *RemoveTeamBandwidthRequest, opts ...grpc.CallOption) (*RemoveTeamBandwidthResponse, error)
+	// Puts an address on the host's interface, kept across a reboot. Advertised as `ip.bind`.
+	BindAddress(ctx context.Context, in *BindAddressRequest, opts ...grpc.CallOption) (*BindAddressResponse, error)
+	UnbindAddress(ctx context.Context, in *UnbindAddressRequest, opts ...grpc.CallOption) (*UnbindAddressResponse, error)
+	// The address a tenant network's traffic leaves from; a change makes the network again. Advertised as
+	// `network.egress-ip`.
+	SetNetworkEgress(ctx context.Context, in *SetNetworkEgressRequest, opts ...grpc.CallOption) (*SetNetworkEgressResponse, error)
+	// Server-wide container firewall, kept across a restart. Advertised as `egress.smtp-block` and `host.guard`.
+	ApplyHostFirewall(ctx context.Context, in *ApplyHostFirewallRequest, opts ...grpc.CallOption) (*ApplyHostFirewallResponse, error)
+	ApplyTeamSmtp(ctx context.Context, in *ApplyTeamSmtpRequest, opts ...grpc.CallOption) (*ApplyTeamSmtpResponse, error)
+	// What a container on a tenant network reaches of the host and the platform. Advertised as `host.audit`.
+	AuditHostReach(ctx context.Context, in *AuditHostReachRequest, opts ...grpc.CallOption) (*AuditHostReachResponse, error)
+	// Which logs this server keeps and for how long. Advertised as `egress.log` and `proxy.access-log`.
+	ApplyServerLogs(ctx context.Context, in *ApplyServerLogsRequest, opts ...grpc.CallOption) (*ApplyServerLogsResponse, error)
+	ReadConnectionLog(ctx context.Context, in *ReadServerLogRequest, opts ...grpc.CallOption) (*ReadConnectionLogResponse, error)
+	ReadAccessLog(ctx context.Context, in *ReadServerLogRequest, opts ...grpc.CallOption) (*ReadAccessLogResponse, error)
 }
 
 type agentClient struct {
@@ -1656,6 +1680,96 @@ func (c *agentClient) RemoveTeamBandwidth(ctx context.Context, in *RemoveTeamBan
 	return out, nil
 }
 
+func (c *agentClient) BindAddress(ctx context.Context, in *BindAddressRequest, opts ...grpc.CallOption) (*BindAddressResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BindAddressResponse)
+	err := c.cc.Invoke(ctx, Agent_BindAddress_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) UnbindAddress(ctx context.Context, in *UnbindAddressRequest, opts ...grpc.CallOption) (*UnbindAddressResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnbindAddressResponse)
+	err := c.cc.Invoke(ctx, Agent_UnbindAddress_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) SetNetworkEgress(ctx context.Context, in *SetNetworkEgressRequest, opts ...grpc.CallOption) (*SetNetworkEgressResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetNetworkEgressResponse)
+	err := c.cc.Invoke(ctx, Agent_SetNetworkEgress_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) ApplyHostFirewall(ctx context.Context, in *ApplyHostFirewallRequest, opts ...grpc.CallOption) (*ApplyHostFirewallResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyHostFirewallResponse)
+	err := c.cc.Invoke(ctx, Agent_ApplyHostFirewall_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) ApplyTeamSmtp(ctx context.Context, in *ApplyTeamSmtpRequest, opts ...grpc.CallOption) (*ApplyTeamSmtpResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyTeamSmtpResponse)
+	err := c.cc.Invoke(ctx, Agent_ApplyTeamSmtp_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) AuditHostReach(ctx context.Context, in *AuditHostReachRequest, opts ...grpc.CallOption) (*AuditHostReachResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AuditHostReachResponse)
+	err := c.cc.Invoke(ctx, Agent_AuditHostReach_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) ApplyServerLogs(ctx context.Context, in *ApplyServerLogsRequest, opts ...grpc.CallOption) (*ApplyServerLogsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyServerLogsResponse)
+	err := c.cc.Invoke(ctx, Agent_ApplyServerLogs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) ReadConnectionLog(ctx context.Context, in *ReadServerLogRequest, opts ...grpc.CallOption) (*ReadConnectionLogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadConnectionLogResponse)
+	err := c.cc.Invoke(ctx, Agent_ReadConnectionLog_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) ReadAccessLog(ctx context.Context, in *ReadServerLogRequest, opts ...grpc.CallOption) (*ReadAccessLogResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReadAccessLogResponse)
+	err := c.cc.Invoke(ctx, Agent_ReadAccessLog_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentServer is the server API for Agent service.
 // All implementations must embed UnimplementedAgentServer
 // for forward compatibility.
@@ -1973,6 +2087,21 @@ type AgentServer interface {
 	// kept across a restart. Advertised as `quota.bandwidth`.
 	ApplyTeamBandwidth(context.Context, *ApplyTeamBandwidthRequest) (*ApplyTeamBandwidthResponse, error)
 	RemoveTeamBandwidth(context.Context, *RemoveTeamBandwidthRequest) (*RemoveTeamBandwidthResponse, error)
+	// Puts an address on the host's interface, kept across a reboot. Advertised as `ip.bind`.
+	BindAddress(context.Context, *BindAddressRequest) (*BindAddressResponse, error)
+	UnbindAddress(context.Context, *UnbindAddressRequest) (*UnbindAddressResponse, error)
+	// The address a tenant network's traffic leaves from; a change makes the network again. Advertised as
+	// `network.egress-ip`.
+	SetNetworkEgress(context.Context, *SetNetworkEgressRequest) (*SetNetworkEgressResponse, error)
+	// Server-wide container firewall, kept across a restart. Advertised as `egress.smtp-block` and `host.guard`.
+	ApplyHostFirewall(context.Context, *ApplyHostFirewallRequest) (*ApplyHostFirewallResponse, error)
+	ApplyTeamSmtp(context.Context, *ApplyTeamSmtpRequest) (*ApplyTeamSmtpResponse, error)
+	// What a container on a tenant network reaches of the host and the platform. Advertised as `host.audit`.
+	AuditHostReach(context.Context, *AuditHostReachRequest) (*AuditHostReachResponse, error)
+	// Which logs this server keeps and for how long. Advertised as `egress.log` and `proxy.access-log`.
+	ApplyServerLogs(context.Context, *ApplyServerLogsRequest) (*ApplyServerLogsResponse, error)
+	ReadConnectionLog(context.Context, *ReadServerLogRequest) (*ReadConnectionLogResponse, error)
+	ReadAccessLog(context.Context, *ReadServerLogRequest) (*ReadAccessLogResponse, error)
 	mustEmbedUnimplementedAgentServer()
 }
 
@@ -2297,6 +2426,33 @@ func (UnimplementedAgentServer) ApplyTeamBandwidth(context.Context, *ApplyTeamBa
 }
 func (UnimplementedAgentServer) RemoveTeamBandwidth(context.Context, *RemoveTeamBandwidthRequest) (*RemoveTeamBandwidthResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RemoveTeamBandwidth not implemented")
+}
+func (UnimplementedAgentServer) BindAddress(context.Context, *BindAddressRequest) (*BindAddressResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BindAddress not implemented")
+}
+func (UnimplementedAgentServer) UnbindAddress(context.Context, *UnbindAddressRequest) (*UnbindAddressResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnbindAddress not implemented")
+}
+func (UnimplementedAgentServer) SetNetworkEgress(context.Context, *SetNetworkEgressRequest) (*SetNetworkEgressResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetNetworkEgress not implemented")
+}
+func (UnimplementedAgentServer) ApplyHostFirewall(context.Context, *ApplyHostFirewallRequest) (*ApplyHostFirewallResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplyHostFirewall not implemented")
+}
+func (UnimplementedAgentServer) ApplyTeamSmtp(context.Context, *ApplyTeamSmtpRequest) (*ApplyTeamSmtpResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplyTeamSmtp not implemented")
+}
+func (UnimplementedAgentServer) AuditHostReach(context.Context, *AuditHostReachRequest) (*AuditHostReachResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AuditHostReach not implemented")
+}
+func (UnimplementedAgentServer) ApplyServerLogs(context.Context, *ApplyServerLogsRequest) (*ApplyServerLogsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplyServerLogs not implemented")
+}
+func (UnimplementedAgentServer) ReadConnectionLog(context.Context, *ReadServerLogRequest) (*ReadConnectionLogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadConnectionLog not implemented")
+}
+func (UnimplementedAgentServer) ReadAccessLog(context.Context, *ReadServerLogRequest) (*ReadAccessLogResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReadAccessLog not implemented")
 }
 func (UnimplementedAgentServer) mustEmbedUnimplementedAgentServer() {}
 func (UnimplementedAgentServer) testEmbeddedByValue()               {}
@@ -4023,6 +4179,168 @@ func _Agent_RemoveTeamBandwidth_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Agent_BindAddress_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BindAddressRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).BindAddress(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_BindAddress_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).BindAddress(ctx, req.(*BindAddressRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_UnbindAddress_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnbindAddressRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).UnbindAddress(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_UnbindAddress_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).UnbindAddress(ctx, req.(*UnbindAddressRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_SetNetworkEgress_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetNetworkEgressRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).SetNetworkEgress(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_SetNetworkEgress_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).SetNetworkEgress(ctx, req.(*SetNetworkEgressRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_ApplyHostFirewall_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyHostFirewallRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).ApplyHostFirewall(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_ApplyHostFirewall_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).ApplyHostFirewall(ctx, req.(*ApplyHostFirewallRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_ApplyTeamSmtp_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyTeamSmtpRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).ApplyTeamSmtp(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_ApplyTeamSmtp_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).ApplyTeamSmtp(ctx, req.(*ApplyTeamSmtpRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_AuditHostReach_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AuditHostReachRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).AuditHostReach(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_AuditHostReach_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).AuditHostReach(ctx, req.(*AuditHostReachRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_ApplyServerLogs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyServerLogsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).ApplyServerLogs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_ApplyServerLogs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).ApplyServerLogs(ctx, req.(*ApplyServerLogsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_ReadConnectionLog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadServerLogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).ReadConnectionLog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_ReadConnectionLog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).ReadConnectionLog(ctx, req.(*ReadServerLogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_ReadAccessLog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadServerLogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).ReadAccessLog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_ReadAccessLog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).ReadAccessLog(ctx, req.(*ReadServerLogRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Agent_ServiceDesc is the grpc.ServiceDesc for Agent service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -4361,6 +4679,42 @@ var Agent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RemoveTeamBandwidth",
 			Handler:    _Agent_RemoveTeamBandwidth_Handler,
+		},
+		{
+			MethodName: "BindAddress",
+			Handler:    _Agent_BindAddress_Handler,
+		},
+		{
+			MethodName: "UnbindAddress",
+			Handler:    _Agent_UnbindAddress_Handler,
+		},
+		{
+			MethodName: "SetNetworkEgress",
+			Handler:    _Agent_SetNetworkEgress_Handler,
+		},
+		{
+			MethodName: "ApplyHostFirewall",
+			Handler:    _Agent_ApplyHostFirewall_Handler,
+		},
+		{
+			MethodName: "ApplyTeamSmtp",
+			Handler:    _Agent_ApplyTeamSmtp_Handler,
+		},
+		{
+			MethodName: "AuditHostReach",
+			Handler:    _Agent_AuditHostReach_Handler,
+		},
+		{
+			MethodName: "ApplyServerLogs",
+			Handler:    _Agent_ApplyServerLogs_Handler,
+		},
+		{
+			MethodName: "ReadConnectionLog",
+			Handler:    _Agent_ReadConnectionLog_Handler,
+		},
+		{
+			MethodName: "ReadAccessLog",
+			Handler:    _Agent_ReadAccessLog_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

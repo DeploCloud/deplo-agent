@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+// What a container may reach: mail out of the server, the host itself, and a check of what it reaches now.
+package deplo.agent.v1;
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+message ApplyHostFirewallRequest {
+  // Refuse TCP port 25 out of every container but those of the teams ApplyTeamSmtp opens.
+  bool block_smtp = 1;
+  // Refuse a container any new connection to the host itself and to link-local addresses (cloud metadata).
+  bool guard_host = 2;
+}
+
+message ApplyHostFirewallResponse {}
+
+message ApplyTeamSmtpRequest {
+  string team_id = 1;
+  // Port 25 out of the team's containers is open; false closes it again.
+  bool open = 2;
+  // Every network of the team on this server; the private networks of its stacks follow.
+  repeated string networks = 3;
+}
+
+message ApplyTeamSmtpResponse {
+  // Networks not on this server yet: the rule takes them in once a deploy creates them.
+  repeated string missing_networks = 1;
+}
+
+message AuditHostReachRequest {
+  // The tenant network to check from; empty uses a network made for the check and removed after it.
+  string network = 1;
+}
+
+message AuditHostReachResponse {
+  repeated ReachProbe probes = 1;
+  // How many reachable probes are not expected: 0 is a pass.
+  int32 findings = 2;
+}
+
+// One address and port a container on the network tried.
+message ReachProbe {
+  // What it is: "host sshd", "proxy", "container deplo-x", "cloud metadata"...
+  string target = 1;
+  string address = 2;
+  int32 port = 3;
+  bool reachable = 4;
+  // Reachable on purpose: the proxy's 80 and 443, a port the host publishes to everyone.
+  bool expected = 5;
+}
