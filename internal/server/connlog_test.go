@@ -20,7 +20,11 @@ func TestConnIndex_attributesAFlowOutOfAContainerOnly(t *testing.T) {
 				netip.MustParseAddr("172.19.0.2"): {name: "/deplo-dns-cache", platform: true},
 			}
 	}
-	t.Cleanup(func() { loadConnIndex = was })
+	wasHost := connHostAddrs
+	connHostAddrs = func() map[netip.Addr]bool {
+		return map[netip.Addr]bool{netip.MustParseAddr("203.0.113.1"): true, netip.MustParseAddr("172.18.0.1"): true}
+	}
+	t.Cleanup(func() { loadConnIndex, connHostAddrs = was, wasHost })
 	ip := netip.MustParseAddr
 	now := time.UnixMilli(1765400000000)
 	x := &connIndex{}
@@ -36,6 +40,11 @@ func TestConnIndex_attributesAFlowOutOfAContainerOnly(t *testing.T) {
 		"to another container":   {Proto: 6, Src: ip("172.18.0.2"), Dst: ip("172.18.0.3")},
 		"to a port it publishes": {Proto: 6, Src: ip("172.18.0.2"), Dst: ip("203.0.113.1"), ReplySrc: ip("172.18.0.9")},
 		"from the platform":      {Proto: 17, Src: ip("172.19.0.2"), Dst: ip("1.1.1.1")},
+		"igmp from the gateway":  {Proto: 2, Src: ip("172.18.0.1"), Dst: ip("224.0.0.22")},
+		"to the host's address":  {Proto: 6, Src: ip("172.18.0.2"), Dst: ip("203.0.113.1"), DstPort: 22},
+		"to cloud metadata":      {Proto: 6, Src: ip("172.18.0.2"), Dst: ip("169.254.169.254"), DstPort: 80},
+		"to multicast":           {Proto: 17, Src: ip("172.18.0.2"), Dst: ip("ff02::fb"), DstPort: 5353},
+		"to broadcast":           {Proto: 17, Src: ip("172.18.0.2"), Dst: ip("255.255.255.255"), DstPort: 67},
 	} {
 		if _, ok := x.row(t.Context(), f, now); ok {
 			t.Fatalf("%s was logged", name)

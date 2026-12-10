@@ -107,7 +107,17 @@ type subnet struct {
 type connIndex struct {
 	subnets []subnet
 	byIP    map[netip.Addr]ctrInfo
+	host    map[netip.Addr]bool
 	at      time.Time
+}
+
+// connHostAddrs is every address of the host's own, bridge gateways included; a var so tests can hand one.
+var connHostAddrs = func() map[netip.Addr]bool {
+	m := map[netip.Addr]bool{}
+	for a := range hostAddrs() {
+		m[a.Unmap()] = true
+	}
+	return m
 }
 
 // load is a var so tests can hand the index a host.
@@ -187,11 +197,14 @@ func sliceTeam(parent string) string {
 	return team
 }
 
+var broadcast4 = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
 func (x *connIndex) refresh(ctx context.Context, force bool) {
 	if !force && time.Since(x.at) < 5*time.Second {
 		return
 	}
 	x.subnets, x.byIP = loadConnIndex(ctx)
+	x.host = connHostAddrs()
 	x.at = time.Now()
 }
 
@@ -211,6 +224,10 @@ func (x *connIndex) row(ctx context.Context, f conntrack.Flow, now time.Time) (c
 		x.refresh(ctx, true)
 	}
 	src, dst, back := f.Src.Unmap(), f.Dst.Unmap(), f.ReplySrc.Unmap()
+	// The host itself on a bridge, or a flow that never leaves the server (metadata, multicast, the host's own).
+	if x.host[src] || x.host[dst] || dst.IsMulticast() || dst.IsLinkLocalUnicast() || dst == broadcast4 {
+		return connRow{}, false
+	}
 	n := x.network(src)
 	if n == "" {
 		x.refresh(ctx, false)
