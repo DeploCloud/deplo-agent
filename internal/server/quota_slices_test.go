@@ -195,13 +195,15 @@ func TestTeamUsage_readsTheTeamAndItsChildren(t *testing.T) {
 	quotaHost(t)
 	dir := sliceDir(teamSlice(testTeam))
 	mustWrite(t, filepath.Join(dir, "cpu.stat"), "usage_usec 9000\nuser_usec 1\n")
-	mustWrite(t, filepath.Join(dir, "memory.current"), "536870912\n")
+	mustWrite(t, filepath.Join(dir, "memory.current"), "805306368\n")
+	mustWrite(t, filepath.Join(dir, "memory.stat"), "anon 400000000\nfile 400000000\ninactive_file 268435456\n")
 	mustWrite(t, filepath.Join(dir, "pids.current"), "128\n")
 	mustWrite(t, filepath.Join(dir, "memory.events"), "low 0\nhigh 0\nmax 40\noom 3\noom_kill 65\n")
 	mustWrite(t, filepath.Join(dir, "pids.events"), "max 58\n")
 	app := filepath.Join(dir, "deplo-t-"+testTeam+"-"+testApp+".slice")
 	mustWrite(t, filepath.Join(app, "memory.events"), "oom 0\noom_kill 65\n")
 	mustWrite(t, filepath.Join(app, "memory.current"), "300\n")
+	mustWrite(t, filepath.Join(app, "memory.stat"), "inactive_file 400\n")
 	mustWrite(t, filepath.Join(unitDir, teamSlice(testTeam)), "[Slice]\n")
 	mustWrite(t, filepath.Join(unitDir, childSlice(testTeam, testApp)), "[Slice]\n")
 
@@ -215,7 +217,8 @@ func TestTeamUsage_readsTheTeamAndItsChildren(t *testing.T) {
 		u.GetOom() != 3 || u.GetOomKill() != 65 || u.GetPidsMaxHits() != 58 || u.GetTraffic() != nil {
 		t.Fatalf("usage %v", u)
 	}
-	if len(u.GetWorkloads()) != 1 || u.GetWorkloads()[0].GetId() != testApp || u.GetWorkloads()[0].GetOomKill() != 65 {
+	// The page cache the kernel would drop is not in use: 768 MiB less 256 MiB, and never below zero.
+	if w := u.GetWorkloads(); len(w) != 1 || w[0].GetId() != testApp || w[0].GetOomKill() != 65 || w[0].GetMemoryBytes() != 0 {
 		t.Fatalf("workloads %v", u.GetWorkloads())
 	}
 	res, _ = s.TeamUsage(context.Background(), &pb.TeamUsageRequest{TeamIds: []string{"team_ffffffffffffffff"}})

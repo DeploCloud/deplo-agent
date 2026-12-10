@@ -277,7 +277,7 @@ func teamUsage(team string) *pb.TeamUsage {
 	}
 	u.Active = true
 	u.CpuUsageUsec = cgroupKey(dir, "cpu.stat", "usage_usec")
-	u.MemoryBytes = cgroupInt(dir, "memory.current")
+	u.MemoryBytes = memoryInUse(dir)
 	u.Pids = cgroupInt(dir, "pids.current")
 	u.Oom = cgroupKey(dir, "memory.events", "oom")
 	u.OomKill = cgroupKey(dir, "memory.events", "oom_kill")
@@ -292,11 +292,17 @@ func teamUsage(team string) *pb.TeamUsage {
 		u.Workloads = append(u.Workloads, &pb.WorkloadUsage{
 			Id:           id,
 			CpuUsageUsec: cgroupKey(d, "cpu.stat", "usage_usec"),
-			MemoryBytes:  cgroupInt(d, "memory.current"),
+			MemoryBytes:  memoryInUse(d),
 			OomKill:      cgroupKey(d, "memory.events", "oom_kill"),
 		})
 	}
 	return u
+}
+
+// memoryInUse leaves out the page cache the kernel drops before MemoryMax bites, as a container's stats do: a large
+// write would otherwise read as a full plan with nothing running.
+func memoryInUse(dir string) int64 {
+	return max(cgroupInt(dir, "memory.current")-cgroupKey(dir, "memory.stat", "inactive_file"), 0)
 }
 
 func cgroupInt(dir, file string) int64 {
