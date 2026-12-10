@@ -195,6 +195,8 @@ type Service struct {
 
 	bwOnce sync.Once
 	bw     *bandwidthState
+	// builds holds one build at a time per team with a quota, and its builder's idle stop.
+	builds teamBuilds
 }
 
 type stackLock struct {

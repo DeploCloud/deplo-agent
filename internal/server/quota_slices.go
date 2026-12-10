@@ -208,13 +208,14 @@ func teamUnitFiles(team string) []string {
 	return out
 }
 
-// RemoveTeamQuota lifts the team's limits live, so its running containers keep running, and removes its files. The
-// slices themselves go once nothing runs in them.
+// RemoveTeamQuota lifts the team's limits live, so its running containers keep running, and removes its files and
+// builder. The slices themselves go once nothing runs in them.
 func (s *Service) RemoveTeamQuota(ctx context.Context, req *pb.RemoveTeamQuotaRequest) (*pb.RemoveTeamQuotaResponse, error) {
 	team := req.GetTeamId()
 	if err := validQuotaID("team", team); err != nil {
 		return nil, err
 	}
+	s.removeTeamBuilder(ctx, team)
 	quotaMu.Lock()
 	defer quotaMu.Unlock()
 	files := teamUnitFiles(team)

@@ -150,6 +150,7 @@ func TestApplyTeamQuota_refusesAnIDThatIsNotDeplos(t *testing.T) {
 
 func TestRemoveTeamQuota_liftsTheLimitsLiveAndRemovesTheFiles(t *testing.T) {
 	calls := quotaHost(t)
+	docker := dockerOnPath(t, "exit 0")
 	s := New(t.TempDir(), t.TempDir(), "/", "")
 	if _, err := s.ApplyTeamQuota(t.Context(), &pb.ApplyTeamQuotaRequest{TeamId: testTeam, CpuMilli: 1000,
 		Workloads: []*pb.WorkloadSlice{{Id: testApp, Priority: pb.WorkloadPriority_WORKLOAD_PRIORITY_LOW}}}); err != nil {
@@ -174,6 +175,10 @@ func TestRemoveTeamQuota_liftsTheLimitsLiveAndRemovesTheFiles(t *testing.T) {
 	}
 	if slices.ContainsFunc(*calls, func(c string) bool { return strings.HasPrefix(c, "stop") }) {
 		t.Fatal("stopping the slice would kill the team's running Apps")
+	}
+	if got := strings.Join(docker(), "\n"); !strings.Contains(got, "rm -f deplo-builder-"+testTeam) ||
+		!strings.Contains(got, "volume rm -f deplo-builder-"+testTeam) {
+		t.Fatalf("the team's builder stays: %s", got)
 	}
 }
 
