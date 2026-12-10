@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,6 +192,9 @@ type Service struct {
 
 	restartOnce sync.Once
 	rw          *restartWatcher
+
+	bwOnce sync.Once
+	bw     *bandwidthState
 }
 
 type stackLock struct {
@@ -250,12 +254,15 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 func (s *Service) Hello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloResponse, error) {
 	s.noteAnswered()
 	version, available := dockercli.Server(ctx)
+	disk, why := diskQuota()
 	return &pb.HelloResponse{
 		ContractVersion: pb.ContractVersion_CONTRACT_VERSION_V1,
 		AgentVersion:    AgentVersion,
 		DockerAvailable: available,
 		DockerVersion:   version,
-		Capabilities:    Capabilities,
+		Capabilities:    append(slices.Clip(Capabilities), quotaCapabilities(ctx)...),
+		DiskQuota:       disk,
+		DiskQuotaReason: why,
 		TraefikRunning:  available && dockercli.TraefikRunning(ctx),
 		HostArch:        runtime.GOARCH,
 		PublicAddresses: hostinfo.PublicAddresses(),

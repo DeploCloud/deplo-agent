@@ -134,6 +134,7 @@ func main() {
 	}
 	svc.SetAgentDir(*agentDir)
 	go svc.TakePriority(context.Background())
+	go svc.StartQuota(context.Background())
 	go svc.SweepStorePartials()
 	server.SweepStagedUpdates() // before serving, so it never races a SelfUpdate's own download
 	svc.SettlePanel()

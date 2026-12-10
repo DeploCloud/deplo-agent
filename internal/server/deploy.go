@@ -129,6 +129,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		if warning != "" {
 			e.log("warn", warning)
 		}
+		s.bandwidth().kick()
 	}
 	dropAuth, err := writeDockerConfig(req)
 	if err != nil {
