@@ -122,6 +122,11 @@ const (
 	Agent_CaptureScreenshot_FullMethodName     = "/deplo.agent.v1.Agent/CaptureScreenshot"
 	Agent_ProveAddresses_FullMethodName        = "/deplo.agent.v1.Agent/ProveAddresses"
 	Agent_ClaimServer_FullMethodName           = "/deplo.agent.v1.Agent/ClaimServer"
+	Agent_ApplyTeamQuota_FullMethodName        = "/deplo.agent.v1.Agent/ApplyTeamQuota"
+	Agent_RemoveTeamQuota_FullMethodName       = "/deplo.agent.v1.Agent/RemoveTeamQuota"
+	Agent_TeamUsage_FullMethodName             = "/deplo.agent.v1.Agent/TeamUsage"
+	Agent_ApplyTeamBandwidth_FullMethodName    = "/deplo.agent.v1.Agent/ApplyTeamBandwidth"
+	Agent_RemoveTeamBandwidth_FullMethodName   = "/deplo.agent.v1.Agent/RemoveTeamBandwidth"
 )
 
 // AgentClient is the client API for Agent service.
@@ -430,6 +435,17 @@ type AgentClient interface {
 	// Which Deplo this server belongs to now (ADR-0050): the agent sets aside what another Deplo left
 	// and restarts to load only this one's state. Advertised as `panel.claim`.
 	ClaimServer(ctx context.Context, in *ClaimServerRequest, opts ...grpc.CallOption) (*ClaimServerResponse, error)
+	// A team's quota as a systemd slice with its App and database slices (deplo ADR-0057), written to
+	// /etc/systemd/system and applied live. Advertised as `quota.team-slice`.
+	ApplyTeamQuota(ctx context.Context, in *ApplyTeamQuotaRequest, opts ...grpc.CallOption) (*ApplyTeamQuotaResponse, error)
+	// Lifts the team's limits live and removes its unit files and its builder.
+	RemoveTeamQuota(ctx context.Context, in *RemoveTeamQuotaRequest, opts ...grpc.CallOption) (*RemoveTeamQuotaResponse, error)
+	// What each team uses now, read from its slice, and its traffic counters.
+	TeamUsage(ctx context.Context, in *TeamUsageRequest, opts ...grpc.CallOption) (*TeamUsageResponse, error)
+	// One bandwidth ceiling per team and direction across its networks, and its traffic counters,
+	// kept across a restart. Advertised as `quota.bandwidth`.
+	ApplyTeamBandwidth(ctx context.Context, in *ApplyTeamBandwidthRequest, opts ...grpc.CallOption) (*ApplyTeamBandwidthResponse, error)
+	RemoveTeamBandwidth(ctx context.Context, in *RemoveTeamBandwidthRequest, opts ...grpc.CallOption) (*RemoveTeamBandwidthResponse, error)
 }
 
 type agentClient struct {
@@ -1590,6 +1606,56 @@ func (c *agentClient) ClaimServer(ctx context.Context, in *ClaimServerRequest, o
 	return out, nil
 }
 
+func (c *agentClient) ApplyTeamQuota(ctx context.Context, in *ApplyTeamQuotaRequest, opts ...grpc.CallOption) (*ApplyTeamQuotaResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyTeamQuotaResponse)
+	err := c.cc.Invoke(ctx, Agent_ApplyTeamQuota_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) RemoveTeamQuota(ctx context.Context, in *RemoveTeamQuotaRequest, opts ...grpc.CallOption) (*RemoveTeamQuotaResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveTeamQuotaResponse)
+	err := c.cc.Invoke(ctx, Agent_RemoveTeamQuota_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) TeamUsage(ctx context.Context, in *TeamUsageRequest, opts ...grpc.CallOption) (*TeamUsageResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TeamUsageResponse)
+	err := c.cc.Invoke(ctx, Agent_TeamUsage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) ApplyTeamBandwidth(ctx context.Context, in *ApplyTeamBandwidthRequest, opts ...grpc.CallOption) (*ApplyTeamBandwidthResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyTeamBandwidthResponse)
+	err := c.cc.Invoke(ctx, Agent_ApplyTeamBandwidth_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentClient) RemoveTeamBandwidth(ctx context.Context, in *RemoveTeamBandwidthRequest, opts ...grpc.CallOption) (*RemoveTeamBandwidthResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveTeamBandwidthResponse)
+	err := c.cc.Invoke(ctx, Agent_RemoveTeamBandwidth_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentServer is the server API for Agent service.
 // All implementations must embed UnimplementedAgentServer
 // for forward compatibility.
@@ -1896,6 +1962,17 @@ type AgentServer interface {
 	// Which Deplo this server belongs to now (ADR-0050): the agent sets aside what another Deplo left
 	// and restarts to load only this one's state. Advertised as `panel.claim`.
 	ClaimServer(context.Context, *ClaimServerRequest) (*ClaimServerResponse, error)
+	// A team's quota as a systemd slice with its App and database slices (deplo ADR-0057), written to
+	// /etc/systemd/system and applied live. Advertised as `quota.team-slice`.
+	ApplyTeamQuota(context.Context, *ApplyTeamQuotaRequest) (*ApplyTeamQuotaResponse, error)
+	// Lifts the team's limits live and removes its unit files and its builder.
+	RemoveTeamQuota(context.Context, *RemoveTeamQuotaRequest) (*RemoveTeamQuotaResponse, error)
+	// What each team uses now, read from its slice, and its traffic counters.
+	TeamUsage(context.Context, *TeamUsageRequest) (*TeamUsageResponse, error)
+	// One bandwidth ceiling per team and direction across its networks, and its traffic counters,
+	// kept across a restart. Advertised as `quota.bandwidth`.
+	ApplyTeamBandwidth(context.Context, *ApplyTeamBandwidthRequest) (*ApplyTeamBandwidthResponse, error)
+	RemoveTeamBandwidth(context.Context, *RemoveTeamBandwidthRequest) (*RemoveTeamBandwidthResponse, error)
 	mustEmbedUnimplementedAgentServer()
 }
 
@@ -2205,6 +2282,21 @@ func (UnimplementedAgentServer) ProveAddresses(context.Context, *ProveAddressesR
 }
 func (UnimplementedAgentServer) ClaimServer(context.Context, *ClaimServerRequest) (*ClaimServerResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ClaimServer not implemented")
+}
+func (UnimplementedAgentServer) ApplyTeamQuota(context.Context, *ApplyTeamQuotaRequest) (*ApplyTeamQuotaResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplyTeamQuota not implemented")
+}
+func (UnimplementedAgentServer) RemoveTeamQuota(context.Context, *RemoveTeamQuotaRequest) (*RemoveTeamQuotaResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveTeamQuota not implemented")
+}
+func (UnimplementedAgentServer) TeamUsage(context.Context, *TeamUsageRequest) (*TeamUsageResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TeamUsage not implemented")
+}
+func (UnimplementedAgentServer) ApplyTeamBandwidth(context.Context, *ApplyTeamBandwidthRequest) (*ApplyTeamBandwidthResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplyTeamBandwidth not implemented")
+}
+func (UnimplementedAgentServer) RemoveTeamBandwidth(context.Context, *RemoveTeamBandwidthRequest) (*RemoveTeamBandwidthResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveTeamBandwidth not implemented")
 }
 func (UnimplementedAgentServer) mustEmbedUnimplementedAgentServer() {}
 func (UnimplementedAgentServer) testEmbeddedByValue()               {}
@@ -3841,6 +3933,96 @@ func _Agent_ClaimServer_Handler(srv interface{}, ctx context.Context, dec func(i
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Agent_ApplyTeamQuota_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyTeamQuotaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).ApplyTeamQuota(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_ApplyTeamQuota_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).ApplyTeamQuota(ctx, req.(*ApplyTeamQuotaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_RemoveTeamQuota_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveTeamQuotaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).RemoveTeamQuota(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_RemoveTeamQuota_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).RemoveTeamQuota(ctx, req.(*RemoveTeamQuotaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_TeamUsage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TeamUsageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).TeamUsage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_TeamUsage_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).TeamUsage(ctx, req.(*TeamUsageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_ApplyTeamBandwidth_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyTeamBandwidthRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).ApplyTeamBandwidth(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_ApplyTeamBandwidth_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).ApplyTeamBandwidth(ctx, req.(*ApplyTeamBandwidthRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Agent_RemoveTeamBandwidth_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveTeamBandwidthRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).RemoveTeamBandwidth(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_RemoveTeamBandwidth_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).RemoveTeamBandwidth(ctx, req.(*RemoveTeamBandwidthRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Agent_ServiceDesc is the grpc.ServiceDesc for Agent service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -4159,6 +4341,26 @@ var Agent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ClaimServer",
 			Handler:    _Agent_ClaimServer_Handler,
+		},
+		{
+			MethodName: "ApplyTeamQuota",
+			Handler:    _Agent_ApplyTeamQuota_Handler,
+		},
+		{
+			MethodName: "RemoveTeamQuota",
+			Handler:    _Agent_RemoveTeamQuota_Handler,
+		},
+		{
+			MethodName: "TeamUsage",
+			Handler:    _Agent_TeamUsage_Handler,
+		},
+		{
+			MethodName: "ApplyTeamBandwidth",
+			Handler:    _Agent_ApplyTeamBandwidth_Handler,
+		},
+		{
+			MethodName: "RemoveTeamBandwidth",
+			Handler:    _Agent_RemoveTeamBandwidth_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

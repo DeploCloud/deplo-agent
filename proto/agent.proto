@@ -22,6 +22,7 @@ import "identity.proto";
 import "images.proto";
 import "logs.proto";
 import "metrics.proto";
+import "quota.proto";
 import "self_update.proto";
 import "stack.proto";
 import "volumes.proto";
@@ -468,4 +469,16 @@ service Agent {
   // Which Deplo this server belongs to now (ADR-0050): the agent sets aside what another Deplo left
   // and restarts to load only this one's state. Advertised as `panel.claim`.
   rpc ClaimServer(ClaimServerRequest) returns (ClaimServerResponse);
+
+  // A team's quota as a systemd slice with its App and database slices (deplo ADR-0057), written to
+  // /etc/systemd/system and applied live. Advertised as `quota.team-slice`.
+  rpc ApplyTeamQuota(ApplyTeamQuotaRequest) returns (ApplyTeamQuotaResponse);
+  // Lifts the team's limits live and removes its unit files and its builder.
+  rpc RemoveTeamQuota(RemoveTeamQuotaRequest) returns (RemoveTeamQuotaResponse);
+  // What each team uses now, read from its slice, and its traffic counters.
+  rpc TeamUsage(TeamUsageRequest) returns (TeamUsageResponse);
+  // One bandwidth ceiling per team and direction across its networks, and its traffic counters,
+  // kept across a restart. Advertised as `quota.bandwidth`.
+  rpc ApplyTeamBandwidth(ApplyTeamBandwidthRequest) returns (ApplyTeamBandwidthResponse);
+  rpc RemoveTeamBandwidth(RemoveTeamBandwidthRequest) returns (RemoveTeamBandwidthResponse);
 }
