@@ -267,12 +267,13 @@ func (s *Service) Hello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloRes
 	s.noteAnswered()
 	version, available := dockercli.Server(ctx)
 	disk, why := diskQuota()
+	caps := append(slices.Clip(Capabilities), quotaCapabilities(ctx)...)
 	return &pb.HelloResponse{
 		ContractVersion: pb.ContractVersion_CONTRACT_VERSION_V1,
 		AgentVersion:    AgentVersion,
 		DockerAvailable: available,
 		DockerVersion:   version,
-		Capabilities:    append(slices.Clip(Capabilities), quotaCapabilities(ctx)...),
+		Capabilities:    append(caps, s.hostCapabilities(ctx, version)...),
 		DiskQuota:       disk,
 		DiskQuotaReason: why,
 		TraefikRunning:  available && dockercli.TraefikRunning(ctx),
