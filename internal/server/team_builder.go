@@ -162,9 +162,11 @@ func startTeamBuilder(ctx context.Context, team string, env []string) error {
 }
 
 // teamBuilderRunArgs starts the builder in the slice by NAME (an absolute path is for BuildKit's own cgroups).
+// A hosting daemon's no-new-privileges would reach every RUN step through BuildKit, so sudo in a Dockerfile failed.
 func teamBuilderRunArgs(team, slice string, remapped bool) []string {
 	name := teamBuilderName(team)
-	return slices.Concat([]string{"run", "-d", "--name", name, "--privileged"}, hostUserns(remapped),
+	return slices.Concat([]string{"run", "-d", "--name", name, "--privileged", "--security-opt", "no-new-privileges=false"},
+		hostUserns(remapped),
 		[]string{"--cgroup-parent=" + slice, "-v", name + ":/var/lib/buildkit", "--label", teamBuilderLabel + "=" + team, teamBuilderImage})
 }
 

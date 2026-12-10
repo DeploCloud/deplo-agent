@@ -53,7 +53,7 @@ func TestStreamBuild_aTeamWithAQuotaBuildsInItsOwnBuilder(t *testing.T) {
 	name := "deplo-builder-" + testTeam
 	log := strings.Join(docker(), "\n")
 	for _, want := range []string{
-		"run -d --name " + name + " --privileged --cgroup-parent=" + slice + " -v " + name + ":/var/lib/buildkit --label deplo.team-builder=" + testTeam + " " + teamBuilderImage,
+		"run -d --name " + name + " --privileged --security-opt no-new-privileges=false --cgroup-parent=" + slice + " -v " + name + ":/var/lib/buildkit --label deplo.team-builder=" + testTeam + " " + teamBuilderImage,
 		name + " buildctl debug workers",
 		"buildx create --name " + name + " --driver remote docker-container://" + name,
 		"buildx build --builder " + name + " -f Dockerfile -t deplo/web:1 --load .",

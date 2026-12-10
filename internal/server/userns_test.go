@@ -92,6 +92,9 @@ func TestHostUserns_onlyWhereTheHostsRootIsNeeded(t *testing.T) {
 		if !strings.Contains(builder, "--privileged") || strings.Contains(builder, "--userns=host") != remapped {
 			t.Errorf("remapped %v: team builder %s", remapped, builder)
 		}
+		if !strings.Contains(builder, "--security-opt no-new-privileges=false") {
+			t.Errorf("a Dockerfile's sudo fails in the team builder: %s", builder)
+		}
 		if c := strings.Join(captureRunArgs("/usr/local/bin/deplo-agent", "/x/egress.sock"), " "); strings.Contains(c, "--userns") {
 			t.Errorf("the screenshot browser leaves the remap: %s", c)
 		}
