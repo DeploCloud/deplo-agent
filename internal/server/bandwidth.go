@@ -53,17 +53,16 @@ type bandwidthRule struct {
 }
 
 type bandwidthState struct {
+	reapplier
 	mu    sync.Mutex
 	path  string
 	rules map[string]bandwidthRule
-	kicks chan struct{}
-	loop  sync.Once
 }
 
 func (s *Service) bandwidth() *bandwidthState {
 	s.bwOnce.Do(func() {
-		b := &bandwidthState{path: filepath.Join(s.dataBase, "quota", "bandwidth.json"), rules: map[string]bandwidthRule{},
-			kicks: make(chan struct{}, 1)}
+		b := &bandwidthState{reapplier: newReapplier(), path: filepath.Join(s.dataBase, "quota", "bandwidth.json"),
+			rules: map[string]bandwidthRule{}}
 		if raw, err := os.ReadFile(b.path); err == nil {
 			_ = json.Unmarshal(raw, &b.rules)
 		}
@@ -90,34 +89,10 @@ func (b *bandwidthState) save() error {
 	return atomicfile.Write(b.path, raw, 0o600)
 }
 
-// kick re-reads the team's bridges soon: a deploy may have just made one.
-func (b *bandwidthState) kick() {
-	select {
-	case b.kicks <- struct{}{}:
-	default:
-	}
-}
-
 // keepApplied applies the rules again every minute and on a kick: it follows a new network, a proxy that came back
 // with another address and a reboot, which empties the kernel's table.
 func (b *bandwidthState) keepApplied(ctx context.Context) {
-	b.loop.Do(func() {
-		go func() {
-			tick := time.NewTicker(bandwidthEvery)
-			defer tick.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-tick.C:
-				case <-b.kicks:
-				}
-				if err := b.apply(ctx); err != nil {
-					log.Printf("deplo-agent: bandwidth rules: %v", err)
-				}
-			}
-		}()
-	})
+	b.keep(ctx, bandwidthEvery, "bandwidth rules", b.apply)
 }
 
 // StartQuota puts back what a restart lost: the bandwidth rules, and no team builder left running.
