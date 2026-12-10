@@ -242,7 +242,11 @@ func (x *connIndex) row(ctx context.Context, f conntrack.Flow, now time.Time) (c
 	c, known := x.byIP[src]
 	if !known {
 		x.refresh(ctx, false)
-		c = x.byIP[src]
+		c, known = x.byIP[src]
+	}
+	// An unnamed container on Docker's default network is one of the server agent's short-lived helpers.
+	if !known && n == "bridge" {
+		return connRow{}, false
 	}
 	if c.platform {
 		return connRow{}, false

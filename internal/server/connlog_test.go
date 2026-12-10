@@ -15,6 +15,7 @@ func TestConnIndex_attributesAFlowOutOfAContainerOnly(t *testing.T) {
 		return []subnet{
 				{netip.MustParsePrefix("172.18.0.0/16"), "deplo-env-a"},
 				{netip.MustParsePrefix("172.19.0.0/16"), "proxy_default"},
+				{netip.MustParsePrefix("172.17.0.0/16"), "bridge"},
 			}, map[netip.Addr]ctrInfo{
 				netip.MustParseAddr("172.18.0.2"): {name: "/deplo-web", app: testApp, slug: "web", team: testTeam},
 				netip.MustParseAddr("172.19.0.2"): {name: "/deplo-dns-cache", platform: true},
@@ -44,6 +45,7 @@ func TestConnIndex_attributesAFlowOutOfAContainerOnly(t *testing.T) {
 		"to the host's address":  {Proto: 6, Src: ip("172.18.0.2"), Dst: ip("203.0.113.1"), DstPort: 22},
 		"to cloud metadata":      {Proto: 6, Src: ip("172.18.0.2"), Dst: ip("169.254.169.254"), DstPort: 80},
 		"to multicast":           {Proto: 17, Src: ip("172.18.0.2"), Dst: ip("ff02::fb"), DstPort: 5353},
+		"a helper on the bridge": {Proto: 6, Src: ip("172.17.0.5"), Dst: ip("198.51.100.7"), DstPort: 443},
 		"to broadcast":           {Proto: 17, Src: ip("172.18.0.2"), Dst: ip("255.255.255.255"), DstPort: 67},
 	} {
 		if _, ok := x.row(t.Context(), f, now); ok {
