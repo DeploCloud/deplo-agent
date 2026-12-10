@@ -126,7 +126,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		return
 	}
 	if !req.GetBuildOnly() && !req.GetCheckoutOnly() && !readsCompose(req) {
-		warning, err := ensureTenantNetworkWarned(ctx, req.GetNetwork())
+		warning, err := s.ensureTenantNetworkWarned(ctx, req.GetNetwork())
 		if err != nil {
 			e.result(false, "ensure network: "+err.Error(), "")
 			return

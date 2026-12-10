@@ -389,12 +389,12 @@ func resetImageExportProbe() {
 	imageExportKnown, imageExportOK = false, false
 }
 
-// EnsureNetwork creates the named external network if it is missing.
-func EnsureNetwork(ctx context.Context, name string) error {
+// EnsureNetwork creates the named external network if it is missing, with opts before its name.
+func EnsureNetwork(ctx context.Context, name string, opts ...string) error {
 	if res, err := Run(ctx, 10*time.Second, "network", "inspect", name); err == nil && res.Code == 0 {
 		return nil
 	}
-	res, err := Run(ctx, 15*time.Second, "network", "create", name)
+	res, err := Run(ctx, 15*time.Second, append(append([]string{"network", "create"}, opts...), name)...)
 	if err != nil {
 		return err
 	}

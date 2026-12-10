@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -196,8 +197,12 @@ type Service struct {
 	bwOnce sync.Once
 	bw     *bandwidthState
 	// Dedicated addresses, network egress, the container firewall and the server logs (DEP-282..287).
-	fwOnce sync.Once
-	fw     *firewallState
+	addrOnce   sync.Once
+	addrs      *addressState
+	egressOnce sync.Once
+	egress     *egressState
+	fwOnce     sync.Once
+	fw         *firewallState
 	// builds holds one build at a time per team with a quota, and its builder's idle stop.
 	builds teamBuilds
 }
@@ -500,8 +505,18 @@ func (s *Service) CheckPort(ctx context.Context, req *pb.CheckPortRequest) (*pb.
 			Reason:    fmt.Sprintf("port %d is out of range (1-65535)", port),
 		}, nil
 	}
-	addr := net.JoinHostPort("0.0.0.0", strconv.Itoa(int(port)))
-	ln, err := net.Listen("tcp", addr)
+	host := "0.0.0.0"
+	if a := req.GetAddress(); a != "" {
+		ip, err := netip.ParseAddr(a)
+		if err != nil || ip.Zone() != "" {
+			return &pb.CheckPortResponse{Reason: fmt.Sprintf("%q is not an address", a)}, nil
+		}
+		if _, ok := hostAddrs()[ip.Unmap()]; !ok {
+			return &pb.CheckPortResponse{Reason: fmt.Sprintf("%s is not an address of this server", ip)}, nil
+		}
+		host = ip.Unmap().String()
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		return &pb.CheckPortResponse{
 			Available: false,
