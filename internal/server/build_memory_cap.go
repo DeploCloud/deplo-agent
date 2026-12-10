@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -45,8 +46,10 @@ var buildMemCap struct {
 	// Tighter caps builds asked for; the watcher applies the lowest while any runs.
 	tighter []int64
 	limit   atomic.Int64
-	stop    chan struct{}
-	done    chan struct{}
+	// The swap a developer-mode build may use; -1 leaves a step's own.
+	swap atomic.Int64
+	stop chan struct{}
+	done chan struct{}
 }
 
 var memCapUnavailable sync.Once
@@ -55,12 +58,13 @@ var memCapUnavailable sync.Once
 // memory and all its cores but one, until release; builds running at once share one watcher.
 // limit is 0 on a host whose layout it does not know (cgroup v1, another driver), which it logs once.
 func capBuildSteps() (limit int64, release func()) {
-	return capBuildStepsAt(0)
+	return capBuildStepsAt(0, -1)
 }
 
-// capBuildStepsAt is capBuildSteps with a tighter cap when max is below 75% of the host's memory.
+// capBuildStepsAt is capBuildSteps with a tighter cap when max is below 75% of the host's memory,
+// and steps held to swap bytes of swap unless it is negative (one developer-mode build at a time).
 // ponytail: steps cannot be told apart, so another build running meanwhile gets the tighter cap too.
-func capBuildStepsAt(max int64) (limit int64, release func()) {
+func capBuildStepsAt(max, swap int64) (limit int64, release func()) {
 	c := &buildMemCap
 	c.Lock()
 	defer c.Unlock()
@@ -77,10 +81,14 @@ func capBuildStepsAt(max int64) (limit int64, release func()) {
 			return 0, func() {}
 		}
 		c.limit.Store(limit)
+		c.swap.Store(-1)
 		c.stop, c.done = make(chan struct{}), make(chan struct{})
-		go watchBuildSteps(dir, &c.limit, stepCgroups(dir), c.stop, c.done)
+		go watchBuildSteps(dir, &c.limit, &c.swap, stepCgroups(dir), c.stop, c.done)
 	}
 	c.builds++
+	if swap >= 0 {
+		c.swap.Store(swap)
+	}
 	if max > 0 {
 		c.tighter = append(c.tighter, max)
 		relimitBuildSteps()
@@ -88,6 +96,9 @@ func capBuildStepsAt(max int64) (limit int64, release func()) {
 	return c.limit.Load(), func() {
 		c.Lock()
 		defer c.Unlock()
+		if swap >= 0 {
+			c.swap.Store(-1)
+		}
 		if max > 0 {
 			i := slices.Index(c.tighter, max)
 			c.tighter = slices.Delete(c.tighter, i, i+1)
@@ -129,8 +140,11 @@ func buildCapLayout(dir string) string {
 }
 
 // watchBuildSteps caps each step cgroup missing from seen, the ones already there being no build of this agent's.
-func watchBuildSteps(dir string, limit *atomic.Int64, seen map[string]bool, stop <-chan struct{}, done chan<- struct{}) {
+func watchBuildSteps(dir string, limit, swap *atomic.Int64, seen map[string]bool, stop <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
+	shielded := make(chan struct{})
+	go shieldHost(dir, limit, maps.Clone(seen), stop, shielded)
+	defer func() { <-shielded }()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -144,6 +158,9 @@ func watchBuildSteps(dir string, limit *atomic.Int64, seen map[string]bool, stop
 			if !seen[name] {
 				path := filepath.Join(dir, name)
 				_ = writeCgroupFile(filepath.Join(path, "memory.max"), strconv.FormatInt(limit.Load(), 10))
+				if s := swap.Load(); s >= 0 {
+					_ = writeCgroupFile(filepath.Join(path, "memory.swap.max"), strconv.FormatInt(s, 10))
+				}
 				_ = writeCgroupFile(filepath.Join(path, "memory.oom.group"), "1")
 				// Missing without the cpu controller: the memory cap still holds.
 				_ = writeCgroupFile(filepath.Join(path, "cpu.max"), buildStepCPUMax())
@@ -152,6 +169,79 @@ func watchBuildSteps(dir string, limit *atomic.Int64, seen map[string]bool, stop
 		}
 		seen = now
 	}
+}
+
+// shieldHost runs beside the watcher: each second the kernel is told to kill a step before anything
+// else, and a step past its share of the memory above the host's reserve yields it, to swap or by waiting.
+func shieldHost(dir string, limit *atomic.Int64, foreign map[string]bool, stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	marked := map[int]bool{}
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+		}
+		var steps []string
+		for name := range stepCgroups(dir) {
+			if !foreign[name] {
+				steps = append(steps, filepath.Join(dir, name))
+			}
+		}
+		avail, known := memAvailable()
+		next := map[int]bool{}
+		for _, path := range steps {
+			for _, pid := range cgroupPids(path) {
+				if !marked[pid] {
+					_ = writeCgroupFile(filepath.Join(procRoot, strconv.Itoa(pid), "oom_score_adj"), "1000")
+				}
+				next[pid] = true
+			}
+			if cur, err := readCgroupInt(filepath.Join(path, "memory.current")); err == nil && known {
+				headroom := int64(avail) - buildReserve(hostMemTotal())
+				_ = writeCgroupFile(filepath.Join(path, "memory.high"), stepHigh(cur, headroom, len(steps), limit.Load()))
+			}
+		}
+		marked = next
+	}
+}
+
+// The least a throttled step keeps: below it the build only waits.
+const minStepHigh int64 = 256 << 20
+
+// buildReserve is the memory a build leaves to everything else on the host.
+func buildReserve(total int64) int64 {
+	return max(total/10, 1<<30)
+}
+
+// stepHigh is a step's memory.high: what it holds now plus its share of the headroom above the reserve.
+func stepHigh(current, headroom int64, steps int, limit int64) string {
+	high := current + headroom/int64(max(steps, 1))
+	if high >= limit {
+		return "max"
+	}
+	return strconv.FormatInt(max(high, minStepHigh), 10)
+}
+
+func cgroupPids(path string) []int {
+	b, _ := os.ReadFile(filepath.Join(path, "cgroup.procs"))
+	var out []int
+	for _, f := range strings.Fields(string(b)) {
+		if pid, err := strconv.Atoi(f); err == nil {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+func readCgroupInt(path string) (int64, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
 }
 
 func stepCgroups(dir string) map[string]bool {

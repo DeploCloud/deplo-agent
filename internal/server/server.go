@@ -232,6 +232,7 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 	sweepInventoryDirs(buildTmpDir)
 	sweepInventoryDirs(filepath.Join(dataBase, "inventory"))
 	unpaused := sweepBackupHolds(filepath.Join(dataBase, "backup-holds"))
+	removeBuildSwap(filepath.Join(dataBase, buildSwapName)) // a build the agent did not see to its end
 	s := &Service{
 		unpausedAtStart: unpaused,
 		stackDir:        stackDir,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	stdlog "log"
 	"os"
 	"strconv"
 	"strings"
@@ -21,9 +22,10 @@ import (
 const (
 	controlPlaneRepo     = "https://github.com/DeploCloud/deplo"
 	controlPlaneDevImage = "deplo-dev"
-	// The most one step of the build may use, and the least this host needs free to start it:
-	// Deplo's `next build` was measured to need more than 4 GB.
+	// What the build may use, RAM and swap together: Deplo's `next build` was measured to need more than 4 GB.
 	devBuildMemory int64 = 5 << 30
+	// Below this much RAM the build would spend its time in swap.
+	devBuildMinRAM int64 = 2 << 30
 )
 
 var devBuildRunning sync.Mutex
@@ -39,29 +41,69 @@ func (s *Service) updateControlPlaneFromCommit(ctx context.Context, hint, versio
 	if failure != "" {
 		return &pb.UpdateControlPlaneResponse{Ok: false, Error: failure}, nil
 	}
-	if free, ok := memFree(); ok && free < uint64(devBuildMemory) {
-		return &pb.UpdateControlPlaneResponse{Ok: false, Error: fmt.Sprintf(
-			"Building Deplo needs %s of free memory, and this server has %s currently.", gib(uint64(devBuildMemory)), gib(free))}, nil
-	}
 	if !devBuildRunning.TryLock() {
 		return &pb.UpdateControlPlaneResponse{Ok: false, Error: "Deplo is already being built on this server."}, nil
 	}
+	ram, swap, swapFile, failure := s.devBuildMemory()
+	if failure != "" {
+		devBuildRunning.Unlock()
+		return &pb.UpdateControlPlaneResponse{Ok: false, Error: failure}, nil
+	}
 	log, err := os.OpenFile(controlPlaneUpdateLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
+		removeBuildSwap(swapFile)
 		devBuildRunning.Unlock()
 		return &pb.UpdateControlPlaneResponse{Ok: false, Error: fmt.Sprintf("could not open %s: %v", controlPlaneUpdateLog, err)}, nil
 	}
 	go func() {
 		defer devBuildRunning.Unlock()
+		defer removeBuildSwap(swapFile)
 		defer log.Close()
-		if err := s.buildAndInstall(context.Background(), dir, version, commit, log); err != nil {
+		if err := s.buildAndInstall(context.Background(), dir, version, commit, ram, swap, log); err != nil {
 			fmt.Fprintf(log, "[deplo] %v\n", err)
 		}
 	}()
 	return &pb.UpdateControlPlaneResponse{Ok: true, LogPath: controlPlaneUpdateLog}, nil
 }
 
-func (s *Service) buildAndInstall(ctx context.Context, dir, version, commit string, log io.Writer) error {
+// devBuildMemory is the RAM and swap the build may use, adding a swap file for what the host lacks,
+// or why it cannot run; on a host it cannot read, the 5 GB cap alone, as before.
+func (s *Service) devBuildMemory() (ram, swap int64, swapFile, failure string) {
+	avail, swapFree, ok := memAndSwapFree()
+	if !ok {
+		return devBuildMemory, -1, "", ""
+	}
+	ram, swap, add, failure := devBuildBudget(hostMemTotal(), avail, swapFree, buildCapLayout(buildStepCgroupDir) == "")
+	if failure != "" || add == 0 {
+		return ram, swap, "", failure
+	}
+	swapFile, err := addBuildSwap(s.dataBase, add)
+	if err != nil {
+		return 0, 0, "", fmt.Sprintf("This server has %s of free memory, so building Deplo needs %s of temporary swap, which could not be added: %v.",
+			gib(avail), gib(add), err)
+	}
+	stdlog.Printf("deplo-agent: building Deplo with %s of memory and %s of swap (%s added)", gib(ram), gib(swap), gib(add))
+	return ram, swap, swapFile, ""
+}
+
+// devBuildBudget splits the build's memory between the RAM above the host's reserve and swap, and
+// names the swap still to add; capped is false where no cgroup would hold the build to its share.
+func devBuildBudget(total, avail, swapFree int64, capped bool) (ram, swap, add int64, failure string) {
+	reserve := buildReserve(total)
+	least := devBuildMinRAM
+	if !capped {
+		least = devBuildMemory
+	}
+	ram = min(avail-reserve, devBuildMemory)
+	if ram < least {
+		return 0, 0, 0, fmt.Sprintf("Building Deplo needs %s of free memory, %s of it left to the apps, and this server has %s free right now.",
+			gib(least+reserve), gib(reserve), gib(avail))
+	}
+	swap = devBuildMemory - ram
+	return ram, swap, max(swap-swapFree, 0), ""
+}
+
+func (s *Service) buildAndInstall(ctx context.Context, dir, version, commit string, ram, swap int64, log io.Writer) error {
 	short := commit[:7]
 	fmt.Fprintf(log, "[deplo] building Deplo from commit %s\n", short)
 	src, err := os.MkdirTemp(s.buildTmpDir, "deplo-self-")
@@ -82,7 +124,10 @@ func (s *Service) buildAndInstall(ctx context.Context, dir, version, commit stri
 
 	image := controlPlaneDevImage + ":" + commit[:12]
 	args := []string{"build", "-t", image, "--build-arg", "DEPLO_COMMIT=" + commit, "--build-arg", "DEPLO_DEV_BUILD=1", src}
-	limit, release := capBuildStepsAt(devBuildMemory)
+	limit, release := capBuildStepsAt(ram, swap)
+	if limit > 0 {
+		limit += max(swap, 0)
+	}
 	tail := &lineTail{max: 200}
 	code, err := dockercli.StreamEnv(ctx, buildTimeout, func(l string) { tail.add(l); fmt.Fprintln(log, l) },
 		[]string{"DOCKER_BUILDKIT=1"}, args...)
@@ -117,33 +162,31 @@ func removeOldDevImages(ctx context.Context) {
 	}
 }
 
-// memFree is the memory a build can take on this host, swap included.
-func memFree() (uint64, bool) {
+// memAndSwapFree is the memory free for a build on this host right now, and the swap free beside it.
+func memAndSwapFree() (avail, swap int64, ok bool) {
 	b, err := os.ReadFile(procMeminfo)
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
-	var avail, swap uint64
-	var found bool
 	for _, l := range strings.Split(string(b), "\n") {
 		f := strings.Fields(l)
 		if len(f) < 2 {
 			continue
 		}
-		kb, err := strconv.ParseUint(f[1], 10, 64)
+		kb, err := strconv.ParseInt(f[1], 10, 64)
 		if err != nil {
 			continue
 		}
 		switch f[0] {
 		case "MemAvailable:":
-			avail, found = kb<<10, true
+			avail, ok = kb<<10, true
 		case "SwapFree:":
 			swap = kb << 10
 		}
 	}
-	return avail + swap, found
+	return avail, swap, ok
 }
 
-func gib(b uint64) string {
+func gib(b int64) string {
 	return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
 }
