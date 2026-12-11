@@ -201,3 +201,73 @@ func loadPairForTest(certFile, keyFile string) (any, error) {
 	}
 	return key, nil
 }
+
+func seedPair(t *testing.T, dir string, caCert *x509.Certificate, caKey ed25519.PrivateKey, serial int64) (certPEM, keyPEM []byte) {
+	t.Helper()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	csrDER, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "deplo-agent"}}, priv)
+	certPEM = signLeaf(t, caCert, caKey, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})), serial)
+	keyDER, _ := x509.MarshalPKCS8PrivateKey(priv)
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	return certPEM, keyPEM
+}
+
+// A renewal that cannot write every file (a full disk) changes neither the files nor the pair served.
+func TestCertRenewal_failedPersistChangesNothing(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile, caFile := filepath.Join(dir, "agent.crt"), filepath.Join(dir, "agent.key"), filepath.Join(dir, "ca.crt")
+	caCert, caKey, caPem := mkCA(t)
+	certPEM, keyPEM := seedPair(t, dir, caCert, caKey, 100)
+	for p, b := range map[string][]byte{caFile: caPem, certFile: certPEM, keyFile: keyPEM} {
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cm, err := NewCertManager(certFile, keyFile, caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.caFile = filepath.Join(dir, "gone", "ca.crt")
+	svc := New(dir, dir, dir, dir)
+	svc.EnableCertRenewal(cm)
+	csr, err := svc.RenewalCSR(context.Background(), &pb.RenewalCSRRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.InstallRenewedCert(context.Background(), &pb.InstallRenewedCertRequest{
+		CertPem: string(signLeaf(t, caCert, caKey, csr.GetCsrPem(), 200)), CaPem: string(caPem),
+	})
+	if err != nil || res.GetOk() {
+		t.Fatalf("a renewal that could not persist must fail: ok=%v err=%v", res.GetOk(), err)
+	}
+	if got := leafSerial(t, certFile); got.Int64() != 100 {
+		t.Fatalf("on-disk serial = %d, want 100", got)
+	}
+	if _, err := loadPairForTest(certFile, keyFile); err != nil {
+		t.Fatalf("the pair on disk no longer matches: %v", err)
+	}
+	cfg, _ := cm.ServerTLSConfig().GetConfigForClient(nil)
+	if served, _ := x509.ParseCertificate(cfg.Certificates[0].Certificate[0]); served.SerialNumber.Int64() != 100 {
+		t.Fatalf("served serial = %d, want 100", served.SerialNumber.Int64())
+	}
+}
+
+// A start that finds a half-written pair serves the one the renewal kept aside, and puts it back on disk.
+func TestNewCertManager_fallsBackToThePreviousPair(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile, caFile := filepath.Join(dir, "agent.crt"), filepath.Join(dir, "agent.key"), filepath.Join(dir, "ca.crt")
+	caCert, caKey, caPem := mkCA(t)
+	oldCert, oldKey := seedPair(t, dir, caCert, caKey, 100)
+	_, newKey := seedPair(t, dir, caCert, caKey, 200)
+	for p, b := range map[string][]byte{caFile: caPem, certFile: oldCert, keyFile: newKey, certFile + ".prev": oldCert, keyFile + ".prev": oldKey} {
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := NewCertManager(certFile, keyFile, caFile); err != nil {
+		t.Fatalf("a kept previous pair must let the agent start: %v", err)
+	}
+	if _, err := loadPairForTest(certFile, keyFile); err != nil {
+		t.Fatalf("the previous pair was not put back: %v", err)
+	}
+}

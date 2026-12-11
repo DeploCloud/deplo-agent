@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -14,8 +15,9 @@ import (
 const pipeBytes = 1 << 20
 
 var (
-	mu   sync.Mutex
-	orig = map[int]int{}
+	mu       sync.Mutex
+	orig     = map[int]int{}
+	carrying sync.WaitGroup
 )
 
 // Unblock puts a pipe of its own in front of fd: a write lands in it at once, and is dropped when the reader of the
@@ -43,7 +45,8 @@ func Unblock(fd int) error {
 	mu.Lock()
 	orig[fd] = out
 	mu.Unlock()
-	go carry(os.NewFile(uintptr(p[0]), "log pipe"), os.NewFile(uintptr(out), "log"))
+	from, to := os.NewFile(uintptr(p[0]), "log pipe"), os.NewFile(uintptr(out), "log")
+	carrying.Go(func() { carry(from, to) })
 	return nil
 }
 
@@ -54,6 +57,19 @@ func Restore() {
 	defer mu.Unlock()
 	for fd, out := range orig {
 		_ = unix.Dup3(out, fd, 0)
+		delete(orig, fd) // out is carry's to close: a second Restore must not dup a number reused since
+	}
+}
+
+// Drain is Restore before an exit or an exec, then waits up to d for what the pipes hold to reach the log: the
+// last lines, a fatal error's own among them, were otherwise lost with the process.
+func Drain(d time.Duration) {
+	Restore()
+	done := make(chan struct{})
+	go func() { carrying.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(d):
 	}
 }
 

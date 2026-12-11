@@ -23,16 +23,24 @@ func execWithSecretEnv(pw, name string, flags ...string) (argv []string, env []s
 // A replica set dumps with its oplog (one point in time); a standalone, which a database not yet
 // converted still is, keeps the per-database dump. Restore replays an oplog if the archive has one.
 func mongoShell(tool string, withPassword bool) string {
-	auth := ` ${2:+-u "$2" --authenticationDatabase=admin}`
+	auth, pre := ` ${2:+-u "$2" --authenticationDatabase=admin}`, ""
 	if withPassword {
-		auth += ` -p "$MONGO_PW"`
+		// A tool that reads a config file gets the password in a 0600 one: argv is readable by every user of the server.
+		bin, _, _ := strings.Cut(tool, " ")
+		pre = "cfg= legacy=\nif " + bin + ` --help 2>/dev/null | grep -q -e --config; then
+  umask 077; cfg=$(mktemp) || exit 1; trap 'rm -f "$cfg"' EXIT
+  printf "password: '%s'\n" "$(printf %s "$MONGO_PW" | sed "s/'/''/g")" >"$cfg" || exit 1
+else legacy=1; fi
+`
+		auth += ` ${cfg:+--config="$cfg"} ${legacy:+-p "$MONGO_PW"}`
 	}
 	if tool == "mongorestore --archive --drop" {
-		return "exec " + tool + ` --oplogReplay --nsExclude='admin.*' --nsExclude='config.*'` + auth
+		return pre + tool + ` --oplogReplay --nsExclude='admin.*' --nsExclude='config.*'` + auth
 	}
-	probe := "mongosh --quiet" + auth + ` --eval 'quit(db.hello().setName?0:3)' >/dev/null 2>&1`
-	return "if " + probe + "; then exec " + tool + " --oplog" + auth + "; fi; " +
-		"exec " + tool + ` ${1:+--db="$1"}` + auth
+	// hello answers before any sign-in, so the probe needs no password.
+	probe := `mongosh --quiet --eval 'quit(db.hello().setName?0:3)' >/dev/null 2>&1`
+	return pre + "if " + probe + "; then " + tool + " --oplog" + auth + "; else " +
+		tool + ` ${1:+--db="$1"}` + auth + "; fi"
 }
 
 func mysqlClient(dbType, kind string) string {
@@ -92,7 +100,7 @@ func restoreArgv(d *pb.DatabaseDescriptor) (argv []string, env []string, err err
 	switch dbType {
 	case "postgres":
 		a, env := execWithSecretEnv(pw, "PGPASSWORD", "-i")
-		a = append(a, c, "pg_restore", "-U", user, "--clean", "--if-exists", "-d", db)
+		a = append(a, c, "pg_restore", "-U", user, "--clean", "--if-exists", "--single-transaction", "--exit-on-error", "-d", db)
 		return a, env, nil
 	case "mysql", "mariadb":
 		a, env := execWithSecretEnv(pw, "MYSQL_PWD", "-i")
@@ -182,7 +190,7 @@ func (s *Service) restoreDatabase(ctx context.Context, d *pb.DatabaseDescriptor,
 		return
 	}
 	defer closeSrc()
-	code, rerr := dockercli.PipeIn(ctx, backupStepTimeout, rd, env, argv...)
+	code, rerr := restorePipe(ctx, rd, env, argv...)
 	if rerr != nil {
 		e.result(false, "restore: "+rerr.Error())
 		return
@@ -225,6 +233,20 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 		return
 	}
 	defer closeSrc()
+	// A restore that fails before the flush leaves redis saving as it did. After it, saving would write
+	// the emptied dataset over the files the next start reloads the old data from.
+	save, aof := redisConfig(ctx, c, pw, "save"), redisConfig(ctx, c, pw, "appendonly")
+	flushed := false
+	defer func() {
+		if flushed {
+			return
+		}
+		bg := context.WithoutCancel(ctx)
+		_, _ = dockercli.RunEnv(bg, 15*time.Second, cliEnv, cli("CONFIG", "SET", "save", save)...)
+		if aof != "" {
+			_, _ = dockercli.RunEnv(bg, 15*time.Second, cliEnv, cli("CONFIG", "SET", "appendonly", aof)...)
+		}
+	}()
 	if res, err := dockercli.RunEnv(ctx, 15*time.Second, cliEnv, cli("CONFIG", "SET", "save", "")...); err != nil || res.Code != 0 {
 		e.result(false, "redis CONFIG SET save: "+combineErr(err, res.Stderr))
 		return
@@ -235,11 +257,12 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 		e.result(false, "redis CONFIG SET appendonly: "+combineErr(err, res.Stderr))
 		return
 	}
+	flushed = true
 	if res, err := dockercli.RunEnv(ctx, 30*time.Second, cliEnv, cli("FLUSHALL")...); err != nil || res.Code != 0 {
 		e.result(false, "redis FLUSHALL: "+combineErr(err, res.Stderr))
 		return
 	}
-	if code, werr := dockercli.PipeIn(ctx, backupStepTimeout, rd, nil,
+	if code, werr := restorePipe(ctx, rd, nil,
 		"exec", "-i", c, "sh", "-c", "cat > "+shellQuote(rdbPath)); werr != nil {
 		e.result(false, "write RDB into container: "+werr.Error())
 		return

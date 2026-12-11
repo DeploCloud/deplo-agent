@@ -10,10 +10,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +30,14 @@ func fakeControlPlane(t *testing.T, token string, tamperMAC bool) *httptest.Serv
 // forge "key" signs a stranger's key, forge "ca" signs the CSR with a CA other than the one it returns.
 func fakeControlPlaneIssuing(t *testing.T, token string, tamperMAC bool, forge, linkURL string) *httptest.Server {
 	t.Helper()
+	return httptest.NewServer(fakePanel(t, token, tamperMAC, forge, linkURL, nil))
+}
+
+// fakePanel keeps only the token's hash, as the control plane does; seen gets each request body as sent.
+func fakePanel(t *testing.T, token string, tamperMAC bool, forge, linkURL string, seen func([]byte)) http.Handler {
+	t.Helper()
+	sum := sha256.Sum256([]byte(token))
+	stored := hex.EncodeToString(sum[:])
 	caPub, caPriv, _ := ed25519.GenerateKey(rand.Reader)
 	caTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
@@ -42,10 +52,14 @@ func fakeControlPlaneIssuing(t *testing.T, token string, tamperMAC bool, forge, 
 	caCert, _ := x509.ParseCertificate(caDER)
 	caPem := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if seen != nil {
+			seen(raw)
+		}
 		var req callHomeRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Token != token {
+		_ = json.Unmarshal(raw, &req)
+		if !hmac.Equal([]byte(req.Proof), []byte(hmacHex(stored, "deplo-bootstrap-csr\n"+req.CSRPem))) {
 			w.WriteHeader(401)
 			_ = json.NewEncoder(w).Encode(callHomeResponse{Error: "unknown-token"})
 			return
@@ -77,16 +91,20 @@ func fakeControlPlaneIssuing(t *testing.T, token string, tamperMAC bool, forge, 
 		leafPem := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 
 		payload, _ := json.Marshal(callHomeResponse{CertPem: string(leafPem), CAPem: string(caPem), LinkURL: linkURL})
-		h := hmac.New(sha256.New, []byte(token))
-		h.Write(payload)
-		mac := hex.EncodeToString(h.Sum(nil))
+		mac := hmacHex(stored, string(payload))
 		if tamperMAC {
 			mac = "deadbeef"
 		}
 		w.Header().Set("x-deplo-bootstrap-mac", mac)
 		w.Header().Set("content-type", "application/json")
 		_, _ = w.Write(payload)
-	}))
+	})
+}
+
+func hmacHex(key, body string) string {
+	h := hmac.New(sha256.New, []byte(key))
+	h.Write([]byte(body))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func TestBootstrap_happyPathOverHTTP(t *testing.T) {
@@ -98,7 +116,6 @@ func TestBootstrap_happyPathOverHTTP(t *testing.T) {
 		ControlPlaneURL: srv.URL,
 		Token:           "tok-123",
 		Fingerprint:     "",
-		AgentPort:       9443,
 		AgentDir:        dir,
 	})
 	if err != nil {
@@ -182,7 +199,6 @@ func TestBootstrap_rejectsTamperedMACOverHTTP(t *testing.T) {
 		ControlPlaneURL: srv.URL,
 		Token:           "tok-123",
 		Fingerprint:     "",
-		AgentPort:       9443,
 		AgentDir:        t.TempDir(),
 	})
 	if err == nil {
@@ -231,5 +247,68 @@ func TestBootstrap_refusesACertThatIsNotOurs(t *testing.T) {
 		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 			t.Errorf("forge %q: nothing may be written, found %d files", forge, len(entries))
 		}
+	}
+}
+
+// The token is also the key the agent trusts its CA with: a call that carried it would hand it to anyone on the way.
+func TestBootstrap_theTokenNeverCrossesTheWire(t *testing.T) {
+	var sent []byte
+	srv := httptest.NewServer(fakePanel(t, "tok-secret-123", false, "", "", func(b []byte) { sent = b }))
+	defer srv.Close()
+	if _, err := Run(Config{ControlPlaneURL: srv.URL, Token: "tok-secret-123", AgentDir: t.TempDir()}); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if strings.Contains(string(sent), "tok-secret-123") || strings.Contains(string(sent), `"token"`) {
+		t.Fatalf("the call home carried the token: %s", sent)
+	}
+}
+
+// Someone between agent and panel who answers with a CA of their own cannot sign it without the token.
+func TestBootstrap_refusesAnAnswerSignedWithoutTheToken(t *testing.T) {
+	mitm := httptest.NewServer(fakePanel(t, "a-guess", false, "", "", nil))
+	defer mitm.Close()
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req callHomeRequest
+		_ = json.Unmarshal(body, &req)
+		// It cannot pass the proof on to its own panel, so it answers for a token it does not know.
+		req.Proof = csrProof("a-guess", req.CSRPem)
+		forged, _ := json.Marshal(req)
+		res, err := http.Post(mitm.URL+r.URL.Path, "application/json", strings.NewReader(string(forged)))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer res.Body.Close()
+		w.Header().Set("x-deplo-bootstrap-mac", res.Header.Get("x-deplo-bootstrap-mac"))
+		_, _ = io.Copy(w, res.Body)
+	}))
+	defer relay.Close()
+	dir := t.TempDir()
+	if _, err := Run(Config{ControlPlaneURL: relay.URL, Token: "tok-123", AgentDir: dir}); err == nil || !strings.Contains(err.Error(), "HMAC") || Provisioned(dir) {
+		t.Fatalf("trusted a CA from someone who never held the token (err=%v)", err)
+	}
+}
+
+func TestBootstrap_anHTTPSPanelMustSignItsAnswerToo(t *testing.T) {
+	panel := fakePanel(t, "tok-123", false, "", "", nil)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := httptest.NewRecorder()
+		panel.ServeHTTP(rec, r)
+		_, _ = w.Write(rec.Body.Bytes())
+	}))
+	defer srv.Close()
+	sum := sha256.Sum256(srv.Certificate().Raw)
+	dir := t.TempDir()
+	_, err := Run(Config{ControlPlaneURL: srv.URL, Token: "tok-123", Fingerprint: hex.EncodeToString(sum[:]), AgentDir: dir})
+	if err == nil || !strings.Contains(err.Error(), "did not sign") || Provisioned(dir) {
+		t.Fatalf("an unsigned answer was trusted over https (err=%v)", err)
+	}
+}
+
+// The same vector is in the panel's lib/agent/bootstrap.test.ts: the two sides compute one proof.
+func TestCSRProof_matchesThePanel(t *testing.T) {
+	if got := csrProof("t0k3n", "CSR"); got != "31c7657f557f13e9c8b1824cc53de9d37a6868cd09f7d107266bc8d7145aec8c" {
+		t.Fatalf("csrProof = %s", got)
 	}
 }

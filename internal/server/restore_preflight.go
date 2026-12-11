@@ -46,10 +46,10 @@ func (s *Service) restoreArtifact(ctx context.Context, kind pb.BackupKind, db *p
 	s.restoreProject(ctx, p, src, e)
 }
 
-// spoolToVerify copies an S3 or relayed artifact to local disk and checks its sha256 there; the
-// restore then reads that copy. A store artifact was already hashed in place.
+// spoolToVerify copies an S3, relayed or uploaded artifact to local disk, checking its sha256 when
+// Deplo knows it; the restore then reads that copy. A store artifact was already hashed in place.
 func (a *artifactSource) spoolToVerify(ctx context.Context, dir string) (func(), error) {
-	if a.expectedSha256 == "" || a.store != nil {
+	if a.store != nil {
 		return func() {}, nil
 	}
 	if err := os.MkdirAll(dir, storeDirPerm); err != nil {
@@ -70,14 +70,17 @@ func (a *artifactSource) spoolToVerify(ctx context.Context, dir string) (func(),
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
+	if err == nil && a.expectedSha256 != "" {
 		err = digestMismatch(hex.EncodeToString(sum.Sum(nil)), a.expectedSha256)
 	}
 	if err != nil {
 		drop()
 		return nil, err
 	}
-	a.spooled, a.expectedSha256, a.integrityProven = f.Name(), "", true
+	a.spooled = f.Name()
+	if a.expectedSha256 != "" {
+		a.expectedSha256, a.integrityProven = "", true
+	}
 	return drop, nil
 }
 

@@ -6,30 +6,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
-func safeToken(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
-			return r
-		default:
-			return '-'
-		}
-	}, s)
-}
-
-func dockerConfigDir(deployID string) string {
-	return filepath.Join(os.TempDir(), "deplo-dockercfg-"+safeToken(deployID))
-}
+// dockerConfigDirs maps a deploy id to its registry config dir: a random one, so nobody can plant it first.
+var dockerConfigDirs sync.Map
 
 func dockerConfigEnv(req *pb.DeployRequest) []string {
-	if len(req.GetRegistryAuth()) == 0 {
+	dir, ok := dockerConfigDirs.Load(req.GetDeployId())
+	if len(req.GetRegistryAuth()) == 0 || !ok {
 		return nil
 	}
-	return []string{"DOCKER_CONFIG=" + dockerConfigDir(req.GetDeployId())}
+	return []string{"DOCKER_CONFIG=" + dir.(string)}
 }
 
 func writeDockerConfig(req *pb.DeployRequest) (func(), error) {
@@ -56,15 +46,20 @@ func writeDockerConfig(req *pb.DeployRequest) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := dockerConfigDir(req.GetDeployId())
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := os.MkdirTemp("", "deplo-dockercfg-")
+	if err != nil {
 		return nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(dir) }
+	id := req.GetDeployId()
+	cleanup := func() {
+		dockerConfigDirs.CompareAndDelete(id, dir)
+		_ = os.RemoveAll(dir)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), blob, 0o600); err != nil {
 		cleanup()
 		return nil, err
 	}
+	dockerConfigDirs.Store(id, dir)
 	return cleanup, nil
 }
 

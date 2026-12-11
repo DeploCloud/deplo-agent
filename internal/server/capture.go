@@ -22,7 +22,7 @@ import (
 )
 
 // captureImage is the browser the screenshots run in. Bump the digest with agent releases.
-const captureImage = "chromedp/headless-shell:158.0.8127.18@sha256:830fa77e0602cb42e5cb2cbd9237ba27b649ad69d5fb82b54713aac8b7ab4f29"
+const captureImage = "chromedp/headless-shell:160.0.8195.19@sha256:d37e2e4618c3c2616e71c17a22df2689c5c22ce526972fb759b60d009251832b"
 
 const (
 	captureRunTimeout  = 90 * time.Second

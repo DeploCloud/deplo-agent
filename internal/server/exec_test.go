@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
@@ -96,5 +98,27 @@ exit 0
 		if !strings.Contains(out, "earlier output trimmed") || !strings.HasSuffix(out, "END\n") {
 			t.Errorf("%s must keep the end and say it was trimmed", name)
 		}
+	}
+}
+
+// A console command the caller gave up on must not keep running in the container.
+func TestRunExec_anAbandonedCommandDiesWithTheCall(t *testing.T) {
+	if _, err := osexec.LookPath("setsid"); err != nil {
+		t.Skip("needs setsid")
+	}
+	pidf := filepath.Join(t.TempDir(), "pid")
+	// The command runs outside the docker client's process group, as one in a container does.
+	dockerOnPath(t, `setsid sh -c 'echo $$ >`+pidf+`; exec env "$0" sleep 60' "$3" </dev/null >/dev/null 2>&1 &
+sleep 60`)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, _ = runExec(ctx, "deplo-agent-test-exec", "sleep", "60")
+	b, _ := os.ReadFile(pidf)
+	pid := strings.TrimSpace(string(b))
+	if pid == "" {
+		t.Fatal("the fake docker never started the command")
+	}
+	if env, err := os.ReadFile("/proc/" + pid + "/environ"); err == nil && len(env) > 0 {
+		t.Fatal("the command outlived the call that ran it")
 	}
 }

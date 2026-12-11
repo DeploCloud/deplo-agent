@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/DeploCloud/deplo-agent/internal/hostmetrics"
 )
 
 // ZoneinfoDir is where IANA zone files live.
@@ -41,7 +43,9 @@ func Collect(dataDir string) Info {
 		OSPretty:      osPretty(),
 		UptimeSec:     uptimeSec(),
 	}
-	info.DiskUsedBytes, info.DiskTotalBytes = diskBytes(dataDir)
+	// Used here counts root's reserve, so total minus used is what a deploy may still write.
+	_, total, avail := hostmetrics.Disk(dataDir)
+	info.DiskUsedBytes, info.DiskTotalBytes = total-avail, total
 	info.CPUModel, info.CPUCores, info.CPUThreads = cpuInfo()
 	info.Kernel, info.Arch = unameInfo()
 	info.Timezone, info.TimeUnixMs, info.UTCOffsetMinutes = clock()
@@ -200,20 +204,6 @@ func memTotal() int64 {
 		}
 	}
 	return 0
-}
-
-func diskBytes(path string) (used, total int64) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return 0, 0
-	}
-	bsize := int64(st.Bsize)
-	total = int64(st.Blocks) * bsize
-	used = total - int64(st.Bavail)*bsize
-	if used < 0 {
-		used = 0
-	}
-	return used, total
 }
 
 func uptimeSec() int64 {

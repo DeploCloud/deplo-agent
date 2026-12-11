@@ -32,7 +32,12 @@ type volumeHold struct {
 	healthy []string
 	// leave lets a deploy of the App start again.
 	leave func()
+	// err is why the release left a container paused; it keeps trying every holdRetry.
+	err error
 }
+
+// holdRetry is how long a release that left a container paused waits before it tries again.
+var holdRetry = 15 * time.Second
 
 // holdRecoverWait bounds how long a hold waits, after the pause, for a health check a paused container failed.
 var holdRecoverWait = 2 * time.Minute
@@ -153,10 +158,11 @@ func (h *volumeHold) release() time.Duration {
 				rest = append(rest, id)
 			}
 		}
-		ok := unpauseAll(ctx, rest)
+		h.err = unpauseAll(ctx, rest)
 		h.held = time.Since(h.start)
-		if !ok {
+		if h.err != nil {
 			h.done()
+			go h.retryRelease(rest)
 			return
 		}
 		_ = os.Remove(h.journal)
@@ -174,6 +180,23 @@ func (h *volumeHold) release() time.Duration {
 		}()
 	})
 	return h.held
+}
+
+// retryRelease unpauses until it works: a paused App serves nothing, and only an agent restart would try again.
+func (h *volumeHold) retryRelease(ids []string) {
+	for {
+		time.Sleep(holdRetry)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := unpauseAll(ctx, ids)
+		cancel()
+		if err == nil {
+			break
+		}
+	}
+	_ = os.Remove(h.journal)
+	for _, id := range h.ids {
+		h.s.markHeld(id, false)
+	}
 }
 
 // ended counts nothing as held any more and lets a deploy in.
@@ -266,27 +289,37 @@ var containerCgroup = func(ctx context.Context, id string) (string, error) {
 	return "", errors.New("no cgroup v2 for " + id)
 }
 
-// unpauseAll reports whether every container is running again (one that is gone counts): thawed when it was
-// frozen, unpaused when Docker paused it.
-func unpauseAll(ctx context.Context, ids []string) bool {
-	ok := true
+// unpauseAll says why a container is not running again, nil when every one is (one that is gone counts):
+// thawed when it was frozen, unpaused when Docker paused it.
+func unpauseAll(ctx context.Context, ids []string) error {
+	var failed []string
 	for _, id := range ids {
-		var done bool
-		for try := 0; try < 3 && !done; try++ {
+		var why string
+		for try := 0; try < 3; try++ {
 			if frozen(ctx, id) {
-				done = freezeContainer(ctx, id, false) == nil
+				err := freezeContainer(ctx, id, false)
+				if why = errText(err); err == nil {
+					break
+				}
 				continue
 			}
 			res, err := dockercli.Run(ctx, holdStepTimeout, "unpause", id)
-			done = err == nil && res.Code == 0 ||
-				strings.Contains(res.Stderr, "is not paused") || strings.Contains(res.Stderr, "No such container")
-			if !done {
-				time.Sleep(time.Duration(try+1) * 500 * time.Millisecond)
+			if err == nil && res.Code == 0 ||
+				strings.Contains(res.Stderr, "is not paused") || strings.Contains(res.Stderr, "No such container") {
+				why = ""
+				break
 			}
+			why = combineErr(err, res.Stderr)
+			time.Sleep(time.Duration(try+1) * 500 * time.Millisecond)
 		}
-		ok = ok && done
+		if why != "" {
+			failed = append(failed, id[:min(12, len(id))]+": "+why)
+		}
 	}
-	return ok
+	if len(failed) > 0 {
+		return errors.New(strings.Join(failed, "; "))
+	}
+	return nil
 }
 
 // frozen says whether a hold froze the container: Docker does not know, and still calls it running and unpaused.
@@ -309,7 +342,7 @@ func sweepBackupHolds(dir string) bool {
 			_ = json.Unmarshal(b, &ids)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		ok := unpauseAll(ctx, ids)
+		ok := unpauseAll(ctx, ids) == nil
 		cancel()
 		if ok {
 			_ = os.Remove(f)

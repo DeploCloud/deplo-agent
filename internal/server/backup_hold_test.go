@@ -491,6 +491,13 @@ func TestVolumeBackup_pausedOnlyForWhatChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := argv()
+	for i, l := range lines {
+		// Every exec carries its own marker; what is checked here is the order.
+		if cmd, marked, ok := strings.Cut(l, " -e "+jobMarkerEnv+"="); ok {
+			_, rest, _ := strings.Cut(marked, " ")
+			lines[i] = cmd + " " + rest
+		}
+	}
 	at := func(pred func(string) bool) int {
 		for i, l := range lines {
 			if pred(l) {
@@ -636,5 +643,38 @@ func TestVolumeBackup_aSecondCopyLongerThanTheBudgetIsNoBackup(t *testing.T) {
 	got := strings.Join(argv(), "\n")
 	if !strings.Contains(got, "unpause abc123def456") || strings.Contains(got, "tar -C /stage/0") {
 		t.Fatalf("the App runs again and the unfinished copy is never archived: %q", got)
+	}
+}
+
+// An App the release could not unpause is said in the backup's log, and unpaused once Docker lets it.
+func TestVolumeBackup_anUnpauseThatFailsIsSaidAndRetried(t *testing.T) {
+	was := holdRetry
+	holdRetry = 10 * time.Millisecond
+	t.Cleanup(func() { holdRetry = was })
+	tries := filepath.Join(t.TempDir(), "tries")
+	dockerOnPath(t, `case "$1" in
+ps) echo abc123def456 ;;
+unpause) echo x >>`+tries+`; [ $(wc -l <`+tries+`) -gt 3 ] || { echo "cannot unpause" >&2; exit 1; } ;;
+esac`)
+	s := &Service{dataBase: t.TempDir()}
+	err, logs := archiveWith(t, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(logs, "|"), "could not be resumed (abc123def456: cannot unpause)") {
+		t.Fatalf("the backup must say the app is still paused: %v", logs)
+	}
+	waitWithin(t, 10*time.Second, "the app to be unpaused again", func() bool { return !s.HeldForBackup("abc123def456") })
+	if left, _ := filepath.Glob(filepath.Join(s.holdJournalDir(), "*")); len(left) != 0 {
+		t.Fatalf("the journal must go once the app is unpaused: %v", left)
+	}
+}
+
+// tar exits non-zero when it could not read a file whole: that archive is no backup, App paused or not.
+func TestVolumeBackup_aTarErrorFailsTheBackup(t *testing.T) {
+	dockerOnPath(t, `case "$1" in run) echo "tar: ./f: file changed as we read it" >&2; exit 1 ;; esac`)
+	s := &Service{dataBase: t.TempDir()}
+	if err, _ := archiveWith(t, s); err == nil || !strings.Contains(err.Error(), "file changed") {
+		t.Fatalf("want the tar error, got %v", err)
 	}
 }

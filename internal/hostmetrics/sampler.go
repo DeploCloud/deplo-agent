@@ -47,7 +47,7 @@ func (s *Sampler) Sample() Metrics {
 		memUsed = 0
 	}
 	memTotal := mem.total
-	diskUsed, diskTotal, diskAvail := diskBytes(s.dataDir)
+	diskUsed, diskTotal, diskAvail := Disk(s.dataDir)
 	l1, l5, l15 := loadavg()
 
 	m := Metrics{

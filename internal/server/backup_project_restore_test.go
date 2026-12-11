@@ -1,0 +1,127 @@
+package server
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+)
+
+func projectArchive(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, body := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func spooledSource(t *testing.T, b []byte) *artifactSource {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "backup.tar.gz")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &artifactSource{spooled: p, label: "a test backup"}
+}
+
+type restoreEvents struct {
+	mu     sync.Mutex
+	logs   []string
+	result *pb.RestoreResult
+	onLog  func(string)
+}
+
+func (r *restoreEvents) emitter() *rsEmitter {
+	return &rsEmitter{send: func(ev *pb.RestoreEvent) error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if l := ev.GetLog(); l != nil {
+			r.logs = append(r.logs, l.GetText())
+			if r.onLog != nil {
+				r.onLog(l.GetText())
+			}
+		}
+		if res := ev.GetResult(); res != nil {
+			r.result = res
+		}
+		return nil
+	}}
+}
+
+// A cut archive nobody vouched for fails before the stop and the wipe (AGT-01).
+func TestRestoreProject_cutArchiveChangesNothing(t *testing.T) {
+	argv := dockerOnPath(t, "exit 0")
+	whole := projectArchive(t, map[string]string{"volumes/app_data/a.txt": strings.Repeat("data ", 50000)})
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	ev := &restoreEvents{}
+
+	s.restoreProject(t.Context(), &pb.ProjectDescriptor{Slug: "restore-test", VolumeNames: []string{"app_data"}},
+		spooledSource(t, whole[:len(whole)/2]), ev.emitter())
+
+	if ev.result == nil || ev.result.GetOk() || !strings.Contains(ev.result.GetError(), "nothing was changed") {
+		t.Fatalf("result %v, want a refusal that changed nothing", ev.result)
+	}
+	if calls := strings.Join(argv(), "\n"); calls != "" {
+		t.Fatalf("docker ran before the archive was read whole:\n%s", calls)
+	}
+}
+
+// From the wipe on, the panel leaving must not stop the restore halfway (AGT-01).
+func TestRestoreProject_finishesWhenTheCallerLeavesAfterTheWipe(t *testing.T) {
+	was := missingVolumes
+	missingVolumes = func(context.Context, []string) []string { return nil }
+	t.Cleanup(func() { missingVolumes = was })
+	vol := t.TempDir()
+	dockerOnPath(t, `case "$*" in *"tar -C /v -xf -"*) exec tar -C `+vol+` -xf - ;; esac`)
+
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ev := &restoreEvents{onLog: func(l string) {
+		if strings.HasPrefix(l, "Wiping volume") {
+			cancel()
+		}
+	}}
+	archive := projectArchive(t, map[string]string{"volumes/app_data/a.txt": "vol", "files/hello.txt": "hi"})
+
+	s.restoreProject(ctx, &pb.ProjectDescriptor{Slug: "restore-test", VolumeNames: []string{"app_data"}},
+		spooledSource(t, archive), ev.emitter())
+
+	if ev.result == nil || !ev.result.GetOk() {
+		t.Fatalf("result %v, want the restore to finish", ev.result)
+	}
+	if b, _ := os.ReadFile(filepath.Join(vol, "a.txt")); string(b) != "vol" {
+		t.Errorf("volume holds %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.filesRoot("restore-test"), "hello.txt")); string(b) != "hi" {
+		t.Errorf("files dir holds %q", b)
+	}
+}
+
+func TestBudgetReaderStopsPastTheBudget(t *testing.T) {
+	r := &budgetReader{r: strings.NewReader("0123456789"), budget: 4}
+	if _, err := r.Read(make([]byte, 10)); err == nil || !strings.Contains(err.Error(), "restore limit") {
+		t.Fatalf("got %v, want the restore limit", err)
+	}
+}

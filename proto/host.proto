@@ -1,0 +1,118 @@
+syntax = "proto3";
+
+// Host operations: identity, timezone, the proxy and the control plane on this host.
+package deplo.agent.v1;
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+message HostInfoRequest {
+  // The path whose filesystem to measure, same contract as MetricsRequest.
+  // Empty => the agent's own --data-dir.
+  string data_dir = 1;
+  // The caller's own hostname.
+  string control_plane_hint = 2;
+}
+
+// What this host IS, as opposed to what it is currently doing.
+message HostInfoResponse {
+  // e.g. "AMD Ryzen 5 5600X 6-Core Processor" (/proc/cpuinfo "model name").
+  string cpu_model = 1;
+  // PHYSICAL cores, deduplicated by (physical id, core id). 6 on the chip above.
+  int32 cpu_cores = 2;
+  // Logical processors - what schedulers and `nproc` count. 12 on the chip above.
+  int32 cpu_threads = 3;
+  // bytes
+  int64 mem_total_bytes = 4;
+  int64 disk_total_bytes = 5;
+  int64 disk_used_bytes = 6;
+  // /etc/os-release PRETTY_NAME, e.g. "Ubuntu 24.04.1 LTS".
+  string os_pretty = 7;
+  // uname -r, e.g. "6.8.0-136-generic".
+  string kernel = 8;
+  // uname -m, e.g. "x86_64" / "aarch64".
+  string arch = 9;
+  // Docker server version, "" when the daemon is unreachable.
+  string docker_version = 10;
+  // Docker's data root (`docker info -f {{.DockerRootDir}}`), where images and
+  // volumes actually live, which is not always the disk the operator assumes.
+  string docker_root_dir = 11;
+  int64 uptime_sec = 12;
+  // IANA zone name, e.g. "Europe/Rome". Read from the /etc/localtime symlink.
+  string timezone = 13;
+  // The host's clock at the moment of the read, and its offset from UTC in
+  // MINUTES (not hours: Kathmandu is +345, India +330).
+  int64 time_unix_ms = 14;
+  int32 utc_offset_minutes = 15;
+  // The current $AGENT_DATA/traefik/docker-compose.yml, verbatim. Empty when
+  // Deplo did not install Traefik here, which is exactly the signal that
+  // TraefikConfig must refuse to write.
+  string traefik_compose_yaml = 16;
+  // The resolved container id for control_plane_hint, or "" when the hint named
+  // nothing running. Non-empty means RestartControlPlane can do its job.
+  string control_plane_container = 17;
+}
+
+message SetTimezoneRequest {
+  // IANA zone name. Must exist under /usr/share/zoneinfo.
+  string timezone = 1;
+  // Passed straight through to the HostInfoResponse this answers with.
+  string data_dir = 2;
+  string control_plane_hint = 3;
+}
+
+message TraefikConfigRequest {
+  // The full docker-compose.yml for the deplo-traefik stack, rendered control
+  // plane-side. Ignored when restart_only.
+  string compose_yaml = 1;
+  // Restart the existing stack without touching its file on disk. This is the
+  // plain "restart Traefik" button; a config change sends the YAML instead.
+  bool restart_only = 2;
+}
+
+message TraefikConfigResponse {
+  bool ok = 1;
+  // Why not, verbatim for the operator - most usefully "this host runs a Traefik
+  // Deplo did not install".
+  string error = 2;
+  // The stack file as it stands AFTER the operation, so the control plane never
+  // has to assume its write landed byte-for-byte.
+  string compose_yaml = 3;
+}
+
+message RestartControlPlaneRequest {
+  // The caller's own hostname / container id - see HostInfoRequest.
+  string control_plane_hint = 1;
+}
+
+message RestartControlPlaneResponse {
+  // True => a restart was SCHEDULED (moments from now), not completed: the reply
+  // has to outrun the restart it triggers, so the agent cannot report the result.
+  bool ok = 1;
+  string error = 2;
+  // The container the agent is about to restart, echoed back so the operator can
+  // see WHICH thing was named.
+  string container = 3;
+}
+
+message UpdateControlPlaneRequest {
+  // The caller's own hostname / container id - see HostInfoRequest.
+  string control_plane_hint = 1;
+  // The version to install ("0.1.1"), or "" to take whatever the installer
+  // resolves as the latest release. MAJOR.MINOR.PATCH, refused otherwise: it
+  // becomes an environment variable for a script that runs as root.
+  string version = 2;
+  // A full commit SHA of DeploCloud/deplo to build on this host and install as
+  // `version` instead of pulling a release image (developer mode). Hello
+  // capability "control-plane.update.commit".
+  string commit = 3;
+}
+
+message UpdateControlPlaneResponse {
+  // True => the updater was STARTED, not finished. It outlives this call and
+  // takes the panel down with it, so the agent cannot report the outcome; the
+  // control plane learns it by coming back on a new version.
+  bool ok = 1;
+  string error = 2;
+  // Where the run is transcribed on the host, for an update that did not take.
+  string log_path = 3;
+}

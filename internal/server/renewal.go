@@ -8,15 +8,16 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/atomicfile"
 )
 
 // CertManager owns the agent's live mTLS server materials and can hot-swap the leaf cert WITHOUT a restart.
@@ -33,7 +34,9 @@ func NewCertManager(certFile, keyFile, caFile string) (*CertManager, error) {
 	m := &CertManager{certFile: certFile, keyFile: keyFile, caFile: caFile}
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
-		return nil, fmt.Errorf("load keypair: %w", err)
+		if cert, err = restorePrevious(certFile, keyFile, err); err != nil {
+			return nil, err
+		}
 	}
 	caPem, err := os.ReadFile(caFile)
 	if err != nil {
@@ -78,51 +81,78 @@ func (m *CertManager) install(certPEM, keyPEM, caPEM []byte) error {
 			return fmt.Errorf("renewed ca pem contained no certificates")
 		}
 	}
+	prevKey, kerr := os.ReadFile(m.keyFile)
+	prevCert, cerr := os.ReadFile(m.certFile)
+	if kerr != nil || cerr != nil {
+		return fmt.Errorf("read the current pair: %w", errors.Join(kerr, cerr))
+	}
+	// The pair being replaced stays aside, for a start that finds the new one half-written.
+	if err := writeFiles(fileBytes{m.keyFile + ".prev", prevKey, 0o600}, fileBytes{m.certFile + ".prev", prevCert, 0o644}); err != nil {
+		return fmt.Errorf("keep the current pair: %w", err)
+	}
+	files := []fileBytes{{m.keyFile, keyPEM, 0o600}, {m.certFile, certPEM, 0o644}}
+	if len(caPEM) > 0 {
+		files = append(files, fileBytes{m.caFile, caPEM, 0o644})
+	}
+	if err := writeFiles(files...); err != nil {
+		return fmt.Errorf("persist the renewed pair: %w", err)
+	}
+	// Served only once it is on disk: the panel keeps the old key pinned when this fails.
 	m.mu.Lock()
 	m.cert = &newCert
 	if newPool != nil {
 		m.pool = newPool
 	}
 	m.mu.Unlock()
-
-	if err := atomicWriteFile(m.keyFile, keyPEM, 0o600); err != nil {
-		return fmt.Errorf("persist key: %w", err)
-	}
-	if err := atomicWriteFile(m.certFile, certPEM, 0o644); err != nil {
-		return fmt.Errorf("persist cert: %w", err)
-	}
-	if len(caPEM) > 0 {
-		if err := atomicWriteFile(m.caFile, caPEM, 0o644); err != nil {
-			return fmt.Errorf("persist ca: %w", err)
-		}
-	}
 	return nil
 }
 
-func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+// restorePrevious puts back the pair a renewal kept aside, when the current one does not load.
+func restorePrevious(certFile, keyFile string, loadErr error) (tls.Certificate, error) {
+	c, cerr := os.ReadFile(certFile + ".prev")
+	k, kerr := os.ReadFile(keyFile + ".prev")
+	if cerr != nil || kerr != nil {
+		return tls.Certificate{}, fmt.Errorf("load keypair: %w", loadErr)
+	}
+	cert, err := tls.X509KeyPair(c, k)
 	if err != nil {
-		return err
+		return tls.Certificate{}, fmt.Errorf("load keypair: %w", loadErr)
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
+	// The link reads its fingerprint from the cert file, so the files must hold the pair served.
+	if err := writeFiles(fileBytes{keyFile, k, 0o600}, fileBytes{certFile, c, 0o644}); err != nil {
+		return tls.Certificate{}, fmt.Errorf("restore the previous keypair: %w", err)
 	}
-	if err := tmp.Chmod(perm); err != nil {
-		tmp.Close()
-		return err
+	return cert, nil
+}
+
+type fileBytes struct {
+	path string
+	data []byte
+	perm os.FileMode
+}
+
+// writeFiles writes every file aside before it replaces any, so a full disk leaves them all as they were.
+// ponytail: still one rename per file; a rename after the writes fails only on a broken filesystem.
+func writeFiles(fs ...fileBytes) error {
+	tmps := make([]string, 0, len(fs))
+	defer func() {
+		for _, t := range tmps {
+			_ = os.Remove(t)
+		}
+	}()
+	for _, f := range fs {
+		tmp, err := atomicfile.Stage(f.path, f.data, f.perm)
+		if err != nil {
+			return err
+		}
+		tmps = append(tmps, tmp)
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
+	for i, f := range fs {
+		if err := atomicfile.Commit(tmps[i], f.path); err != nil {
+			return err
+		}
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return nil
 }
 
 // EnableCertRenewal wires the (mTLS-only) cert manager into the service so the RenewalCSR / InstallRenewedCert RPCs are live.

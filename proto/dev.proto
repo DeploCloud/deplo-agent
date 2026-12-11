@@ -1,0 +1,108 @@
+syntax = "proto3";
+
+// Dev containers, the SSH gateway and the editor tunnel.
+package deplo.agent.v1;
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+// Everything the agent needs to start a project's dev container, all rendered by
+// the control plane (D2: one renderer, opaque artifacts on the wire). The agent
+// neither resolves the image nor renders labels - it writes files and runs Docker.
+message StartDevRequest {
+  // Project identity. `slug` keys the dev compose project / container name
+  // (deplo-dev-<slug>), the stack file, the workspace dir, and the deps volume;
+  // `project_id` goes into the deplo.* labels (already baked into compose_yaml).
+  string slug = 1;
+  string project_id = 2;
+
+  // The fully-rendered dev compose YAML (renderDevCompose) - opaque to the agent,
+  // written to <stack-dir>/dev-<slug>.yml (0600: it holds decrypted `development` env).
+  string compose_yaml = 3;
+
+  // The dev entrypoint script (DEV_ENTRY_SCRIPT) the compose bind-mounts.
+  string entry_script = 4;
+
+  // Source seeding (mirrors lib/deploy/dev.ts). Exactly one applies: - GIT: the control
+  // plane minted a tokenized clone URL; the agent stages it to a root-owned 0600 file
+  // the compose bind-mounts at /run/deplo/clone-url (never env / inspect-able).
+  string clone_secret_url = 5;
+  bytes upload_tar = 6;
+
+  // The `-v <host>:/workspace` source for the pre-chown helper container, already
+  // host-path-translated by the control plane, as renderDevCompose does for the compose
+  // binds (its data mount differs from the in-container /data path).
+  string workspace_host_path = 7;
+}
+
+message StopDevRequest {
+  string slug = 1;
+}
+
+message TeardownDevRequest {
+  string slug = 1;
+}
+
+// The rendered SSH-gateway config files + the user projection. The agent never
+// re-implements the security-critical wrapper / sshd_config / allowlist in Go.
+message GatewayConfig {
+  // The rendered docker-compose for the 2-service gateway (proxy + gateway), already
+  // host-path-translated by the control plane (renderGatewayCompose) so the bind mount
+  // works whatever the agent's data layout is.
+  string compose_yaml = 1;
+  string sshd_config = 2;        // -> ssh-gateway/sshd_config
+  string wrapper_script = 3;     // -> ssh-gateway/deplo-dev-shell (0755)
+  string entrypoint_script = 4;  // -> ssh-gateway/gateway-entrypoint (0755)
+  string socket_filter_cfg = 5;  // -> ssh-gateway/socket-filter.cfg
+}
+
+// One control-plane-computed exec step the agent runs verbatim in the gateway container
+// (`docker exec -i <gateway> <argv...>`). `input` is piped to stdin, so a secret never
+// hits the argv/env `docker inspect` could surface.
+message GatewayStep {
+  repeated string argv = 1;
+  string input = 2;
+}
+
+// The ordered provision (or deprovision) steps for ONE user.
+message UserSteps {
+  repeated GatewayStep steps = 1;
+}
+
+// Ensure the gateway is up, then reconcile EVERY supplied user into it. The store is the
+// sole source of truth (ADR-0002): the control plane sends the plan for every DevSshUser of
+// this server, so a fresh gateway rebuilds its whole projection.
+message EnsureGatewayRequest {
+  GatewayConfig config = 1;
+  // The provision steps for every stored user of this server, in order. Each
+  // inner step-list provisions one account/key/map. Replayed on first boot and
+  // after drift - provisioning is idempotent.
+  repeated UserSteps users = 2;
+}
+
+message ProvisionSshUserRequest {
+  // Ensure the gateway first (a user can be the first SSH user → lazy create).
+  GatewayConfig config = 1;
+  // The full user reconcile set (every stored user) so a just-created gateway is
+  // rebuilt from the store, exactly like EnsureGateway. The agent provisions all.
+  repeated UserSteps users = 2;
+}
+
+message DeprovisionSshUserRequest {
+  // The deprovision steps for the one user being removed (pkill / deluser / rm).
+  repeated GatewayStep steps = 1;
+}
+
+message TunnelRequest {
+  string slug = 1;
+  // The launch script (tunnelLaunchScript) - only set on StartTunnel; rendered by
+  // the control plane so the CLI download URL / tunnel name stay one source.
+  string launch_script = 2;
+}
+
+// The agent returns the RAW tunnel log + running flag; the control plane parses
+// it (parseTunnelLog) into the device-login link / connected URL - that logic
+// stays pure and testable in TS, not duplicated in Go.
+message TunnelStatus {
+  bool running = 1;
+  string log = 2;
+}

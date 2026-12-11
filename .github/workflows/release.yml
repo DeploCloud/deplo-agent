@@ -50,7 +50,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-          cache: true
+          # A shipped binary is built from modules fetched for it, never from a cache another run wrote.
+          cache: false
 
       - name: Build static binaries (amd64, arm64)
         run: |

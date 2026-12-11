@@ -3,9 +3,11 @@ package dockercli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,5 +53,18 @@ func TestAPipeIsPaced(t *testing.T) {
 	}
 	if out.Len() != 3*pace.Step || pace.Looks.Load()-before < 6 {
 		t.Fatalf("copied %d bytes with %d looks", out.Len(), pace.Looks.Load()-before)
+	}
+}
+
+func TestAPipeKeepsOnlyTheTailOfStderr(t *testing.T) {
+	dir := t.TempDir()
+	body := "#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\0' x >&2; echo LAST >&2; exit 3\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	code, err := PipeIn(context.Background(), time.Minute, bytes.NewReader(nil), nil, "x")
+	if code != 3 || err == nil || !strings.HasSuffix(err.Error(), "LAST") || len(err.Error()) > pipeStderrMax+512 {
+		t.Fatalf("code=%d, error of %d bytes", code, len(fmt.Sprint(err)))
 	}
 }

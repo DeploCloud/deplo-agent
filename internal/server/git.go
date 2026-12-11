@@ -32,6 +32,10 @@ func (s *Service) materializeGit(
 	cleanup = func() { _ = os.RemoveAll(dir) }
 
 	cloneURL, display, authHeader := authenticatedURL(g.GetUrl(), g.GetToken())
+	if cloneURL == "" {
+		cleanup()
+		return "", "", func() {}, fmt.Errorf("the git URL could not be read, so nothing was cloned")
+	}
 
 	if commit := strings.TrimSpace(g.GetCommit()); commit != "" {
 		if err := fetchCommit(ctx, e, dir, cloneURL, display, authHeader, commit); err != nil {
@@ -217,10 +221,15 @@ func stripVolatileGitMetadata(root string) {
 	}
 }
 
+// authenticatedURL lifts credentials off raw into a header. An unreadable URL may hide a password, so
+// it is never shown, and never used unless it is ssh's scp form (git@host:path); cloneURL is then "".
 func authenticatedURL(raw, token string) (cloneURL, display, authHeader string) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return raw, raw, ""
+		if strings.Contains(raw, "://") {
+			return "", "", ""
+		}
+		return raw, raw[strings.LastIndex(raw, "@")+1:], ""
 	}
 	user := u.User
 	u.User = nil

@@ -2,8 +2,11 @@ package server
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,25 +58,30 @@ func TestRailpackBinaryVersion(t *testing.T) {
 	}
 }
 
+// tarballServer serves a gzipped tarball of these files and answers its sha256.
+func tarballServer(t *testing.T, files ...[2]string) (*httptest.Server, string) {
+	t.Helper()
+	var b bytes.Buffer
+	gz := gzip.NewWriter(&b)
+	tw := tar.NewWriter(gz)
+	for _, f := range files {
+		_ = tw.WriteHeader(&tar.Header{Name: f[0], Mode: 0o644, Size: int64(len(f[1])), Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte(f[1]))
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(b.Bytes()) }))
+	t.Cleanup(srv.Close)
+	sum := sha256.Sum256(b.Bytes())
+	return srv, hex.EncodeToString(sum[:])
+}
+
 // installTarBinary extracts the single named executable from a release tarball, creates the tools dir on the way, and leaves it executable.
 func TestInstallTarBinary(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		gz := gzip.NewWriter(w)
-		tw := tar.NewWriter(gz)
-		for _, f := range []struct{ name, body string }{
-			{"LICENSE", "MIT"},
-			{"railpack", "#!/bin/sh\ntrue\n"},
-		} {
-			_ = tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), Typeflag: tar.TypeReg})
-			_, _ = tw.Write([]byte(f.body))
-		}
-		_ = tw.Close()
-		_ = gz.Close()
-	}))
-	defer srv.Close()
+	srv, sum := tarballServer(t, [2]string{"LICENSE", "MIT"}, [2]string{"railpack", "#!/bin/sh\ntrue\n"})
 
 	dest := filepath.Join(t.TempDir(), "tools", "railpack-0.35.0")
-	if err := installTarBinary(context.Background(), srv.URL, "railpack", dest, ""); err != nil {
+	if err := installTarBinary(context.Background(), srv.URL, "railpack", dest, sum); err != nil {
 		t.Fatalf("installTarBinary: %v", err)
 	}
 	if !usableBinary(dest) {
@@ -92,23 +100,35 @@ func TestInstallTarBinary(t *testing.T) {
 	}
 }
 
+// A binary that runs as root is never installed without a pin: an empty one is refused.
+func TestInstallTarBinaryRefusesAnEmptyPin(t *testing.T) {
+	srv, _ := tarballServer(t, [2]string{"railpack", "#!/bin/sh\ntrue\n"})
+	dest := filepath.Join(t.TempDir(), "tools", "railpack-0.35.0")
+	if err := installTarBinary(context.Background(), srv.URL, "railpack", dest, ""); err == nil || usableBinary(dest) {
+		t.Fatalf("installed with no sha256 to check (err %v)", err)
+	}
+}
+
 // A tarball without the requested binary must fail loudly rather than leave a half-installed tool behind.
 func TestInstallTarBinaryMissingEntry(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		gz := gzip.NewWriter(w)
-		tw := tar.NewWriter(gz)
-		_ = tw.WriteHeader(&tar.Header{Name: "README.md", Mode: 0o644, Size: 2, Typeflag: tar.TypeReg})
-		_, _ = tw.Write([]byte("hi"))
-		_ = tw.Close()
-		_ = gz.Close()
-	}))
-	defer srv.Close()
+	srv, sum := tarballServer(t, [2]string{"README.md", "hi"})
 
 	dest := filepath.Join(t.TempDir(), "tools", "railpack-0.35.0")
-	if err := installTarBinary(context.Background(), srv.URL, "railpack", dest, ""); err == nil {
+	if err := installTarBinary(context.Background(), srv.URL, "railpack", dest, sum); err == nil {
 		t.Fatal("want an error when the archive holds no railpack binary")
 	}
 	if _, err := os.Stat(dest); err == nil {
 		t.Fatal("a failed install must not leave the destination behind")
+	}
+}
+
+func TestRailpackSHA256_coversEveryArchItInstalls(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		if _, err := railpackAssetURL(railpackVersion, "linux", arch); err != nil {
+			t.Fatalf("%s: %v", arch, err)
+		}
+		if sum := railpackSHA256[arch]; len(sum) != 64 {
+			t.Fatalf("no sha256 pinned for railpack %s on %s", railpackVersion, arch)
+		}
 	}
 }

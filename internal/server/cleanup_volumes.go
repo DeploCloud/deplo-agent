@@ -23,10 +23,12 @@ func isBuildkitCache(mountpoint string) bool {
 
 var anonymousVolume = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// A build cache is one by its sentinel, whatever its name; any other volume only when named deplo- and empty:
+// an anonymous one has nothing on it that says whose data it holds.
 func cleanOrphanVolumes(ctx context.Context, p cleanupParams, idx *containerIndex) *pb.CleanupScopeResult {
 	return cleanDanglingVolumes(ctx, p, idx, pb.CleanupScope_CLEANUP_SCOPE_ORPHAN_VOLUMES,
 		func(name, mountpoint string) bool {
-			return isBuildkitCache(mountpoint) || anonymousVolume.MatchString(name) ||
+			return isBuildkitCache(mountpoint) ||
 				(strings.HasPrefix(name, deploVolumePrefix) && isEmptyDir(mountpoint))
 		})
 }

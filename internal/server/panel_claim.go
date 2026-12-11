@@ -259,8 +259,9 @@ func (s *Service) ClaimServer(ctx context.Context, req *pb.ClaimServerRequest) (
 	}
 	resp := &pb.ClaimServerResponse{}
 	resp.SetAside, resp.SetAsideAtMs, resp.Left = s.lastSetAside(ctx)
-	// Settled once: what a Deplo hands the agent after that is its own.
-	if readStamp(dir) == panel {
+	// Settled once: what a Deplo hands the agent after that is its own. Another Deplo's stamp means its state
+	// is not set aside yet (that failed at start): only a start that sets it aside may stamp.
+	if readStamp(dir) != "" {
 		return resp, nil
 	}
 	if err := writeStamp(dir, panel); err != nil {

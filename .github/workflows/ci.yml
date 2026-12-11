@@ -109,6 +109,40 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -o /dev/null .
           done
 
+  # gen/ is generated output: regenerated here with the pinned tools, it must match what is committed.
+  proto:
+    needs: tested
+    if: github.event_name != 'schedule' && needs.tested.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: latest
+      - name: The committed stubs are what proto/*.proto generates
+        env:
+          PROTOC_VERSION: "29.3"
+          PROTOC_SHA256: 3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/proto"
+          mkdir -p "$t/deplo"
+          curl -fsSL -o "$t/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          echo "$PROTOC_SHA256  $t/protoc.zip" | sha256sum -c -
+          unzip -q "$t/protoc.zip" -d "$t/protoc"
+          GOBIN="$t/bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.3
+          GOBIN="$t/bin" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          # The TS side needs ts-proto where a control-plane checkout keeps it; only the Go side is checked here.
+          (cd "$t/deplo" && echo '{}' > package.json && bun add ts-proto@2.23.13 > /dev/null)
+          PATH="$t/protoc/bin:$t/bin:$PATH" DEPLO_REPO="$t/deplo" bash proto/generate.sh
+          # -N: a stub of a new proto file that was never committed shows up as drift too.
+          git add -N gen/
+          git diff --exit-code -- gen/ || { echo "::error::gen/ does not match proto/*.proto: run make proto and commit it"; exit 1; }
+
   vulncheck:
     needs: tested
     if: needs.tested.outputs.skip != 'true'

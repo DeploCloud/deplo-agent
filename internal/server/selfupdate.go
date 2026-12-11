@@ -24,13 +24,14 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/atomicfile"
 	"github.com/DeploCloud/deplo-agent/internal/logpipe"
 )
 
 const selfUpdateGrace = 750 * time.Millisecond
 
 var reexec = func(path string, argv []string, env []string) error {
-	logpipe.Restore()
+	logpipe.Drain(time.Second)
 	return syscall.Exec(path, argv, env)
 }
 
@@ -99,6 +100,18 @@ func (s *Service) applyUpdate(ctx context.Context, exePath string, req *pb.SelfU
 			"the agent release has no binary for this host's architecture (%s); re-run the installer once a release includes it", runtime.GOARCH)
 	}
 
+	if !s.updating.TryLock() {
+		return nil, status.Error(codes.FailedPrecondition, "this server agent is already updating itself")
+	}
+	applied := false
+	defer func() {
+		if !applied {
+			s.updating.Unlock()
+		}
+	}()
+	if err := s.busy(); err != nil {
+		return nil, err
+	}
 	// Forward-only, like the control plane (DeploCloud/deplo docs/agents/fleet-rollout.md section 10).
 	if versionNewer(AgentVersion, req.GetVersion()) {
 		return nil, status.Errorf(codes.FailedPrecondition,
@@ -109,11 +122,16 @@ func (s *Service) applyUpdate(ctx context.Context, exePath string, req *pb.SelfU
 		return nil, err
 	}
 
+	// Asked again after the download. ponytail: work that starts in the grace before the re-exec is still cut.
+	if err := s.busy(); err != nil {
+		os.Remove(staged)
+		return nil, err
+	}
 	// The binary that runs now stays beside the new one until the new one answers (deplo ADR-0043).
 	prev := exePath + ".previous"
 	_ = os.Remove(prev)
 	kept := os.Link(exePath, prev) == nil
-	if err := os.Rename(staged, exePath); err != nil {
+	if err := atomicfile.Commit(staged, exePath); err != nil {
 		os.Remove(staged)
 		os.Remove(prev)
 		return nil, status.Errorf(codes.FailedPrecondition,
@@ -137,11 +155,33 @@ func (s *Service) applyUpdate(ctx context.Context, exePath string, req *pb.SelfU
 		}
 	}()
 
+	applied = true
 	return &pb.SelfUpdateResponse{Version: req.GetVersion(), Restarting: true}, nil
 }
 
+// SweepStagedUpdates removes the downloads a self-update killed mid-way left beside the binary.
+func SweepStagedUpdates() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+		exe = resolved
+	}
+	sweepStaged(filepath.Dir(exe))
+}
+
+func sweepStaged(dir string) {
+	left, _ := filepath.Glob(filepath.Join(dir, stagedUpdatePattern))
+	for _, f := range left {
+		_ = os.Remove(f)
+	}
+}
+
+const stagedUpdatePattern = ".deplo-agent-update-*"
+
 func (s *Service) stageVerifiedBinary(ctx context.Context, exe, url, wantSha256 string) (string, error) {
-	return stageVerified(ctx, filepath.Dir(exe), ".deplo-agent-update-*", "agent", url, wantSha256)
+	return stageVerified(ctx, filepath.Dir(exe), stagedUpdatePattern, "agent", url, wantSha256)
 }
 
 // stageVerified downloads one release binary into dir and returns its path once the sha256 matches; `what` names it in errors.
@@ -178,6 +218,10 @@ func stageVerified(ctx context.Context, dir, pattern, what, url, wantSha256 stri
 	}
 	if err := tmp.Chmod(0o755); err != nil {
 		return cleanup(status.Errorf(codes.Internal, "chmod staged binary: %v", err))
+	}
+	// On disk before the rename: a crash after it must not leave an empty binary in the agent's place.
+	if err := tmp.Sync(); err != nil {
+		return cleanup(status.Errorf(codes.Internal, "sync staged binary: %v", err))
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpPath)

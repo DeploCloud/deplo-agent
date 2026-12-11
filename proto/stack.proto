@@ -1,0 +1,162 @@
+syntax = "proto3";
+
+// A deployed stack: its lifecycle, a reroute, and what can be read off it.
+package deplo.agent.v1;
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+// One template config file a compose stack bind-mounts (SOURCE_KIND_COMPOSE).
+message MountFile {
+  string path = 1;
+  string content = 2;
+}
+
+message StackRef {
+  string slug = 1;
+  // Tear down the stack's named volumes too (`docker compose down -v`) and remove the
+  // on-disk compose file.
+  bool remove_volumes = 2;
+  // DestroyStack only: named volumes to reclaim BY NAME, on top of whatever the `down
+  // -v` finds. Every entry must start with `deplo-` (the agent refuses the rest), so
+  // this can only ever reclaim volumes Deplo itself creates.
+  repeated string reclaim_volumes = 3;
+  // DestroyStack only: the set-aside copies of those volumes and of the stack's Files
+  // go too, for an App that is deleted (capability `teardown.set-aside`).
+  bool drop_set_aside = 5;
+  // StopStack only: stop just these compose services instead of the whole stack. Empty
+  // stops everything, which is what every caller before the restart-loop guard meant.
+  // Field 4 is ADDITIVE (contract stays V1); gated on the `stack.stop-services` capability.
+  repeated string services = 4;
+}
+
+message StackResult {
+  bool ok = 1;
+  string error = 2;
+  // ImportVolume / ImportFiles only: how many bytes of the COMPRESSED stream this host
+  // actually consumed, and their sha256.
+  int64 bytes_written = 3;
+  string sha256 = 4;
+  // ImportVolume / ImportHostPath only: entries the sanitising import refused to write -
+  // here, links whose target leaves the archive. Left empty by an agent without the
+  // "volume-copy.drop-report" capability, which reads as "not reported", never "none".
+  int32 dropped_links = 5;
+  // Device, fifo and socket entries dropped. Stripped mode bits are not counted: they
+  // change no content.
+  int32 dropped_special = 6;
+  // The first few dropped entry names, truncated, so a message can name them.
+  repeated string dropped_names = 7;
+}
+
+// A label-only reroute of an already-deployed stack (no build, no env change
+// beyond what the control plane re-sends). Mirrors the compose-write half of a
+// Deploy: the control plane renders everything, the agent just writes + brings up.
+message RerouteRequest {
+  // Stack identity - keys the stack file, compose project and container name.
+  string slug = 1;
+  // The fully re-rendered stack YAML with the new domain/label set. Opaque to the
+  // agent (same contract as DeployRequest.compose_yaml).
+  string compose_yaml = 2;
+  // Decrypted env for ${VAR} interpolation; written to <stack_dir>/<slug>.env
+  // (0600) and passed as --env-file. Empty => no env-file.
+  map<string, string> env = 3;
+  // Compose mount files to (re)materialise under <stack_dir>/files/<slug>/ before
+  // bringing the stack up. Empty for single-image projects.
+  repeated MountFile mounts = 4;
+  // The app's extra `compose up` flags, same contract as
+  // DeployRequest.compose_up_args - a reroute brings the stack up too, so the
+  // flags the operator asked for apply here as well.
+  repeated string compose_up_args = 5;
+  // Same contract as DeployRequest.network - a reroute brings the stack up too, so
+  // the network must exist and Traefik must be on it.
+  string network = 6;
+  // Same contract as DeployRequest.files_bind_sources.
+  repeated string files_bind_sources = 7;
+  // Pull every image again before `up`, so a moved tag (a patch release) is picked up.
+  // Unset keeps pulling only the missing ones. Advertised as `reroute.pull`.
+  bool pull_images = 8;
+  // Only these compose services are brought up, without their dependencies: a routing change
+  // never starts, stops or waits on another service of the App. Empty brings the whole stack up,
+  // as before. Advertised as `reroute.services`.
+  repeated string services = 9;
+}
+
+message ReadStackResponse {
+  // Whether a stack file exists on disk for this slug.
+  bool exists = 1;
+  // The rendered stack YAML (empty when exists=false).
+  string yaml = 2;
+  // When a container of the stack last ran, as Unix ms: now while one runs (running), else the latest exit.
+  // 0 when the stack has no container. Hello capability `volumes.newest-wins`.
+  int64 last_ran_ms = 3;
+  bool running = 4;
+}
+
+message InspectRequest {
+  // Inspect by container/stack name (the agent maps slug -> deplo-<slug>).
+  string slug = 1;
+}
+
+message InspectResponse {
+  bool exists = 1;
+  bool running = 2;
+  // Raw docker state string (running, exited, ...).
+  string state = 3;
+}
+
+// Ask whether a host TCP port can be published (see the CheckPort RPC comment).
+message CheckPortRequest {
+  // The host port to test (1-65535). Out-of-range => the agent reports it as not
+  // available with a reason, never a bind attempt.
+  int32 port = 1;
+}
+
+message CheckPortResponse {
+  // True when the agent could bind (and immediately released) the port on the
+  // host - i.e. nothing else holds it right now.
+  bool available = 1;
+  // "" when available; otherwise a human-readable reason (in use / out of range).
+  string reason = 2;
+}
+
+// One HTTP GET to a container of an app's stack (see the ProbeHttp RPC comment).
+// The agent picks the ADDRESS; the caller only picks what to ask for.
+message ProbeHttpRequest {
+  // The app the container must belong to (its `deplo.project` label). Empty is
+  // refused - an unscoped probe could reach any container on the host.
+  string project_id = 1;
+  // The app's slug, used to read the compose service out of a container name
+  // (deplo-<slug>-<service>-N), exactly as ListInstances does.
+  string slug = 2;
+  // Which compose service to reach. Empty => the app's first running container
+  // (the single-image case, where the stack has exactly one).
+  string service = 3;
+  // The port INSIDE the container (1-65535) - the same port Traefik is routed
+  // to, not a published host port.
+  int32 port = 4;
+  // Absolute request path ("/", "/favicon.ico"). Must start with "/" and carry
+  // no control characters; anything else is refused rather than sent.
+  string path = 5;
+  // Host header to send. Empty => the container's IP. An app that only answers
+  // on its own hostname (ALLOWED_HOSTS, a configured site URL) needs its real
+  // domain here. Validated as a hostname, never a URL, never a header list.
+  string host = 6;
+  // Cap on the body bytes returned. 0 => the agent's default; the agent clamps
+  // to its own ceiling regardless, so a caller can never ask for an unbounded
+  // read.
+  int32 max_bytes = 7;
+}
+
+message ProbeHttpResponse {
+  // HTTP status of the response (200, 404, 301, …).
+  int32 status = 1;
+  // Content-Type header, lowercased, parameters kept ("image/png",
+  // "text/html; charset=utf-8"). Empty when the response carried none.
+  string content_type = 2;
+  // The body, truncated to max_bytes.
+  bytes body = 3;
+  // True when the body was longer than max_bytes and was cut.
+  bool truncated = 4;
+  // The Location header on a 3xx (empty otherwise). The agent does NOT follow
+  // it: the control plane decides whether the target is still this app.
+  string location = 5;
+}

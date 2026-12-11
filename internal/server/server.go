@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -45,9 +46,6 @@ var Capabilities = []string{
 	"container-stats",
 	"metrics-stream",
 	"metrics.netns",
-	"dev",
-	"ssh-gateway",
-	"tunnel",
 	"self-update",
 	"self-uninstall",
 	"backup",
@@ -140,6 +138,8 @@ var Capabilities = []string{
 	"deploy.image-volumes",
 	// WriteStoreFile's sealed stream: an artifact is kept only when a trailer names exactly what landed.
 	"backup-store.sealed",
+	// CancelDeploy: a stopped deploy never goes live.
+	"deploy.cancel",
 }
 
 // AgentVersion is the version this agent reports over Hello.
@@ -165,6 +165,10 @@ type Service struct {
 	mu      sync.Mutex
 	deploys map[string]*inflight
 	jobs    map[string]*job
+	work    atomic.Int64
+	calls   atomic.Int64 // unary calls in flight, SelfUpdate its own among them: a stop waits on them, busy cannot
+	// Held from the first SelfUpdate on: a second would keep the new binary as .previous.
+	updating sync.Mutex
 
 	certMgr    *CertManager
 	pendingMu  sync.Mutex
@@ -228,6 +232,7 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 	sweepInventoryDirs(buildTmpDir)
 	sweepInventoryDirs(filepath.Join(dataBase, "inventory"))
 	unpaused := sweepBackupHolds(filepath.Join(dataBase, "backup-holds"))
+	removeBuildSwap(filepath.Join(dataBase, buildSwapName)) // a build the agent did not see to its end
 	s := &Service{
 		unpausedAtStart: unpaused,
 		stackDir:        stackDir,
@@ -408,15 +413,41 @@ func (s *Service) ReattachDeploy(req *pb.ReattachRequest, stream pb.Agent_Reatta
 	return f.subscribe(stream.Context(), req.GetFromSeq(), stream.Send)
 }
 
+// CancelDeploy stops a deploy that has not started going live; one that has finishes, so no stack is left half switched.
+func (s *Service) CancelDeploy(ctx context.Context, req *pb.CancelDeployRequest) (*pb.CancelDeployResponse, error) {
+	s.mu.Lock()
+	f := s.deploys[req.GetDeployId()]
+	s.mu.Unlock()
+	if f == nil {
+		return &pb.CancelDeployResponse{}, nil
+	}
+	f.mu.Lock()
+	done := f.done
+	f.mu.Unlock()
+	if !done {
+		f.cancel()
+	}
+	return &pb.CancelDeployResponse{Found: !done}, nil
+}
+
+// deployCanceled is the result of a deploy CancelDeploy stopped before it went live.
+const deployCanceled = "The deploy was canceled before it went live"
+
 func (s *Service) driveDeploy(ctx context.Context, id string, req *pb.DeployRequest, contextFile string, f *inflight) {
+	defer s.working()()
 	defer f.cancel()
 	if contextFile != "" {
 		defer os.Remove(contextFile)
 	}
-	e := &emitter{send: func(ev *pb.DeployEvent) error {
+	e := &emitter{}
+	e.send = func(ev *pb.DeployEvent) error {
+		// A step the cancel killed fails with its own error; the deploy's result says why it stopped.
+		if r := ev.GetResult(); r != nil && !r.GetReady() && !e.live.Load() && ctx.Err() != nil {
+			r.Error = deployCanceled
+		}
 		f.append(ev)
 		return nil
-	}}
+	}
 	func() {
 		defer func() {
 			if r := recover(); r != nil {

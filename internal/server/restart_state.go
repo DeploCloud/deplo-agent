@@ -13,7 +13,7 @@ const (
 	restartDefaultFail = 3
 )
 
-// restartState is one app's counter. https://deplo.build/docs/guides/health-checks-and-automatic-restarts
+// restartState is one app's counter. https://deplo.build/docs/guides/configure/health-checks#automatic-restarts
 type restartState struct {
 	rule     *pb.RestartRule
 	fails    map[string]int

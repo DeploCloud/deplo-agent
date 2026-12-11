@@ -143,3 +143,34 @@ func TestSettlePanel_freshAgentStampsAtOnce(t *testing.T) {
 		t.Fatal("the same Deplo's state was set aside")
 	}
 }
+
+// A claim never stamps over another Deplo's state that a failed start could not set aside: the next start tries again.
+func TestClaimServer_waitsForAFailedSetAside(t *testing.T) {
+	dir, panel := panelDir(t)
+	writeJSON(t, filepath.Join(dir, "link-addresses.json"), map[string]string{"primary": "https://old.example"})
+	if err := writeStamp(dir, "another-deplo"); err != nil {
+		t.Fatal(err)
+	}
+	stubHost(t, nil)
+	// A file where the set-aside folder goes fails the move, root or not.
+	if err := os.WriteFile(filepath.Join(dir, setAsideRoot), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	s.SetAgentDir(dir)
+	s.SettlePanel()
+	if _, err := s.ClaimServer(context.Background(), &pb.ClaimServerRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if readStamp(dir) != "another-deplo" {
+		t.Fatal("the claim stamped this Deplo over state it never set aside")
+	}
+	if err := os.Remove(filepath.Join(dir, setAsideRoot)); err != nil {
+		t.Fatal(err)
+	}
+	s.SettlePanel()
+	to := onlySetAside(t, dir)
+	if readStamp(dir) != panel || !exists(filepath.Join(to, "link-addresses.json")) {
+		t.Fatal("the next start did not set the other Deplo's state aside")
+	}
+}

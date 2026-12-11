@@ -49,7 +49,7 @@ func Collect(dataDir string) Metrics {
 		memUsed = 0
 	}
 	memTotal := mem.total
-	diskUsed, diskTotal, diskAvail := diskBytes(dataDir)
+	diskUsed, diskTotal, diskAvail := Disk(dataDir)
 	l1, l5, l15 := loadavg()
 
 	m := Metrics{
@@ -161,7 +161,8 @@ func readMem() memInfo {
 	return m
 }
 
-func diskBytes(path string) (used, total, avail int64) {
+// Disk is the filesystem holding path: used is what holds data, avail what is left to write past root's reserve.
+func Disk(path string) (used, total, avail int64) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
 		return 0, 0, 0

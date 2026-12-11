@@ -3,8 +3,10 @@ package server
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
+	"github.com/DeploCloud/deplo-agent/internal/pace"
 )
 
 var volumeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -32,19 +35,26 @@ func validateVolumeName(name string) error {
 	return nil
 }
 
+// addDirToTar reads through an os.Root: an app's container can swap a file for a link mid-walk (AGT-03).
 func addDirToTar(tw *tar.Writer, root, prefix string) error {
-	return filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	fsys := r.FS()
+	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
+		if p == "." {
 			return nil
 		}
-		name := prefix + "/" + filepath.ToSlash(rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		name := prefix + "/" + p
 		switch {
 		case info.IsDir():
 			return tw.WriteHeader(&tar.Header{
@@ -54,22 +64,34 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 				ModTime:  info.ModTime(),
 			})
 		case info.Mode().IsRegular():
-			hdr := &tar.Header{
-				Name:     name,
-				Mode:     int64(info.Mode().Perm()),
-				Size:     info.Size(),
-				Typeflag: tar.TypeReg,
-				ModTime:  info.ModTime(),
+			f, err := openRegular(r, p, os.O_RDONLY, 0)
+			if errors.Is(err, errNotRegular) {
+				return nil
 			}
-			if err := tw.WriteHeader(hdr); err != nil {
-				return err
-			}
-			f, err := os.Open(p)
 			if err != nil {
 				return err
 			}
 			defer f.Close()
-			_, err = io.Copy(tw, f)
+			// The header comes from the open file, and exactly its size is copied: a file that grows or
+			// shrinks while the app runs must not break the archive.
+			fi, err := f.Stat()
+			if err != nil {
+				return err
+			}
+			hdr := &tar.Header{
+				Name:     name,
+				Mode:     int64(fi.Mode().Perm()),
+				Size:     fi.Size(),
+				Typeflag: tar.TypeReg,
+				ModTime:  fi.ModTime(),
+			}
+			if err := tw.WriteHeader(hdr); err != nil {
+				return err
+			}
+			n, err := io.CopyN(tw, f, hdr.Size)
+			if err == io.EOF {
+				_, err = io.CopyN(tw, zeroReader{}, hdr.Size-n)
+			}
 			return err
 		default:
 			return nil
@@ -91,11 +113,13 @@ func addBytesToTar(tw *tar.Writer, name string, content []byte) error {
 	return err
 }
 
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
 func extractToDir(root, rel string, hdr *tar.Header, r io.Reader) error {
-	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
-		if seg == ".." {
-			return fmt.Errorf("archive entry %q escapes the target dir", rel)
-		}
+	if hasDotDot(rel) {
+		return fmt.Errorf("archive entry %q escapes the target dir", rel)
 	}
 	name := strings.TrimPrefix(filepath.Clean("/"+rel), "/")
 	if hdr.Typeflag != tar.TypeDir && hdr.Typeflag != tar.TypeReg {
@@ -121,7 +145,10 @@ func extractToDir(root, rel string, hdr *tar.Header, r io.Reader) error {
 			return err
 		}
 	}
-	f, err := dir.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777))
+	f, err := openRegular(dir, name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777))
+	if errors.Is(err, errNotRegular) {
+		return fmt.Errorf("%s is not a regular file here, so it is not overwritten", name)
+	}
 	if err != nil {
 		return err
 	}
@@ -136,12 +163,13 @@ func wipeVolume(ctx context.Context, vol string) error {
 	}
 	code, err := dockercli.Stream(ctx, 5*time.Minute, func(string) {}, "",
 		volumeHelperRun(ctx, "-v", vol+":/v", volumeHelperImage,
-			"sh", "-c", "rm -rf /v/..?* /v/.[!.]* /v/* 2>/dev/null || true")...)
+			// A glob that matches nothing already exits 0, so a non-zero exit is a file that stayed.
+			"sh", "-c", `rm -rf /v/..?* /v/.[!.]* /v/* && [ -z "$(ls -A /v)" ]`)...)
 	if err != nil {
 		return err
 	}
 	if code != 0 {
-		return fmt.Errorf("wipe exited %d", code)
+		return fmt.Errorf("the volume could not be emptied (exit %d)", code)
 	}
 	return nil
 }
@@ -161,6 +189,9 @@ func parseEnvFile(s string) map[string]string {
 	}
 	return out
 }
+
+// ponytail: one deadline sized for the largest archive at the pace floor; an idle timeout if a stuck helper must die sooner.
+const restoreExtractTimeout = 10*time.Minute + time.Duration(maxProjectRestoreBytes/pace.Floor)*time.Second
 
 type volumeStreams struct {
 	ctx     context.Context
@@ -182,7 +213,7 @@ func newVolumeStreams(ctx context.Context, vols []string) *volumeStreams {
 		pr, pw := io.Pipe()
 		w := &volumeWriter{pw: pw, tw: tar.NewWriter(pw), done: make(chan error, 1)}
 		go func(v string, reader *io.PipeReader) {
-			code, err := dockercli.PipeIn(ctx, 10*time.Minute, reader, nil,
+			code, err := dockercli.PipeIn(ctx, restoreExtractTimeout, reader, nil,
 				volumeHelperRun(ctx, "-i", "-v", v+":/v", volumeHelperImage,
 					"tar", "-C", "/v", "-xf", "-")...)
 			if err == nil && code != 0 {

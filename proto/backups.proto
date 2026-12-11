@@ -1,0 +1,331 @@
+syntax = "proto3";
+
+// Backups and restores of a database or an App, and the stores that keep them.
+package deplo.agent.v1;
+
+import "logs.proto";
+import "stack.proto";
+
+option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
+
+// What a backup/restore targets. A DATABASE is dumped via the engine's tool
+// (`docker exec`); a PROJECT is the tar of its volumes + files + the compose/
+// env snapshot. New kinds are new enum cases, never a redesign (D6).
+enum BackupKind {
+  BACKUP_KIND_UNSPECIFIED = 0;
+  BACKUP_KIND_DATABASE = 1;
+  BACKUP_KIND_PROJECT = 2;
+}
+
+// The S3 destination: the bucket coordinates, the exact object key and the DECRYPTED
+// creds. The control plane decrypts and sends plaintext over mTLS; the agent never holds
+// the encryption key, as for Deploy's env.
+message S3Target {
+  string endpoint = 1;     // e.g. s3.amazonaws.com or a MinIO host:port
+  string region = 2;       // e.g. us-east-1 ("" => the SDK default)
+  string bucket = 3;
+  string access_key = 4;   // decrypted; never logged
+  string secret_key = 5;   // decrypted; never logged
+  string object_key = 6;   // the exact object key (PUT/GET target)
+  // Whether to address the bucket path-style (bucket in the URL path, not the
+  // host). MinIO / many S3-compatibles need this; AWS uses virtual-host style.
+  // The control plane decides from the destination's provider.
+  bool path_style = 7;
+  // Opt OUT of the SSRF guard that refuses an endpoint resolving to a loopback,
+  // link-local or private address. It exists because deplo is a SELF-HOSTING platform
+  // and "my MinIO is at 10.0.0.5" is the ordinary case, not the attack.
+  bool allow_private_endpoint = 8;
+  // Per-destination quirks of ONE S3-compatible store, as `--flag=value` tokens
+  // (`--s3-sign-accept-encoding=false`, `--s3-force-path-style=true`, …).
+  repeated string extra_args = 9;
+}
+
+// A directory on THIS host's filesystem that holds backup artifacts - the second
+// destination shape, for a user who would rather keep backups on a VPS they already pay
+// for than sign up for a bucket.
+message StoreTarget {
+  string root = 1;
+  string object_key = 2;
+}
+
+// The database descriptor for a DATABASE backup/restore. The control plane
+// resolves the container name + engine details from its store; the agent stays
+// dumb about Deplo's DB model and just runs the right tool inside the container.
+message DatabaseDescriptor {
+  // The DB container to `docker exec` into (the agent re-derives nothing - it
+  // execs exactly this name). For a Deplo DB this is the compose container of
+  // the db-<name> stack.
+  string container = 1;
+  // The engine, lower-case: "postgres" | "mysql" | "mariadb" | "mongodb" |
+  // "redis" | "clickhouse". Selects the dump/restore tool + flags.
+  string db_type = 2;
+  // The logical database name to dump/restore (the default DB for the engine).
+  string db_name = 3;
+  // The superuser the dump tool authenticates as inside the container.
+  string user = 4;
+  // The engine password, decrypted by the control plane.
+  string password = 5;
+  // The container's deplo.project label. When set, the agent refuses a container that
+  // does not carry it, before any exec.
+  string project_id = 6;
+}
+
+// The project descriptor for a PROJECT backup/restore. The control plane resolves
+// the persistent state's three shapes into a flat name list (host bind mounts
+// excluded) so the agent stays dumb about Deplo's volume-naming scheme.
+message ProjectDescriptor {
+  // The project slug - keys the files dir (<stack-dir>/files/<slug>) and the
+  // stack the restore re-Reroutes.
+  string slug = 1;
+  // The host volume names to tar: the named-volume shape (hostVolumeName =
+  // deplo-<slug>-<name>) AND the compose-stack volumes the control plane parsed out of
+  // the rendered YAML.
+  repeated string volume_names = 2;
+  // Whether to include the project files dir (<stack-dir>/files/<slug>) in the
+  // archive. False when the project has no files dir.
+  bool include_files = 3;
+  // The rendered compose YAML snapshot, captured into the archive so a restore
+  // can re-Reroute the EXACT config that was backed up (full data + config
+  // restore). Opaque to the agent.
+  string compose_yaml = 4;
+  // The decrypted env snapshot for the re-Reroute on restore. Stored in the
+  // archive; the env secrets are written 0600 like every other env-file. Empty
+  // for single-image projects that bake env into the compose.
+  map<string, string> env_snapshot = 5;
+  // Compose mount files (template config) to re-materialise on restore, mirroring
+  // RerouteRequest.mounts. Empty for single-image projects.
+  repeated MountFile mounts = 6;
+  // The app's CURRENT tenant network, for the Reroute a restore ends in. Set on the
+  // RESTORE path only: a backup does not need it, and the network the app is on today
+  // is not necessarily the one the snapshot was taken on.
+  string network = 7;
+}
+
+message BackupRequest {
+  BackupKind kind = 1;
+  // The destination: exactly one of `s3` / `store`, unless `stream_out` is set
+  // (in which case neither is needed - the caller IS the sink).
+  S3Target s3 = 2;
+  // Exactly one of these is set, per `kind`.
+  DatabaseDescriptor database = 3;
+  ProjectDescriptor project = 4;
+  StoreTarget store = 5;
+  // The age recipient ("age1…", an X25519 public key) the artifact is encrypted to.
+  // REQUIRED whenever the artifact is not going to S3 - a store write or a stream_out
+  // relay with an empty recipient is an ERROR, never a silent plaintext write.
+  string age_recipient = 6;
+  // Emit the artifact as BackupEvent.data frames instead of writing it anywhere. The
+  // BackupResult still reports the size this host produced - the durable number is the
+  // destination's StoreResult.bytes_written.
+  bool stream_out = 7;
+  // Postgres only. BASE writes a physical base backup instead of a dump; LOG writes the change-log
+  // segments Postgres archived into <PGDATA>/deplo-wal since the last LOG, then removes them there.
+  // A LOG with nothing waiting succeeds with an empty object_key and writes no artifact.
+  PostgresArchive archive = 8;
+  // Send the artifact to this member of the cluster over its private network, keyed store.object_key;
+  // that member was told to expect it (ExpectClusterBackup). Capability "backup-store.member".
+  string member_fingerprint = 9;
+}
+
+enum PostgresArchive {
+  POSTGRES_ARCHIVE_NONE = 0;
+  POSTGRES_ARCHIVE_BASE = 1;
+  POSTGRES_ARCHIVE_LOG = 2;
+}
+
+// One event in the backup stream. Exactly one arm is set; the terminal arm is
+// always `result`. Mirrors the Deploy stream's log/result shape so the control
+// plane reuses the same SSE plumbing.
+message BackupEvent {
+  oneof event {
+    LogLine log = 1;
+    BackupResult result = 2;
+    // A slice of the finished artifact, emitted only under BackupRequest.stream_out.
+    bytes data = 3;
+  }
+}
+
+message BackupResult {
+  // True => the dump completed and the artifact reached its destination.
+  bool ok = 1;
+  // A human-readable reason on failure (empty on success).
+  string error = 2;
+  // The object key written (echoes the destination's object_key on success) and
+  // its size in bytes - recorded on the control plane's BackupRun.
+  string object_key = 3;
+  int64 size_bytes = 4;
+  // Hex sha256 of the artifact as written.
+  string sha256 = 5;
+  // How big the artifact is once DECRYPTED - i.e. exactly how many bytes ReadStoreFile
+  // emits when it is handed an age identity, which is what a download hands to a
+  // browser.
+  int64 decrypted_size_bytes = 6;
+  // How long the app's containers were paused so its volumes could be copied
+  // consistently, in milliseconds. 0 when nothing was held.
+  int64 held_ms = 7;
+  // Why the app stayed paused for the whole copy instead of only while its data was
+  // copied on its own server's disk; empty when it was not.
+  string held_why = 8;
+  // Under member_fingerprint: "direct" or "relay", how it went; "none" when that member could not be
+  // reached and nothing was read, so the caller may send it another way.
+  string path = 9;
+}
+
+message RestoreRequest {
+  BackupKind kind = 1;
+  S3Target s3 = 2; // object_key points at the artifact to restore FROM
+  DatabaseDescriptor database = 3;
+  ProjectDescriptor project = 4;
+  StoreTarget store = 5; // object_key points at the artifact to restore FROM
+  // The age identity ("AGE-SECRET-KEY-1…") the artifact was encrypted to. Kept on THIS
+  // message and never on BackupRequest so a private key cannot ride a routine nightly
+  // backup out to a storage host.
+  string age_identity = 6;
+  // The hex sha256 the control plane recorded when it WROTE this artifact, so the agent
+  // can prove the bytes it is about to act on are that artifact.
+  string expected_sha256 = 7;
+  // Postgres base backups only: the folder, at the same destination, of the change-log artifacts
+  // (BackupRequest.archive LOG) to replay after the base backup, in name order.
+  string log_prefix = 8;
+  // PROJECT only: put the copy replication keeps on this member in place of the App's Volumes and
+  // Files, instead of reading an artifact. Needs `cluster.replicas`; s3 and store are ignored.
+  bool from_replica = 9;
+  // With store: the store is on that member, told to expect this server (ExpectClusterFetch), and
+  // the artifact is read from it over the cluster's private network. Capability "backup-store.fetch".
+  string member_fingerprint = 10;
+}
+
+message RestoreEvent {
+  oneof event {
+    LogLine log = 1;
+    RestoreResult result = 2;
+  }
+}
+
+message RestoreResult {
+  bool ok = 1;
+  string error = 2;
+  // Under member_fingerprint: "direct", "relay", or "none" when that member answered nothing before
+  // a byte was read; empty otherwise.
+  string path = 3;
+}
+
+message S3CheckRequest {
+  // Bucket coordinates + creds; object_key is ignored (this is a bucket probe).
+  S3Target s3 = 1;
+  // Set instead of `s3` to probe a STORE root on this host: resolve it, honour the sentinel
+  // rule, create the managed root if asked, round-trip a probe file, sweep stale `.partial`
+  // artifacts and report headroom. object_key is ignored.
+  StoreTarget store = 2;
+}
+
+message S3CheckResponse {
+  // True when the destination is reachable AND writable.
+  bool ok = 1;
+  // "" on success; a human-readable reason otherwise (bad creds, no bucket,
+  // unmarked root, read-only mount) - surfaced as the destination's status detail.
+  string error = 2;
+  // Store probes only (0 for S3): the resolved root's filesystem headroom, so the UI
+  // can show how much room a destination has left without a second RPC.
+  int64 free_bytes = 3;
+  int64 total_bytes = 4;
+  // The root the agent actually resolved (the managed one when the request left
+  // `root` empty), so the UI can show the real path rather than a blank.
+  string root = 5;
+}
+
+message S3DeleteRequest {
+  // s3.object_key is the key (or, with `prefix`, the prefix) to remove.
+  S3Target s3 = 1;
+  // When true, delete EVERY object under the destination's object_key as a
+  // prefix (retention / delete-with-artifacts of a whole target's folder). When
+  // false, delete the single exact key. Defaults to a single-key delete.
+  bool prefix = 2;
+  // Set instead of `s3` to delete from a STORE on this host. A prefix delete
+  // here is a recursive directory removal, which is why StoreTarget's root rules
+  // are not optional: a prefix that resolves to the root itself is REFUSED.
+  StoreTarget store = 3;
+}
+
+message S3DeleteResponse {
+  bool ok = 1;
+  string error = 2;
+  // How many objects were deleted (0 when already absent - still ok, idempotent).
+  int64 deleted = 3;
+}
+
+message ReadStoreFileRequest {
+  // The artifact to stream out. Same root rules as every other StoreTarget.
+  StoreTarget store = 1;
+  // When set, DECRYPT on the way out (but do not decompress): the caller gets the
+  // .tar.gz / .dump.gz the user actually wants to download.
+  string age_identity = 2;
+  // The hex sha256 the control plane recorded when it WROTE this artifact, so the agent
+  // can prove the bytes it is about to act on are that artifact.
+  string expected_sha256 = 3;
+  // Set INSTEAD of `store` to read the artifact out of a BUCKET. It exists because a
+  // backup a user cannot get their hands on is half a backup.
+  S3Target s3 = 4;
+}
+
+// A framed chunk of an artifact transfer. ReadStoreFile emits a sequence of
+// `data` chunks (no header). WriteStoreFile expects the FIRST message to be a
+// `header` and all following messages to be `data`.
+message StoreChunk {
+  message Header {
+    // Where to land the artifact on the DESTINATION host.
+    StoreTarget store = 1;
+    // Overwrite an artifact already at this key. False by default: object keys
+    // carry a run id and are unique, so a collision means something is wrong and
+    // silently clobbering it would destroy a good backup.
+    bool overwrite = 2;
+    // The stream ends with a trailer: the artifact is kept only when it holds
+    // exactly what the trailer names (capability `backup-store.sealed`).
+    bool sealed = 3;
+  }
+  // What the sender sent, the last frame of a sealed stream.
+  message Trailer {
+    int64 size_bytes = 1;
+    string sha256 = 2;
+  }
+  oneof frame {
+    Header header = 1;
+    // A raw slice of the (already age-encrypted) artifact. Chunked well under
+    // the gRPC max message size; reassembled in order on the destination.
+    bytes data = 2;
+    Trailer trailer = 3;
+  }
+}
+
+message StoreResult {
+  bool ok = 1;
+  string error = 2;
+  // What actually landed. A filesystem has no ETag, so these two are the only
+  // durable proof of the transfer, and they are what the control plane records
+  // on the BackupRun, not the source's own count.
+  int64 bytes_written = 3;
+  string sha256 = 4;
+}
+
+// A framed chunk of a cross-host restore (RestoreFrom), mirroring StoreChunk.
+message RestoreChunk {
+  message Header {
+    BackupKind kind = 1;
+    DatabaseDescriptor database = 2;
+    ProjectDescriptor project = 3;
+    // The age identity the artifact was encrypted to. Always required: this RPC
+    // exists only for store artifacts, and those are always encrypted.
+    string age_identity = 4;
+    // The hex sha256 the control plane recorded when it WROTE this artifact, so the
+    // agent can prove the bytes it is about to act on are that artifact.
+    string expected_sha256 = 5;
+    // The artifact came from OUTSIDE the fleet - a file somebody uploaded - so nothing
+    // in it may ever configure what comes back up. That fallback exists for artifacts
+    // Deplo itself wrote, before it recorded digests.
+    bool untrusted_config = 6;
+  }
+  oneof frame {
+    Header header = 1;
+    bytes data = 2;
+  }
+}

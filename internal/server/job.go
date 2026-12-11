@@ -105,6 +105,7 @@ func (s *Service) StartJob(ctx context.Context, req *pb.StartJobRequest) (*pb.St
 }
 
 func (s *Service) driveJob(ctx context.Context, id string, req *pb.StartJobRequest, j *job) {
+	defer s.working()()
 	defer j.cancel()
 	func() {
 		defer func() {

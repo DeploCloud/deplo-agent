@@ -168,8 +168,7 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 
 	plan := resolveShellPlan(ctx, name, req.GetImage())
 	if !plan.raw() {
-		args := append(append([]string{"exec", name}, plan.run...), command)
-		res, err := dockercli.RunTail(ctx, 30*time.Second, execOutputTailBytes, args...)
+		res, err := runExec(ctx, append(append([]string{name}, plan.run...), command)...)
 		if err != nil {
 			return nil, err
 		}
@@ -185,8 +184,7 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 	if len(argv) == 0 {
 		return &pb.ExecResponse{Code: 0, RawMode: true}, nil
 	}
-	args := append([]string{"exec", name}, argv...)
-	res, err := dockercli.RunTail(ctx, 30*time.Second, execOutputTailBytes, args...)
+	res, err := runExec(ctx, append([]string{name}, argv...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +194,12 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 		Stderr:  res.Stderr,
 		RawMode: true,
 	}, nil
+}
+
+// runExec is `docker exec <args>` for a call that may end first: RunTail marks the command, so the
+// processes it started in the container are killed with the call.
+func runExec(ctx context.Context, args ...string) (dockercli.Result, error) {
+	return dockercli.RunTail(ctx, 30*time.Second, execOutputTailBytes, append([]string{"exec"}, args...)...)
 }
 
 // ShellLabel returns the default/chosen container's shell label for the banner.

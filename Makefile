@@ -2,7 +2,7 @@
 # one per server, that owns the host-coupled half of the platform over mTLS gRPC.
 #
 #   make build     -> ./bin/deplo-agent (static, this platform)
-#   make proto     -> regenerate Go + TS stubs from proto/agent.proto
+#   make proto     -> regenerate Go + TS stubs from proto/*.proto
 #   make test      -> go test ./...
 #   make vet       -> go vet ./...
 #   make fmt       -> gofmt the Go, Prettier the docs and workflows
@@ -31,9 +31,9 @@ vet:
 	go vet ./...
 
 # Regenerate BOTH sides of the contract: the Go agent stubs (here) AND the TS
-# control-plane client (written to ../deplo/lib/agent/gen when that checkout is a
-# sibling - see proto/generate.sh). Commit the Go stubs here; copy the TS stub
-# into the control-plane repo.
+# control-plane client, written to ../deplo/lib/agent/gen or $DEPLO_REPO; without
+# that checkout it fails (see proto/generate.sh). Commit the Go stubs here and the
+# TS stub in the control-plane repo.
 proto:
 	bash proto/generate.sh
 

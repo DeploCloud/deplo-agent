@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -88,11 +87,11 @@ func main() {
 	go server.EnsureRestart(context.Background())
 
 	if *insecure && !loopbackAddr(*addr) {
-		log.Fatalf("deplo-agent: --insecure serves without mTLS, so it needs a loopback --addr (got %q)", *addr)
+		fatalf("deplo-agent: --insecure serves without mTLS, so it needs a loopback --addr (got %q)", *addr)
 	}
 
 	if err := os.MkdirAll(*buildTmpDir, 0o755); err != nil {
-		log.Fatalf("deplo-agent: build-tmp: %v", err)
+		fatalf("deplo-agent: build-tmp: %v", err)
 	}
 
 	cert, key, ca := *certFile, *keyFile, *caFile
@@ -100,22 +99,17 @@ func main() {
 		m := bootstrap.Paths(*agentDir)
 		if !bootstrap.Provisioned(*agentDir) {
 			if *bootstrapTok == "" || *bootstrapURL == "" {
-				log.Fatalf("deplo-agent: not provisioned and no bootstrap token/url given (run via the dashboard's install command)")
-			}
-			port := 0 // a linking agent has no port to report
-			if *addr != "" {
-				port = portFromAddr(*addr)
+				fatalf("deplo-agent: not provisioned and no bootstrap token/url given (run via the dashboard's install command)")
 			}
 			log.Printf("deplo-agent: bootstrapping against %s", *bootstrapURL)
 			if _, err := bootstrap.Run(bootstrap.Config{
 				ControlPlaneURL: *bootstrapURL,
 				Token:           *bootstrapTok,
 				Fingerprint:     *bootstrapFP,
-				AgentPort:       port,
 				AdvertisedHost:  *advertisedHost,
 				AgentDir:        *agentDir,
 			}); err != nil {
-				log.Fatalf("deplo-agent: bootstrap failed: %v", err)
+				fatalf("deplo-agent: bootstrap failed: %v", err)
 			}
 			log.Printf("deplo-agent: bootstrap complete; materials in %s", *agentDir)
 		}
@@ -126,21 +120,22 @@ func main() {
 	if !*insecure {
 		cm, err := server.NewCertManager(cert, key, ca)
 		if err != nil {
-			log.Fatalf("deplo-agent: mTLS setup: %v", err)
+			fatalf("deplo-agent: mTLS setup: %v", err)
 		}
 		certMgr = cm
 	} else {
 		log.Printf("deplo-agent: WARNING serving WITHOUT mTLS (--insecure)")
 	}
 
-	srv := newGRPCServer(certMgr)
 	svc := server.New(*stackDir, *buildTmpDir, *dataDir, *dataBase)
+	srv := newGRPCServer(certMgr, svc)
 	if err := svc.PlaceProbe(); err != nil {
 		fmt.Fprintf(os.Stderr, "deplo-agent: could not place the health check probe: %v\n", err)
 	}
 	svc.SetAgentDir(*agentDir)
 	go svc.TakePriority(context.Background())
 	go svc.SweepStorePartials()
+	server.SweepStagedUpdates() // before serving, so it never races a SelfUpdate's own download
 	svc.SettlePanel()
 	svc.StartRestartWatch(context.Background())
 	svc.StartProxyResync(context.Background())
@@ -152,7 +147,7 @@ func main() {
 
 	lis, err := listen(*addr, *agentDir)
 	if err != nil {
-		log.Fatalf("deplo-agent: listen %s: %v", *addr, err)
+		fatalf("deplo-agent: listen %s: %v", *addr, err)
 	}
 	svc.SetPort(lis)
 	if lis != nil {
@@ -174,24 +169,36 @@ func main() {
 		}
 	}
 	if lis == nil && (lc == nil || lc.Addresses.Current().Primary == "") {
-		log.Fatalf("deplo-agent: no --addr and no panel address to link to, so nothing could reach this agent")
+		fatalf("deplo-agent: no --addr and no panel address to link to, so nothing could reach this agent")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	go svc.WarmRailpack(ctx)
-	if err := serveAgent(ctx, srv, lis, lc); err != nil {
-		log.Fatalf("deplo-agent: serve: %v", err)
+	if err := serveAgent(ctx, srv, lis, lc, svc.Idle); err != nil {
+		fatalf("deplo-agent: serve: %v", err)
 	}
+	logpipe.Drain(logDrain)
+}
+
+// logDrain is how long an exit waits for the log pipe to hand its last lines to the real log.
+const logDrain = 2 * time.Second
+
+// fatalf is log.Fatalf with the log pipe emptied first, so the reason the agent stops is not lost with it.
+func fatalf(format string, v ...any) {
+	logpipe.Drain(logDrain)
+	log.Fatalf(format, v...)
 }
 
 // newGRPCServer is the agent's one gRPC server; every listener and link it serves shares these credentials.
-func newGRPCServer(certMgr *server.CertManager) *grpc.Server {
+func newGRPCServer(certMgr *server.CertManager, svc *server.Service) *grpc.Server {
 	var opts []grpc.ServerOption
 	if certMgr != nil {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(certMgr.ServerTLSConfig())))
 	}
 	opts = append(opts,
+		grpc.ChainUnaryInterceptor(recoverUnary, svc.TrackCall),
+		grpc.ChainStreamInterceptor(recoverStream, svc.TrackWork),
 		grpc.MaxRecvMsgSize(256*1024*1024),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
 			MinTime:             15 * time.Second,
@@ -225,7 +232,8 @@ func printCapabilities(w io.Writer) {
 }
 
 // serveAgent serves srv on lis (when there is one) and, given lc, over an agent link, until ctx ends or lis fails.
-func serveAgent(ctx context.Context, srv *grpc.Server, lis *link.Port, lc *link.Config) error {
+// idle says no work is in flight, so the link can close under what is left on it.
+func serveAgent(ctx context.Context, srv *grpc.Server, lis *link.Port, lc *link.Config, idle func() bool) error {
 	serveErr := make(chan error, 2)
 	if lis != nil {
 		go func() { serveErr <- srv.Serve(lis) }()
@@ -246,23 +254,39 @@ func serveAgent(ctx context.Context, srv *grpc.Server, lis *link.Port, lc *link.
 	case <-ctx.Done():
 	}
 	log.Printf("deplo-agent: signal received - draining in-flight RPCs…")
-	// The link closes first: a stream riding it would otherwise hold the drain to its cap.
-	closeLink()
-	<-unlinked
+	deadline := time.Now().Add(drainCap)
 	drained := make(chan struct{})
 	go func() { srv.GracefulStop(); close(drained) }()
+	// Work riding the link finishes first; then the link closes, since a log follow or a shell on it never ends alone.
+	awaitIdle(idle, drained, deadline)
+	closeLink()
+	<-unlinked
 	select {
 	case <-drained:
 		log.Printf("deplo-agent: drained cleanly, exiting")
-	case <-time.After(25 * time.Second):
+	case <-time.After(time.Until(deadline)):
 		log.Printf("deplo-agent: drain timed out, forcing stop")
 		srv.Stop()
 	}
 	return nil
 }
 
+// drainCap is the longest a stop waits for in-flight work before it cuts it.
+const drainCap = 25 * time.Second
+
+// awaitIdle returns once idle holds, every RPC has ended, or the deadline passes.
+func awaitIdle(idle func() bool, drained <-chan struct{}, deadline time.Time) {
+	for !idle() && time.Now().Before(deadline) {
+		select {
+		case <-drained:
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 // linkConfig is where the agent links, or nil: never without mTLS, since the link crosses the internet.
-// With no saved address (or an unreadable one) it waits for the panel to send a pair over the listener.
+// With no address at all it waits for the panel to send a pair over the listener.
 func linkConfig(insecure bool, agentDir, certFile string) (*link.Config, error) {
 	if insecure || agentDir == "" {
 		return nil, nil
@@ -272,16 +296,21 @@ func linkConfig(insecure bool, agentDir, certFile string) (*link.Config, error) 
 		CopiedFile: filepath.Join(agentDir, link.CopiedMarker), Logf: log.Printf}, err
 }
 
-// linkAddresses is the saved pair; an agent enrolled before the agent link saves its install URL once.
+// linkAddresses is the saved pair, else the install URL, saved once: an agent enrolled before the agent link has
+// no pair, and one whose pair will not read must not be left with nowhere to link. The error is a warning.
 func linkAddresses(agentDir string) (link.Addresses, error) {
 	a, err := link.LoadAddresses(agentDir)
-	if err != nil || a.Primary != "" {
-		return a, err
-	}
-	if a.Primary = bootstrap.InstallURL(agentDir); a.Primary == "" {
+	if err == nil && a.Primary != "" {
 		return a, nil
 	}
-	return a, link.SaveAddresses(agentDir, a)
+	a = link.Addresses{Primary: bootstrap.InstallURL(agentDir)}
+	if a.Primary == "" {
+		return a, err
+	}
+	if saveErr := link.SaveAddresses(agentDir, a); err == nil {
+		return a, saveErr
+	}
+	return a, fmt.Errorf("%w; linking to the install address instead", err)
 }
 
 func envOr(key, def string) string {
@@ -298,22 +327,4 @@ func loopbackAddr(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return host == "localhost" || ip != nil && ip.IsLoopback()
-}
-
-func portFromAddr(addr string) int {
-	_, p, err := net.SplitHostPort(addr)
-	if err != nil {
-		return 9443
-	}
-	port := 0
-	for _, c := range strings.TrimSpace(p) {
-		if c < '0' || c > '9' {
-			return 9443
-		}
-		port = port*10 + int(c-'0')
-	}
-	if port == 0 {
-		return 9443
-	}
-	return port
 }

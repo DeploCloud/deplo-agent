@@ -56,7 +56,7 @@ func (s *Service) dumpClickhouse(ctx context.Context, d *pb.DatabaseDescriptor, 
 	if err != nil {
 		return err
 	}
-	tables := nonEmptyLines(out)
+	tables := splitLines(out)
 
 	bw := bufio.NewWriter(w)
 	fmt.Fprintf(bw, "-- Deplo clickhouse backup of database %q\n", db)
@@ -108,7 +108,7 @@ func (s *Service) restoreClickhouse(ctx context.Context, d *pb.DatabaseDescripto
 
 	argv, env := chClientPrefix(d, true)
 	argv = append(argv, "--multiquery")
-	code, rerr := dockercli.PipeIn(ctx, backupStepTimeout, rd, env, argv...)
+	code, rerr := restorePipe(ctx, rd, env, argv...)
 	if rerr != nil {
 		e.result(false, "restore: "+rerr.Error())
 		return
@@ -131,14 +131,4 @@ func chEscape(s string) string {
 
 func chQuoteIdent(s string) string {
 	return strings.ReplaceAll(s, "`", "``")
-}
-
-func nonEmptyLines(s string) []string {
-	var out []string
-	for _, l := range strings.Split(s, "\n") {
-		if t := strings.TrimSpace(l); t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
 }

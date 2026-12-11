@@ -216,6 +216,11 @@ func (s *Service) endHold(hold *volumeHold, e *bkEmitter) {
 	e.holding = false
 	e.held = held
 	e.mu.Unlock()
+	if hold.err != nil {
+		e.log("warn", fmt.Sprintf("The app was paused for %s and could not be resumed (%v). The server keeps trying every %s",
+			held.Round(time.Millisecond), hold.err, spoken(holdRetry)))
+		return
+	}
 	e.log("info", fmt.Sprintf("The app was paused for %s and is running again", held.Round(time.Millisecond)))
 }
 
@@ -242,12 +247,8 @@ func (s *Service) archiveVolume(ctx context.Context, argv []string, vol string, 
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			_, _ = io.Copy(io.Discard, pr)
-			if perr := <-done; perr != nil && (e.holding || e.staged) {
-				return perr
-			} else if perr != nil {
-				e.log("warn", fmt.Sprintf("volume %q: %v (archive completed; a file likely changed during read)", vol, perr))
-			}
-			return nil
+			// tar says when a file could not be read whole: an archive it complained about is no backup.
+			return <-done
 		}
 		if err != nil {
 			_ = pr.CloseWithError(err)
@@ -290,9 +291,20 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 	}
 	e.log("info", fmt.Sprintf("Restoring project %q from %s", slug, src.label))
 
+	if !src.integrityProven {
+		e.log("info", "Reading the whole backup before restoring it")
+		if err := checkProjectArchive(ctx, src); err != nil {
+			e.result(false, "this backup is damaged or incomplete, so nothing was changed: "+err.Error())
+			return
+		}
+	}
+
+	// Held to the end, so a deploy's compose up never meets half-restored volumes.
+	defer s.lockStack(slug)()
 	e.log("info", "Stopping the stack")
-	if _, err := dockercli.Run(ctx, 90*time.Second, s.composeCtl(slug, "stop")...); err != nil {
-		e.log("warn", "stack stop: "+err.Error()+" (continuing)")
+	if err := s.stopForRestore(ctx, slug); err != nil {
+		e.result(false, err.Error())
+		return
 	}
 
 	rd, closeSrc, oerr := src.open(ctx)
@@ -302,6 +314,8 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 	}
 	defer closeSrc()
 
+	// From the wipe on, only finishing keeps the data: a dropped panel link must not stop it halfway.
+	ctx = context.WithoutCancel(ctx)
 	snapshot, err := s.unpackProjectArchive(ctx, slug, p.GetVolumeNames(), rd, e)
 	if err != nil {
 		e.result(false, err.Error())
@@ -320,7 +334,7 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 		return
 	}
 	e.log("info", "Re-applying the backed-up stack configuration")
-	res, rerr := s.Reroute(ctx, rr)
+	res, rerr := s.rerouteLocked(ctx, rr)
 	if rerr != nil {
 		e.result(false, "restart stack: "+rerr.Error())
 		return
@@ -389,6 +403,25 @@ func readSnapshotEntry(tr io.Reader, name string) ([]byte, error) {
 		return nil, fmt.Errorf("snapshot entry %q exceeds the %d-byte limit", name, int64(maxSnapshotBytes))
 	}
 	return b, nil
+}
+
+// checkProjectArchive reads an unproven archive to its end, so a cut or damaged one fails before the wipe.
+func checkProjectArchive(ctx context.Context, src *artifactSource) error {
+	rd, closeSrc, err := src.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeSrc()
+	tr := tar.NewReader(&budgetReader{r: rd, budget: maxProjectRestoreBytes})
+	for {
+		if _, err := tr.Next(); err == io.EOF {
+			break
+		} else if err != nil {
+			return err
+		}
+	}
+	_, err = io.Copy(io.Discard, rd)
+	return err
 }
 
 type budgetReader struct {

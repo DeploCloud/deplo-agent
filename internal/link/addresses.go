@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/DeploCloud/deplo-agent/internal/atomicfile"
 )
 
 // Addresses are the panel addresses this agent links to: at most a primary and the panel's fallback.
@@ -45,28 +47,7 @@ func SaveAddresses(agentDir string, a Addresses) error {
 	if err != nil {
 		return err
 	}
-	path := AddressesPath(agentDir)
-	tmp, err := os.CreateTemp(agentDir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return atomicfile.Write(AddressesPath(agentDir), raw, 0o600)
 }
 
 // Store is the saved pair, shared by the dialer and the RPC that replaces it.

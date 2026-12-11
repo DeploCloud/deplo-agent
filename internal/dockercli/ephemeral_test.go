@@ -29,31 +29,43 @@ func TestEphemeralTagsOnlyRunRmAndExec(t *testing.T) {
 
 // A process docker exec started inside a container outlives the killed client; the marker finds it.
 func TestCancelledExecStopsTheMarkedProcess(t *testing.T) {
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "pid")
-	script := "#!/bin/sh\n[ \"$1\" = rm ] && exit 0\n" +
-		"setsid env \"$3\" sleep 100 >/dev/null 2>&1 </dev/null &\necho $! > " + pidFile + "\nwait\n"
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	runs := map[string]func(*testing.T, context.Context){
+		"Stream": func(t *testing.T, ctx context.Context) {
+			if _, err := Stream(ctx, time.Minute, func(string) {}, "", "exec", "db", "sleep"); err == nil {
+				t.Error("expected the cancel to surface")
+			}
+		},
+		"Run":     func(_ *testing.T, ctx context.Context) { _, _ = Run(ctx, time.Minute, "exec", "db", "sleep") },
+		"RunTail": func(_ *testing.T, ctx context.Context) { _, _ = RunTail(ctx, time.Minute, 1024, "exec", "db", "sleep") },
+		"RunEnv":  func(_ *testing.T, ctx context.Context) { _, _ = RunEnv(ctx, time.Minute, nil, "exec", "db", "sleep") },
 	}
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "pid")
+			script := "#!/bin/sh\n[ \"$1\" = rm ] && exit 0\n" +
+				"setsid env \"$3\" sleep 100 >/dev/null 2>&1 </dev/null &\necho $! > " + pidFile + "\nwait\n"
+			if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	if _, err := Stream(ctx, time.Minute, func(string) {}, "", "exec", "db", "sleep"); err == nil {
-		t.Fatal("expected the cancel to surface")
-	}
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
-	deadline := time.Now().Add(5 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
-		if time.Now().After(deadline) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatal("the exec'd process survived the cancel")
-		}
-		time.Sleep(50 * time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			run(t, ctx)
+			raw, err := os.ReadFile(pidFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+			deadline := time.Now().Add(5 * time.Second)
+			for syscall.Kill(pid, 0) == nil {
+				if time.Now().After(deadline) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatal("the exec'd process survived the cancel")
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		})
 	}
 }

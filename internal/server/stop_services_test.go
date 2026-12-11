@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,5 +33,26 @@ func TestComposeCtlPutsServicesAfterTheVerb(t *testing.T) {
 	joined := strings.Join(s.composeCtl("stopsvc-fixture", args...), " ")
 	if !strings.HasSuffix(joined, "stop web worker") {
 		t.Fatalf("services must follow the verb: %s", joined)
+	}
+}
+
+// A restore wipes the App's data: a stop that failed while the App still runs must refuse, a server it never ran on must not.
+func TestStopForRestoreRefusesWhileTheAppRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name, ps string
+		refuse   bool
+	}{{"still running", "echo abc123", true}, {"never ran here", "true", false}, {"docker unanswered", "exit 1", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			fake := "#!/bin/sh\ncase \"$1\" in ps) " + tc.ps + " ;; *) echo 'no such service' >&2; exit 1 ;; esac\n"
+			if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			err := (&Service{stackDir: t.TempDir()}).stopForRestore(context.Background(), "restore-fixture")
+			if (err != nil) != tc.refuse {
+				t.Fatalf("refused=%v, want %v (%v)", err != nil, tc.refuse, err)
+			}
+		})
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/atomicfile"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"github.com/DeploCloud/deplo-agent/internal/safepath"
 )
@@ -307,32 +308,7 @@ func readLines(path string) []string {
 }
 
 // writeFileAtomic replaces a file so that a crash or pulled power leaves the old one or the new one, whole.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if d, derr := os.Open(filepath.Dir(path)); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
-}
+var writeFileAtomic = atomicfile.Write
 
 // removeWorkingCopy deletes a source-built stack's working copy, data folders included.
 func (s *Service) removeWorkingCopy(slug string) {
@@ -366,7 +342,7 @@ type composeHostPaths struct {
 // service mounts writable: that container could swap it for a link to anywhere on the server,
 // and Docker follows it on the next start. "" when there is none.
 func swappablePath(m composeHostPaths, root string) string {
-	type use struct{ what, path string }
+	type use = hostUse
 	var reads []use
 	var writable []use
 	for _, name := range slices.Sorted(maps.Keys(m.Services)) {
@@ -403,6 +379,14 @@ func swappablePath(m composeHostPaths, root string) string {
 			reads = append(reads, use{"config " + k, p})
 		}
 	}
+	return swappableUse(reads, writable, root)
+}
+
+// hostUse is a host path the stack reads (what names who), or one a service mounts writable.
+type hostUse struct{ what, path string }
+
+// swappableUse is swappablePath's rule over lists already gathered: a read strictly inside a writable path.
+func swappableUse(reads, writable []hostUse, root string) string {
 	rel := func(p string) string {
 		r, err := filepath.Rel(root, p)
 		switch {

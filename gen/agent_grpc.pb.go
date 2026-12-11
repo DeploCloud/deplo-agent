@@ -4,9 +4,8 @@
 // - protoc             v5.29.3
 // source: agent.proto
 
-// The Deplo server-agent contract: the second system boundary, alongside GraphQL (UI
-// <-> control plane). See docs/research/server-agent/PLAN.md and
-// docs/adr/0006-server-agent-is-a-per-host-go-binary.md.
+// The Deplo server-agent contract: the Agent service. Its messages live in one file per
+// domain beside this one, all in this package. See deplo's ADR-0006.
 
 package agentpb
 
@@ -30,6 +29,7 @@ const (
 	Agent_Deploy_FullMethodName                = "/deplo.agent.v1.Agent/Deploy"
 	Agent_ReattachDeploy_FullMethodName        = "/deplo.agent.v1.Agent/ReattachDeploy"
 	Agent_DeployStream_FullMethodName          = "/deplo.agent.v1.Agent/DeployStream"
+	Agent_CancelDeploy_FullMethodName          = "/deplo.agent.v1.Agent/CancelDeploy"
 	Agent_StopStack_FullMethodName             = "/deplo.agent.v1.Agent/StopStack"
 	Agent_StartStack_FullMethodName            = "/deplo.agent.v1.Agent/StartStack"
 	Agent_DestroyStack_FullMethodName          = "/deplo.agent.v1.Agent/DestroyStack"
@@ -153,6 +153,9 @@ type AgentClient interface {
 	// request frame first, then context_chunk frames, then half-close. Hello capability
 	// "deploy.context_stream"; events and reattach behave exactly as Deploy's.
 	DeployStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[DeployUpload, DeployEvent], error)
+	// Stops a deploy before its new version goes live; one already going live finishes. Hello
+	// capability "deploy.cancel".
+	CancelDeploy(ctx context.Context, in *CancelDeployRequest, opts ...grpc.CallOption) (*CancelDeployResponse, error)
 	// Lifecycle control over an already-deployed stack. These replace the direct
 	// stop/start/destroy docker calls in lib/deploy/build.ts for agent-owned
 	// stacks. (Wired in a later step; defined now so the boundary is complete.)
@@ -193,10 +196,9 @@ type AgentClient interface {
 	// message carries the header (target path + wipe flag), the rest carry the
 	// gzipped tar. Same deferred wipe as ImportVolume: no data, no wipe.
 	ImportHostPath(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[HostPathChunk, StackResult], error)
-	// Stream a BUILT IMAGE off this host, for a build server: the third sibling of the
-	// volume and files-dir relays, and the same star-topology reasoning - the control
-	// plane calls ExportImage on the BUILDER and feeds the chunks into ImportImage on the
-	// host that will run it.
+	// Stream a BUILT IMAGE off this host, for a build server: the control plane calls
+	// ExportImage on the BUILDER and feeds the chunks into ImportImage on the host that
+	// will run it, as for the volume and files-dir relays.
 	ExportImage(ctx context.Context, in *ExportImageRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ImageChunk], error)
 	// The destination half of an image copy (see ExportImage). The FIRST client message
 	// MUST be an ImageChunk carrying `header`; every subsequent message carries `data`.
@@ -216,10 +218,9 @@ type AgentClient interface {
 	// Reclaim Docker disk on the host. Those verbs are absent from CleanupScope and must
 	// never be added.
 	DockerCleanup(ctx context.Context, in *DockerCleanupRequest, opts ...grpc.CallOption) (*DockerCleanupResponse, error)
-	// Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping - the
-	// agent's mTLS materials (agent.crt/agent.key/ca.crt under --agent-dir) are NEVER
-	// touched, so the server keeps its identity and pinned fingerprint across the upgrade
-	// and stays "online".
+	// Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping: the
+	// mTLS materials under --agent-dir are NEVER touched, so the server keeps its identity
+	// and pinned fingerprint across the upgrade and stays "online".
 	SelfUpdate(ctx context.Context, in *SelfUpdateRequest, opts ...grpc.CallOption) (*SelfUpdateResponse, error)
 	// Remove the agent's own footprint from this host and stop: the systemd unit, the
 	// binary, and the state dir under --agent-dir (mTLS materials included). The sibling
@@ -272,10 +273,9 @@ type AgentClient interface {
 	// "cluster.answers.certificates"): its ACME store's and those a failover installed as files. One whose
 	// digest Deplo already holds comes back without its key.
 	ReadProxyCertificates(ctx context.Context, in *ReadProxyCertificatesRequest, opts ...grpc.CallOption) (*ReadProxyCertificatesResponse, error)
-	// Hand this member the cluster's replicated Apps. The member that runs one sends its Volumes and
-	// Files to every other member as they change; each other member keeps a copy of its own, which a
-	// failover restore marked from_replica puts in place. The full set each time; one not listed
-	// loses its copy here.
+	// Hand this member the cluster's replicated Apps. The member running one sends its Volumes and
+	// Files to every other member as they change; each keeps a copy, which a failover restore marked
+	// from_replica puts in place. The full set each time; one not listed loses its copy here.
 	SetClusterReplicas(ctx context.Context, in *SetClusterReplicasRequest, opts ...grpc.CallOption) (*SetClusterReplicasResponse, error)
 	// How each copy on this member stands.
 	ClusterReplicaStatus(ctx context.Context, in *ClusterReplicaStatusRequest, opts ...grpc.CallOption) (*ClusterReplicaStatusResponse, error)
@@ -539,6 +539,16 @@ func (c *agentClient) DeployStream(ctx context.Context, opts ...grpc.CallOption)
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Agent_DeployStreamClient = grpc.BidiStreamingClient[DeployUpload, DeployEvent]
+
+func (c *agentClient) CancelDeploy(ctx context.Context, in *CancelDeployRequest, opts ...grpc.CallOption) (*CancelDeployResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelDeployResponse)
+	err := c.cc.Invoke(ctx, Agent_CancelDeploy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
 
 func (c *agentClient) StopStack(ctx context.Context, in *StackRef, opts ...grpc.CallOption) (*StackResult, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -1609,6 +1619,9 @@ type AgentServer interface {
 	// request frame first, then context_chunk frames, then half-close. Hello capability
 	// "deploy.context_stream"; events and reattach behave exactly as Deploy's.
 	DeployStream(grpc.BidiStreamingServer[DeployUpload, DeployEvent]) error
+	// Stops a deploy before its new version goes live; one already going live finishes. Hello
+	// capability "deploy.cancel".
+	CancelDeploy(context.Context, *CancelDeployRequest) (*CancelDeployResponse, error)
 	// Lifecycle control over an already-deployed stack. These replace the direct
 	// stop/start/destroy docker calls in lib/deploy/build.ts for agent-owned
 	// stacks. (Wired in a later step; defined now so the boundary is complete.)
@@ -1649,10 +1662,9 @@ type AgentServer interface {
 	// message carries the header (target path + wipe flag), the rest carry the
 	// gzipped tar. Same deferred wipe as ImportVolume: no data, no wipe.
 	ImportHostPath(grpc.ClientStreamingServer[HostPathChunk, StackResult]) error
-	// Stream a BUILT IMAGE off this host, for a build server: the third sibling of the
-	// volume and files-dir relays, and the same star-topology reasoning - the control
-	// plane calls ExportImage on the BUILDER and feeds the chunks into ImportImage on the
-	// host that will run it.
+	// Stream a BUILT IMAGE off this host, for a build server: the control plane calls
+	// ExportImage on the BUILDER and feeds the chunks into ImportImage on the host that
+	// will run it, as for the volume and files-dir relays.
 	ExportImage(*ExportImageRequest, grpc.ServerStreamingServer[ImageChunk]) error
 	// The destination half of an image copy (see ExportImage). The FIRST client message
 	// MUST be an ImageChunk carrying `header`; every subsequent message carries `data`.
@@ -1672,10 +1684,9 @@ type AgentServer interface {
 	// Reclaim Docker disk on the host. Those verbs are absent from CleanupScope and must
 	// never be added.
 	DockerCleanup(context.Context, *DockerCleanupRequest) (*DockerCleanupResponse, error)
-	// Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping - the
-	// agent's mTLS materials (agent.crt/agent.key/ca.crt under --agent-dir) are NEVER
-	// touched, so the server keeps its identity and pinned fingerprint across the upgrade
-	// and stays "online".
+	// Update the agent BINARY in place to a newer release, WITHOUT re-bootstrapping: the
+	// mTLS materials under --agent-dir are NEVER touched, so the server keeps its identity
+	// and pinned fingerprint across the upgrade and stays "online".
 	SelfUpdate(context.Context, *SelfUpdateRequest) (*SelfUpdateResponse, error)
 	// Remove the agent's own footprint from this host and stop: the systemd unit, the
 	// binary, and the state dir under --agent-dir (mTLS materials included). The sibling
@@ -1728,10 +1739,9 @@ type AgentServer interface {
 	// "cluster.answers.certificates"): its ACME store's and those a failover installed as files. One whose
 	// digest Deplo already holds comes back without its key.
 	ReadProxyCertificates(context.Context, *ReadProxyCertificatesRequest) (*ReadProxyCertificatesResponse, error)
-	// Hand this member the cluster's replicated Apps. The member that runs one sends its Volumes and
-	// Files to every other member as they change; each other member keeps a copy of its own, which a
-	// failover restore marked from_replica puts in place. The full set each time; one not listed
-	// loses its copy here.
+	// Hand this member the cluster's replicated Apps. The member running one sends its Volumes and
+	// Files to every other member as they change; each keeps a copy, which a failover restore marked
+	// from_replica puts in place. The full set each time; one not listed loses its copy here.
 	SetClusterReplicas(context.Context, *SetClusterReplicasRequest) (*SetClusterReplicasResponse, error)
 	// How each copy on this member stands.
 	ClusterReplicaStatus(context.Context, *ClusterReplicaStatusRequest) (*ClusterReplicaStatusResponse, error)
@@ -1916,6 +1926,9 @@ func (UnimplementedAgentServer) ReattachDeploy(*ReattachRequest, grpc.ServerStre
 }
 func (UnimplementedAgentServer) DeployStream(grpc.BidiStreamingServer[DeployUpload, DeployEvent]) error {
 	return status.Error(codes.Unimplemented, "method DeployStream not implemented")
+}
+func (UnimplementedAgentServer) CancelDeploy(context.Context, *CancelDeployRequest) (*CancelDeployResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelDeploy not implemented")
 }
 func (UnimplementedAgentServer) StopStack(context.Context, *StackRef) (*StackResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method StopStack not implemented")
@@ -2307,6 +2320,24 @@ func _Agent_DeployStream_Handler(srv interface{}, stream grpc.ServerStream) erro
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type Agent_DeployStreamServer = grpc.BidiStreamingServer[DeployUpload, DeployEvent]
+
+func _Agent_CancelDeploy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelDeployRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).CancelDeploy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_CancelDeploy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).CancelDeploy(ctx, req.(*CancelDeployRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
 
 func _Agent_StopStack_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StackRef)
@@ -3828,6 +3859,10 @@ var Agent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ContainerStats",
 			Handler:    _Agent_ContainerStats_Handler,
+		},
+		{
+			MethodName: "CancelDeploy",
+			Handler:    _Agent_CancelDeploy_Handler,
 		},
 		{
 			MethodName: "StopStack",

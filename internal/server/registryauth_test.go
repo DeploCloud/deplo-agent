@@ -5,10 +5,20 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
+
+func configDirOf(t *testing.T, req *pb.DeployRequest) string {
+	t.Helper()
+	env := dockerConfigEnv(req)
+	if len(env) != 1 || !strings.HasPrefix(env[0], "DOCKER_CONFIG=") {
+		t.Fatalf("dockerConfigEnv = %v, want one DOCKER_CONFIG", env)
+	}
+	return strings.TrimPrefix(env[0], "DOCKER_CONFIG=")
+}
 
 func TestWriteDockerConfigWritesAuthsAndCleansUp(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
@@ -22,7 +32,7 @@ func TestWriteDockerConfigWritesAuthsAndCleansUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("writeDockerConfig: %v", err)
 	}
-	dir := dockerConfigDir("dep_abc")
+	dir := configDirOf(t, req)
 	path := filepath.Join(dir, "config.json")
 
 	info, err := os.Stat(path)
@@ -47,13 +57,12 @@ func TestWriteDockerConfigWritesAuthsAndCleansUp(t *testing.T) {
 		t.Fatalf("auths[ghcr.io].auth = %q, want %q", got, want)
 	}
 
-	if env := dockerConfigEnv(req); len(env) != 1 || env[0] != "DOCKER_CONFIG="+dir {
-		t.Fatalf("dockerConfigEnv = %v, want DOCKER_CONFIG=%s", env, dir)
-	}
-
 	cleanup()
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("credentials survived the deploy at %s", dir)
+	}
+	if env := dockerConfigEnv(req); env != nil {
+		t.Fatalf("dockerConfigEnv after cleanup = %v, want nil", env)
 	}
 }
 
@@ -66,18 +75,37 @@ func TestWriteDockerConfigIsANoOpWithoutCredentials(t *testing.T) {
 		t.Fatalf("writeDockerConfig: %v", err)
 	}
 	defer cleanup()
-	if _, err := os.Stat(dockerConfigDir("dep_none")); !os.IsNotExist(err) {
-		t.Fatal("wrote a docker config for a deploy that has no credentials")
+	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "deplo-dockercfg-*")); len(left) != 0 {
+		t.Fatalf("wrote a docker config for a deploy that has no credentials: %v", left)
 	}
 	if env := dockerConfigEnv(req); env != nil {
 		t.Fatalf("dockerConfigEnv = %v, want nil", env)
 	}
 }
 
-// The deploy id keys a path, so it may never climb out of the temp dir.
-func TestDockerConfigDirRefusesAPathClimb(t *testing.T) {
-	dir := dockerConfigDir("../../etc/deplo")
-	if filepath.Dir(dir) != os.TempDir() {
-		t.Fatalf("dir = %q, want a direct child of %q", dir, os.TempDir())
+// The credentials go to a fresh private dir: one planted at a name derived from the deploy id is never used.
+func TestDockerConfigDirIsFreshAndPrivate(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, id := range []string{"dep_x", "../../etc/deplo"} {
+		planted := filepath.Join(os.TempDir(), "deplo-dockercfg-"+safeName(id))
+		if err := os.MkdirAll(planted, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		req := &pb.DeployRequest{DeployId: id, RegistryAuth: []*pb.RegistryAuth{{Host: "ghcr.io", Username: "u", Password: "p"}}}
+		cleanup, err := writeDockerConfig(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := configDirOf(t, req)
+		fi, err := os.Stat(dir)
+		if err != nil || dir == planted || filepath.Dir(dir) != os.TempDir() || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%q: config dir %s (%v), want a fresh 0700 dir in %s", id, dir, err, os.TempDir())
+		}
+		if entries, _ := os.ReadDir(planted); len(entries) != 0 {
+			t.Fatalf("%q: credentials were written into the planted dir", id)
+		}
+		cleanup()
 	}
 }
+
+func safeName(s string) string { return strings.NewReplacer("/", "-", ".", "-").Replace(s) }

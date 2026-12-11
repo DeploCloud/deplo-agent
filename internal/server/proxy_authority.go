@@ -9,47 +9,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 )
 
 // A resolver's account and certificates from an authority it no longer orders from are set aside (ADR-0050): the
 // account would fail every order, and the certificates come from a CA the Deplo that wrote the proxy does not use.
 
-var caserverFlag = regexp.MustCompile(`^--certificatesresolvers\.([^.=]+)\.acme\.caserver=(.+)$`)
-
 // publicRoots is what a certificate from Let's Encrypt chains to; a seam for the tests.
 var publicRoots = x509.SystemCertPool
-
-// resolverAuthorities is the ACME directory each resolver of the proxy orders from: its caserver, else Let's Encrypt.
-func resolverAuthorities(composePath string, resolvers map[string]bool) map[string]string {
-	out := map[string]string{}
-	for r := range resolvers {
-		out[r] = letsEncryptDirectory
-	}
-	raw, err := os.ReadFile(composePath)
-	if err != nil {
-		return out
-	}
-	var doc struct {
-		Services map[string]struct {
-			Command any `yaml:"command"`
-		} `yaml:"services"`
-	}
-	if yaml.Unmarshal(raw, &doc) != nil {
-		return out
-	}
-	for _, svc := range doc.Services {
-		for _, f := range composeList(svc.Command, " ") {
-			if m := caserverFlag.FindStringSubmatch(f); m != nil && resolvers[m[1]] {
-				out[m[1]] = m[2]
-			}
-		}
-	}
-	return out
-}
 
 func hostOf(raw string) string {
 	u, err := url.Parse(raw)
@@ -136,7 +103,7 @@ func (s *Service) settleProxyAuthority(ctx context.Context, composePath string) 
 	if err != nil {
 		return
 	}
-	gone := foreignAuthority(st, resolverAuthorities(composePath, acme.Resolvers))
+	gone := foreignAuthority(st, acme.Authorities)
 	if len(gone) == 0 || s.agentDir == "" {
 		return
 	}

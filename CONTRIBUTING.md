@@ -25,7 +25,7 @@ make build   # -> ./bin/deplo-agent, static, this platform
 make test    # go test ./...
 make vet     # go vet ./...
 make fmt     # gofmt the Go, Prettier the Markdown and the workflows
-make proto   # regenerate the Go + TS stubs from proto/agent.proto
+make proto   # regenerate the Go + TS stubs from proto/*.proto
 ```
 
 `go test ./...` talks to a real Docker daemon. Run it on a machine you can afford to

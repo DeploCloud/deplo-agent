@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"path"
 	"strings"
@@ -188,14 +189,23 @@ var readAppManifest = func(ctx context.Context, imageID, workingDir string) []by
 	}
 	ctr := strings.TrimSpace(res.Stdout)
 	defer dockercli.Run(context.Background(), time.Minute, "rm", "-f", ctr)
-	res, err = dockercli.Run(ctx, time.Minute, "cp", ctr+":"+wd+"/package.json", "-")
-	if err != nil || res.Code != 0 {
-		return nil
-	}
-	tr := tar.NewReader(strings.NewReader(res.Stdout))
+	// Streamed: the image decides what sits at that path, so only the first entry's 1 MiB is ever held.
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	go func() {
+		code, err := dockercli.PipeOut(ctx, time.Minute, pw, nil, "cp", ctr+":"+wd+"/package.json", "-")
+		if err == nil && code != 0 {
+			err = fmt.Errorf("docker cp exited %d", code)
+		}
+		_ = pw.CloseWithError(err)
+	}()
+	tr := tar.NewReader(pr)
 	if h, err := tr.Next(); err != nil || h.Size > 1<<20 {
 		return nil
 	}
-	b, _ := io.ReadAll(io.LimitReader(tr, 1<<20))
+	b, err := io.ReadAll(tr)
+	if err != nil {
+		return nil
+	}
 	return b
 }

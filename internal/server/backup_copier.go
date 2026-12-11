@@ -19,6 +19,10 @@ const copierLabel = "deplo.copier=1"
 // copierSettle is how long the App runs on after the copier starts: the proxy's read of that start must end first.
 var copierSettle = 3 * time.Second
 
+// copierLife outlives any backup, whose steps may each take backupStepTimeout: remove ends the copier, and
+// removeCopiers one an agent that stopped mid-backup left.
+const copierLife = 24 * time.Hour
+
 type volumeCopier struct {
 	id   string
 	dirs map[string]string
@@ -53,7 +57,7 @@ func startCopier(ctx context.Context, vols []string, stage string) *volumeCopier
 		removeStage(stage)
 		c.stage = ""
 	}
-	args = append(args, volumeHelperImage, "sleep", strconv.Itoa(int(backupStepTimeout.Seconds())))
+	args = append(args, volumeHelperImage, "sleep", strconv.Itoa(int(copierLife.Seconds())))
 	res, err := dockercli.Run(ctx, holdStepTimeout, volumeHelperRun(ctx, args...)...)
 	if c.id = strings.TrimSpace(res.Stdout); err != nil || res.Code != 0 || c.id == "" {
 		removeStage(stage)
