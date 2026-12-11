@@ -4,8 +4,8 @@ go 1.26.12
 
 require (
 	filippo.io/age v1.3.2
-	github.com/chromedp/cdproto v0.158.5
-	github.com/chromedp/chromedp v0.21.0
+	github.com/chromedp/cdproto v0.160.12
+	github.com/chromedp/chromedp v0.24.6
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	github.com/minio/minio-go/v7 v7.4.1
