@@ -238,6 +238,7 @@ func buildReadsOf(v any) []hostUse {
 }
 
 // bindOf reads a service volume in either compose syntax; ok is false for a named, anonymous or tmpfs one.
+// A type with a variable may turn out a bind, so it counts as one.
 func bindOf(v any) (src string, ro, ok bool) {
 	switch v := v.(type) {
 	case string:
@@ -245,14 +246,37 @@ func bindOf(v any) (src string, ro, ok bool) {
 		if len(parts) < 2 {
 			return "", false, false
 		}
-		ro = len(parts) > 2 && slices.Contains(strings.Split(parts[2], ","), "ro")
+		if len(parts) > 2 {
+			// compose applies them in order, so the last of ro and rw wins.
+			for _, o := range strings.Split(parts[2], ",") {
+				if o == "ro" || o == "rw" {
+					ro = o == "ro"
+				}
+			}
+		}
 		return parts[0], ro, true
 	case map[string]any:
 		src, _ = v["source"].(string)
 		kind, _ := v["type"].(string)
-		return src, v["read_only"] == true || v["read_only"] == "true", kind == "bind" || kind == ""
+		return src, composeTrue(v["read_only"]), kind == "bind" || kind == "" || strings.Contains(kind, "$")
 	}
 	return "", false, false
+}
+
+// composeTrue reads a compose boolean written as a bool, a number or a string, as the panel does.
+func composeTrue(v any) bool {
+	switch v := v.(type) {
+	case bool:
+		return v
+	case int:
+		return v == 1
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "y", "yes", "true", "on", "1":
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeRel(rel string) (string, error) {

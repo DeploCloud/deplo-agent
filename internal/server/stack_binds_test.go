@@ -26,6 +26,9 @@ func TestCheckStackBinds_refusesAMountInsideAWritableOne(t *testing.T) {
 		"long syntax":                stack("{type: bind, source: ./data, target: /data}", "./data/x:/x"),
 		"a secret file":              stack("./:/data") + "secrets:\n  token:\n    file: ./token.txt\n",
 		"a mode without ro":          stack("./data:/data:z", "./data/x:/x"),
+		"ro then rw":                 stack("./data:/data:ro,rw", "./data/x:/x"),
+		"read_only as a false word":  stack(`{type: bind, source: ./data, target: /data, read_only: "no"}`, "./data/x:/x"),
+		"a type with a variable":     stack(`{type: "${KIND}", source: ./data, target: /data}`, "./data/x:/x"),
 	}
 	for name, yaml := range refused {
 		if err := s.checkStackBinds(slug, yaml, nil); err == nil || !strings.Contains(err.Error(), "mounts writable") {
@@ -40,6 +43,9 @@ func TestCheckStackBinds_refusesAMountInsideAWritableOne(t *testing.T) {
 		"a host path elsewhere":   stack("/srv/app:/app", "/srv/app/conf:/conf"),
 		"a variable":              stack("${DIR}:/data", "./x:/x"),
 		"one dir twice":           stack("./data:/a", "./data:/b"),
+		"rw then ro":              stack("./data:/data:rw,ro", "./data/x:/x"),
+		"read_only as a word":     stack(`{type: bind, source: ./data, target: /data, read_only: "Yes"}`, "./data/x:/x"),
+		"read_only quoted":        stack(`{type: bind, source: ./data, target: /data, read_only: "true"}`, "./data/x:/x"),
 	}
 	for name, yaml := range allowed {
 		if err := s.checkStackBinds(slug, yaml, nil); err != nil {
