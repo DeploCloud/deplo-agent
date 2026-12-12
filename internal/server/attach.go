@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 
 	"github.com/creack/pty"
 	"google.golang.org/grpc/codes"
@@ -58,9 +59,10 @@ func (s *Service) Attach(stream pb.Agent_AttachServer) error {
 	if err != nil {
 		return status.Errorf(codes.Internal, "attach: %v", err)
 	}
-	defer client.close()
 
 	outDone := make(chan struct{})
+	// The output goroutine sends on stream, which must not outlive this handler.
+	defer func() { client.close(); <-outDone }()
 	go func() {
 		defer close(outDone)
 		buf := make([]byte, 32*1024)
@@ -151,7 +153,7 @@ type attachPipes struct {
 	merged    chan []byte
 	done      chan struct{}
 	closeOnce sync.Once
-	code      int
+	code      atomic.Int32
 }
 
 func newAttachPipes(name string) (*attachPipes, error) {
@@ -205,7 +207,7 @@ func newAttachPipes(name string) (*attachPipes, error) {
 		wg.Wait()
 		werr := a.cmd.Wait()
 		if ee := (&exec.ExitError{}); errors.As(werr, &ee) {
-			a.code = ee.ExitCode()
+			a.code.Store(int32(ee.ExitCode()))
 		}
 		close(a.merged)
 	}()
@@ -233,7 +235,7 @@ func (a *attachPipes) resize(_, _ int) {}
 
 func (a *attachPipes) closeInput() { _ = a.stdin.Close() }
 
-func (a *attachPipes) exitCode() int { return a.code }
+func (a *attachPipes) exitCode() int { return int(a.code.Load()) }
 
 func (a *attachPipes) close() {
 	a.closeOnce.Do(func() { close(a.done) })
@@ -246,7 +248,7 @@ func (a *attachPipes) close() {
 type attachPTY struct {
 	cmd      *exec.Cmd
 	ptmx     *os.File
-	code     int
+	code     atomic.Int32
 	waitOnce sync.Once
 }
 
@@ -254,7 +256,7 @@ func (a *attachPTY) reap() {
 	a.waitOnce.Do(func() {
 		werr := a.cmd.Wait()
 		if ee := (&exec.ExitError{}); errors.As(werr, &ee) {
-			a.code = ee.ExitCode()
+			a.code.Store(int32(ee.ExitCode()))
 		}
 	})
 }
@@ -286,7 +288,7 @@ func (a *attachPTY) resize(cols, rows int) {
 	_ = pty.Setsize(a.ptmx, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
 }
 
-func (a *attachPTY) exitCode() int { return a.code }
+func (a *attachPTY) exitCode() int { return int(a.code.Load()) }
 
 // closeInput is a no-op: a terminal has no half-close, its input ends with the session.
 func (a *attachPTY) closeInput() {}
