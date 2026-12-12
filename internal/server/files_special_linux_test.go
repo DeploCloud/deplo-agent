@@ -1,7 +1,9 @@
 package server
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +38,66 @@ func TestFiles_aFIFOIsNeitherReadNorWritten(t *testing.T) {
 	within(t, "WriteFile", func() {
 		if _, err := s.WriteFile(ctx, &pb.WriteFileRequest{Slug: "app", Path: "pipe", Content: "x"}); err == nil {
 			t.Error("WriteFile into a FIFO must fail")
+		}
+	})
+}
+
+// The env-file sits in a folder the app's containers write: whatever they left at .env is replaced, never opened.
+func TestWriteComposeEnv_replacesWhatAContainerLeftAtTheEnvFile(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "host.env")
+	if err := os.WriteFile(outside, []byte("HOST=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plant := map[string]func(string) error{
+		"fifo":    func(p string) error { return unix.Mkfifo(p, 0o644) },
+		"symlink": func(p string) error { return os.Symlink(outside, p) },
+		"device":  func(p string) error { return unix.Mknod(p, unix.S_IFCHR|0o666, int(unix.Mkdev(1, 3))) },
+	}
+	for name, mk := range plant {
+		t.Run(name, func(t *testing.T) {
+			s := &Service{stackDir: t.TempDir()}
+			dir := filepath.Join(s.stackDir, "files", "app")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := mk(filepath.Join(dir, ".env")); err != nil {
+				t.Skipf("cannot plant a %s here: %v", name, err)
+			}
+			var envFile string
+			within(t, "writeComposeEnv", func() {
+				var err error
+				if envFile, _, err = s.writeComposeEnv("app", map[string]string{"A": "1"}); err != nil {
+					t.Error(err)
+				}
+			})
+			fi, err := os.Lstat(envFile)
+			if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+				t.Fatalf(".env is %v (err %v), want a 0600 regular file", fi.Mode(), err)
+			}
+			if body, _ := os.ReadFile(envFile); !strings.Contains(string(body), `A="1"`) {
+				t.Fatalf(".env holds %q", body)
+			}
+		})
+	}
+	if body, _ := os.ReadFile(outside); string(body) != "HOST=1\n" {
+		t.Fatalf("the link's target was written: %q", body)
+	}
+}
+
+// A FIFO swapped into the working copy after the Lstat must not hang the comparison.
+func TestSameContent_aFIFOIsNotOpened(t *testing.T) {
+	dir := t.TempDir()
+	if err := unix.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	within(t, "sameContent", func() {
+		if sameContent(root, "pipe", strings.NewReader("")) {
+			t.Error("a FIFO compared equal to an empty file")
 		}
 	})
 }
