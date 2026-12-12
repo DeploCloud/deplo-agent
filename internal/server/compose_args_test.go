@@ -38,6 +38,11 @@ func TestSanitizeComposeArgsRejectsTheWholeSet(t *testing.T) {
 		"carries a newline":      {"--pull\nalways"},
 		"is not printable":       {"--pull\x00always"},
 		"is absurdly long":       {"--" + strings.Repeat("x", 200)},
+		"glues -p behind -d":     {"-dpdeplo-victim"},
+		"glues -f behind -d":     {"--wait", "-df/tmp/evil.yml"},
+		"glues a value to -t":    {"-t10"},
+		"is not compose up's":    {"--pull", "always", "--privileged"},
+		"starts with a value":    {"web", "--wait"},
 	}
 	for name, extra := range cases {
 		if got := sanitizeComposeArgs(extra); got != nil {

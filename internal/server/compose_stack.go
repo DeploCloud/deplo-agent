@@ -181,18 +181,22 @@ func composeUpArgs(project, stackFile, envFile, projectDir string, forceRecreate
 
 const composeArgAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/=,+@-"
 
-var composeArgDenied = map[string]bool{
-	"-p":                  true,
-	"--project-name":      true,
-	"-f":                  true,
-	"--file":              true,
-	"--env-file":          true,
-	"--project-directory": true,
+// composeUpFlags is compose up's own flags, the panel's list (lib/deploy/compose-args.ts): a glued
+// -pNAME or -df/path is none of them.
+var composeUpFlags = map[string]bool{
+	"--abort-on-container-exit": true, "--abort-on-container-failure": true, "--always-recreate-deps": true,
+	"--attach": true, "--attach-dependencies": true, "--build": true, "-d": true, "--detach": true,
+	"--dry-run": true, "--exit-code-from": true, "--force-recreate": true, "--menu": true, "--no-attach": true,
+	"--no-build": true, "--no-color": true, "--no-deps": true, "--no-log-prefix": true, "--no-recreate": true,
+	"--no-start": true, "--profile": true, "--pull": true, "--quiet-build": true, "--quiet-pull": true,
+	"--remove-orphans": true, "-V": true, "--renew-anon-volumes": true, "--scale": true, "-t": true,
+	"--timeout": true, "--timestamps": true, "--wait": true, "--wait-timeout": true, "-w": true,
+	"--watch": true, "-y": true, "--yes": true,
 }
 
 func sanitizeComposeArgs(extra []string) []string {
 	const maxArgs, maxLen = 24, 128
-	if len(extra) == 0 || len(extra) > maxArgs {
+	if len(extra) == 0 || len(extra) > maxArgs || !strings.HasPrefix(extra[0], "-") {
 		return nil
 	}
 	for _, a := range extra {
@@ -204,11 +208,8 @@ func sanitizeComposeArgs(extra []string) []string {
 				return nil
 			}
 		}
-		name := a
-		if i := strings.IndexByte(a, '='); i >= 0 {
-			name = a[:i]
-		}
-		if composeArgDenied[name] {
+		name, _, _ := strings.Cut(a, "=")
+		if strings.HasPrefix(a, "-") && !composeUpFlags[name] {
 			return nil
 		}
 	}
