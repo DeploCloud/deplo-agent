@@ -105,12 +105,14 @@ type composeFileRef struct {
 	File string `yaml:"file"`
 }
 
-// filesMounts gathers what composeYaml mounts from root, the app's files. A source with a variable is a
-// host path, which needs its own grant and is left to it.
+// filesMounts gathers what composeYaml mounts or reads from root, the app's files. A source with a variable
+// is a host path, which needs its own grant and is left to it.
 func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error) {
 	var doc struct {
 		Services map[string]struct {
 			Volumes []any `yaml:"volumes"`
+			EnvFile any   `yaml:"env_file"`
+			Build   any   `yaml:"build"`
 		} `yaml:"services"`
 		Secrets map[string]composeFileRef `yaml:"secrets"`
 		Configs map[string]composeFileRef `yaml:"configs"`
@@ -118,12 +120,13 @@ func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error
 	if err := yaml.Unmarshal([]byte(composeYaml), &doc); err != nil {
 		return nil, nil, fmt.Errorf("read the stack's mounts: %w", err)
 	}
-	under := func(src string) (string, bool) {
+	// file: a bare relative name is a path, where in a volume it names a named volume.
+	under := func(src string, file bool) (string, bool) {
 		src = strings.TrimSpace(src)
 		switch {
-		case strings.Contains(src, "$"):
+		case src == "" || strings.Contains(src, "$") || strings.HasPrefix(src, "~") || remoteRef(src):
 			return "", false
-		case src == "." || strings.HasPrefix(src, "./"):
+		case src == "." || strings.HasPrefix(src, "./") || (file && !filepath.IsAbs(src)):
 			src = filepath.Join(root, src)
 		case !filepath.IsAbs(src):
 			return "", false
@@ -132,13 +135,25 @@ func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error
 		return p, p == root || strings.HasPrefix(p, root+string(os.PathSeparator))
 	}
 	for _, name := range slices.Sorted(maps.Keys(doc.Services)) {
-		for _, v := range doc.Services[name].Volumes {
+		svc := doc.Services[name]
+		for _, v := range svc.Volumes {
 			src, ro, ok := bindOf(v)
-			if p, in := under(src); ok && in {
+			if p, in := under(src, false); ok && in {
 				reads = append(reads, hostUse{"service " + name + "'s volume", p})
 				if !ro {
 					writable = append(writable, hostUse{"service " + name, p})
 				}
+			}
+		}
+		for _, f := range envFilesOf(svc.EnvFile) {
+			// The deploy writes .env itself, by a rename, right before compose reads it.
+			if p, in := under(f, true); in && p != filepath.Join(root, ".env") {
+				reads = append(reads, hostUse{"service " + name + "'s env_file", p})
+			}
+		}
+		for _, b := range buildReadsOf(svc.Build) {
+			if p, in := under(b.path, true); in {
+				reads = append(reads, hostUse{"service " + name + "'s " + b.what, p})
 			}
 		}
 	}
@@ -147,12 +162,79 @@ func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error
 		refs map[string]composeFileRef
 	}{{"secret", doc.Secrets}, {"config", doc.Configs}} {
 		for _, k := range slices.Sorted(maps.Keys(block.refs)) {
-			if p, in := under(block.refs[k].File); in {
+			if p, in := under(block.refs[k].File, true); in {
 				reads = append(reads, hostUse{block.kind + " " + k, p})
 			}
 		}
 	}
 	return reads, writable, nil
+}
+
+// remoteRef is a build context or file compose fetches rather than reads from disk.
+func remoteRef(s string) bool { return strings.Contains(s, "://") || strings.HasPrefix(s, "git@") }
+
+// envFilesOf reads env_file in each compose form: a path, a list of paths, a list of {path, required}.
+func envFilesOf(v any) []string {
+	list, ok := v.([]any)
+	if !ok {
+		list = []any{v}
+	}
+	var out []string
+	for _, e := range list {
+		switch e := e.(type) {
+		case string:
+			out = append(out, e)
+		case map[string]any:
+			if p, ok := e["path"].(string); ok {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// buildReadsOf names what a service's build reads, as written: its context, its Dockerfile's folder
+// and each local additional context.
+func buildReadsOf(v any) []hostUse {
+	b, ok := v.(map[string]any)
+	if s, isStr := v.(string); isStr {
+		b, ok = map[string]any{"context": s}, true
+	}
+	if !ok {
+		return nil
+	}
+	ctx, _ := b["context"].(string)
+	if strings.TrimSpace(ctx) == "" {
+		ctx = "."
+	}
+	out := []hostUse{{"build context", ctx}}
+	if df, _ := b["dockerfile"].(string); df != "" && !remoteRef(ctx) {
+		if !filepath.IsAbs(df) {
+			df = filepath.Join(ctx, df)
+		}
+		out = append(out, hostUse{"Dockerfile folder", filepath.Dir(df)})
+	}
+	add := func(name, src string) {
+		if !strings.HasPrefix(src, "service:") {
+			out = append(out, hostUse{"build context " + name, src})
+		}
+	}
+	switch ac := b["additional_contexts"].(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(ac)) {
+			if s, ok := ac[k].(string); ok {
+				add(k, s)
+			}
+		}
+	case []any:
+		for _, e := range ac {
+			if s, ok := e.(string); ok {
+				k, src, _ := strings.Cut(s, "=")
+				add(k, src)
+			}
+		}
+	}
+	return out
 }
 
 // bindOf reads a service volume in either compose syntax; ok is false for a named, anonymous or tmpfs one.

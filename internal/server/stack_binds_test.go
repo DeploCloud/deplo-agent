@@ -48,6 +48,51 @@ func TestCheckStackBinds_refusesAMountInsideAWritableOne(t *testing.T) {
 	}
 }
 
+// compose reads env_file and the build's folders as root on the next deploy, so a link swapped in there is a
+// read of anything on the server.
+func TestCheckStackBinds_judgesEnvFilesAndBuilds(t *testing.T) {
+	const slug = "deplo-agent-test-binds"
+	s, root := newFilesService(t, slug)
+	svc := func(body string) string {
+		return "services:\n  web:\n    image: x\n    volumes: [\"./data:/data\"]\n" + body
+	}
+	refused := map[string]string{
+		"an env_file":                svc("    env_file: ./data/x.env\n"),
+		"a bare env_file in a list":  svc("    env_file: [a.env, data/x.env]\n"),
+		"a long env_file":            svc("    env_file:\n      - path: ./data/x.env\n        required: false\n"),
+		"a build context":            svc("    build: ./data/app\n"),
+		"a long build context":       svc("    build:\n      context: data/app\n"),
+		"a Dockerfile":               svc("    build:\n      context: .\n      dockerfile: data/sub/Dockerfile\n"),
+		"an additional context":      svc("    build:\n      additional_contexts:\n        assets: ./data/assets\n"),
+		"an additional context list": svc("    build:\n      additional_contexts: [\"assets=./data/assets\"]\n"),
+		"a bare secret file":         svc("secrets:\n  token:\n    file: data/token.txt\n"),
+	}
+	for name, yaml := range refused {
+		if err := s.checkStackBinds(slug, yaml, nil); err == nil || !strings.Contains(err.Error(), "mounts writable") {
+			t.Errorf("%s: want a refusal, got %v", name, err)
+		}
+	}
+	allowed := map[string]string{
+		"the deploy's own .env":    "services:\n  web:\n    image: x\n    volumes: [\".:/data\"]\n    env_file: .env\n",
+		"an env_file beside":       svc("    env_file: [app.env]\n"),
+		"a remote build":           svc("    build: https://example.com/app.git\n"),
+		"image and service inputs": svc("    build:\n      context: ./app\n      additional_contexts:\n        base: docker-image://alpine\n        web: service:api\n"),
+		"a variable":               svc("    env_file: ${ENV_FILE}\n"),
+	}
+	for name, yaml := range allowed {
+		if err := s.checkStackBinds(slug, yaml, nil); err != nil {
+			t.Errorf("%s: want it allowed, got %v", name, err)
+		}
+	}
+	if err := os.Symlink("/etc/passwd", filepath.Join(root, "app.env")); err != nil {
+		t.Fatal(err)
+	}
+	stack := "services:\n  web:\n    image: x\n    env_file: app.env\n"
+	if err := s.checkStackBinds(slug, stack, nil); err == nil || !strings.Contains(err.Error(), "links outside") {
+		t.Fatalf("an env_file linked out of the app's files: want a refusal, got %v", err)
+	}
+}
+
 // The panel never lists the whole files dir, so the stack's own YAML is what a reroute is judged on.
 func TestReroute_refusesAMountInsideAWritableOne(t *testing.T) {
 	argv := dockerOnPath(t, "exit 0")
