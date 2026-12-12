@@ -100,6 +100,13 @@ func forgetReads() {
 	reads.Unlock()
 }
 
+// forgetAfter clears the reads again once a change has ended: one read while it ran may hold the state before it.
+func forgetAfter(args []string) {
+	if changes(args) {
+		forgetReads()
+	}
+}
+
 // RunTail is Run keeping only the last max bytes of each stream, for output a container controls.
 func RunTail(ctx context.Context, timeout time.Duration, max int, args ...string) (Result, error) {
 	return capture(ctx, timeout, nil, false, NewTailBuf(max), NewTailBuf(max), args...)
@@ -123,6 +130,7 @@ type stringWriter interface {
 func capture(ctx context.Context, timeout time.Duration, extraEnv []string, redact bool, out, errb stringWriter, args ...string) (Result, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	defer forgetAfter(args)
 	marked, cleanup := ephemeral(args)
 	defer cleanupIfCancelled(cctx, cleanup)
 	cmd := Command(cctx, "docker", marked...)
@@ -149,6 +157,7 @@ func capture(ctx context.Context, timeout time.Duration, extraEnv []string, reda
 func Stream(ctx context.Context, timeout time.Duration, onLine LineFn, input string, args ...string) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	defer forgetAfter(args)
 	args, cleanup := ephemeral(args)
 	defer cleanupIfCancelled(cctx, cleanup)
 	cmd := Command(cctx, "docker", args...)
@@ -160,6 +169,7 @@ func Stream(ctx context.Context, timeout time.Duration, onLine LineFn, input str
 func StreamEnv(ctx context.Context, timeout time.Duration, onLine LineFn, extraEnv []string, args ...string) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	defer forgetAfter(args)
 	args, cleanup := ephemeral(args)
 	defer cleanupIfCancelled(cctx, cleanup)
 	cmd := Command(cctx, "docker", args...)
@@ -189,6 +199,7 @@ func SpawnEnv(ctx context.Context, timeout time.Duration, onLine LineFn, extraEn
 func StreamOut(ctx context.Context, timeout time.Duration, dst io.Writer, onLine LineFn, extraEnv []string, args ...string) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	defer forgetAfter(args)
 	args, cleanup := ephemeral(args)
 	defer cleanupIfCancelled(cctx, cleanup)
 	cmd := Command(cctx, "docker", args...)
@@ -206,6 +217,7 @@ func StreamOut(ctx context.Context, timeout time.Duration, dst io.Writer, onLine
 func StreamPipes(ctx context.Context, timeout time.Duration, stdout, stderr io.Writer, extraEnv []string, args ...string) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	defer forgetAfter(args)
 	cmd := Command(cctx, "docker", args...)
 	cmd.Env = scopedEnv(extraEnv)
 	return runPipes(cctx, timeout, cmd, stdout, stderr, redactArgs(args))
@@ -278,6 +290,7 @@ const pipeStderrMax = 64 << 10
 func pipe(ctx context.Context, timeout time.Duration, src io.Reader, dst io.Writer, extraEnv []string, args []string) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	defer forgetAfter(args)
 	args, cleanup := ephemeral(args)
 	defer cleanupIfCancelled(cctx, cleanup)
 	cmd := Command(cctx, "docker", args...)

@@ -65,3 +65,27 @@ func TestRun_anExecLeavesTheReadsAsTheyWere(t *testing.T) {
 		t.Fatalf("ps ran %d times around an exec", n)
 	}
 }
+
+// A read that ran while a stop did may hold the container as running: the stop's end clears it too.
+func TestRun_aReadDuringAChangeIsForgottenWhenTheChangeEnds(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "argv.log")
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n[ \"$1\" = stop ] && sleep 1\necho running\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	CacheReads(time.Minute)
+	t.Cleanup(func() { CacheReads(0); forgetReads() })
+	ctx := context.Background()
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); _, _ = Run(ctx, 5*time.Second, "stop", "deplo-web") }()
+	time.Sleep(300 * time.Millisecond)
+	_, _ = Run(ctx, 5*time.Second, "ps", "-q")
+	<-stopped
+	_, _ = Run(ctx, 5*time.Second, "ps", "-q")
+	raw, _ := os.ReadFile(log)
+	if n := strings.Count(string(raw), "ps -q"); n != 2 {
+		t.Fatalf("ps ran %d times: the read during the stop was answered after it", n)
+	}
+}
