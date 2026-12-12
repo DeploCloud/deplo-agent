@@ -35,6 +35,11 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, e *emitte
 	if !s.adoptVolumes(ctx, req, e) {
 		return false
 	}
+	// Again, after the pulls and builds: the release still running could have swapped a link in since.
+	if err := s.checkStackBinds(req.GetSlug(), req.GetComposeYaml(), req.GetFilesBindSources()); err != nil {
+		e.result(false, err.Error(), "")
+		return false
+	}
 	composeArgs := composeUpArgs("deplo-"+req.GetSlug(), s.stackPath(req.GetSlug()), envFile, projectDir,
 		req.GetForceRecreate(), req.GetComposeUpArgs())
 	if late := lateServices(req.GetComposeYaml(), req.GetStartAfterReady()); len(late) > 0 {

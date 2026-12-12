@@ -274,6 +274,10 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	if err := s.stripSourceLinks(slug); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
 	}
+	// Again, after the pulls: the stack still running could have swapped a link in since.
+	if err := s.checkStackBinds(slug, req.GetComposeYaml(), req.GetFilesBindSources()); err != nil {
+		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
+	}
 	if only := req.GetServices(); len(only) > 0 {
 		for _, svc := range only {
 			if !composeServiceName.MatchString(svc) {

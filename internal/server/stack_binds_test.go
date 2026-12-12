@@ -116,6 +116,45 @@ func TestReroute_refusesAMountInsideAWritableOne(t *testing.T) {
 	}
 }
 
+// The release still running can swap a link in while the new one pulls and builds, so up is preceded by the check again.
+func TestStartStack_checksTheBindsAgainRightBeforeUp(t *testing.T) {
+	argv := dockerOnPath(t, "exit 0")
+	const slug = "deplo-agent-test-binds"
+	s, root := newFilesService(t, slug)
+	if err := os.Symlink("/", filepath.Join(root, "data")); err != nil {
+		t.Fatal(err)
+	}
+	e, got := deployLog(s, slug)
+	req := &pb.DeployRequest{Slug: slug, SourceKind: pb.SourceKind_SOURCE_KIND_COMPOSE,
+		ComposeYaml: "services:\n  web:\n    image: x\n    volumes: [\"./data:/data\"]\n"}
+	if s.startStack(context.Background(), req, e) {
+		t.Fatal("the stack came up over a link out of its files")
+	}
+	if _, res := got(); !strings.Contains(res.GetError(), "links outside") {
+		t.Fatalf("want a refusal, got %+v", res)
+	}
+	if strings.Contains(strings.Join(argv(), "\n"), " up ") {
+		t.Fatal("compose up ran over a link out of the app's files")
+	}
+}
+
+func TestReroute_checksTheBindsAgainAfterThePulls(t *testing.T) {
+	const slug = "deplo-agent-test-binds"
+	s, root := newFilesService(t, slug)
+	// The first docker call, past the first check, is where the running stack swaps the link in.
+	argv := dockerOnPath(t, "ln -sfn / '"+filepath.Join(root, "data")+"'\nexit 0")
+	res, err := s.Reroute(context.Background(), &pb.RerouteRequest{
+		Slug: slug, Network: "deplo-env-agent-selftest",
+		ComposeYaml: "services:\n  web:\n    image: x\n    volumes: [\"./data:/data\"]\n",
+	})
+	if err != nil || res.GetOk() || !strings.Contains(res.GetError(), "links outside") {
+		t.Fatalf("want a refusal, got %+v / %v", res, err)
+	}
+	if strings.Contains(strings.Join(argv(), "\n"), " up ") {
+		t.Fatal("compose up ran over a link out of the app's files")
+	}
+}
+
 // A stack already on disk is checked again before a start: its container may have swapped a link in since.
 func TestStartStack_refusesALinkSwappedInSinceTheDeploy(t *testing.T) {
 	argv := dockerOnPath(t, "exit 0")
