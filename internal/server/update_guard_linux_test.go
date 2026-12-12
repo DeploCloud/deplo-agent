@@ -98,20 +98,30 @@ func TestSelfUpdate_keepsThePreviousBinaryForItsGuard(t *testing.T) {
 	stubDownload(t, newBytes, nil)
 	captureReexec(t)
 	var got []string
+	stale := false
 	was := startGuard
 	startGuard = func(prev, exe, version, answered string) error {
 		got = []string{prev, exe, version, answered}
+		_, err := os.Stat(answered)
+		stale = err == nil
 		return nil
 	}
 	t.Cleanup(func() { startGuard = was })
 	s := New(t.TempDir(), t.TempDir(), "/", "")
 	s.SetAgentDir(t.TempDir())
+	// An earlier run of the same version answered: the guard must wait for the new binary's own answer.
+	if err := os.WriteFile(s.answeredFile(exe), []byte("9.9.9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.applyUpdate(context.Background(), exe, &pb.SelfUpdateRequest{Version: "9.9.9",
 		Binaries: binariesFor("https://example/deplo-agent-linux-"+runtime.GOARCH, sha256Hex(newBytes))}); err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 4 || got[0] != exe+".previous" || got[1] != exe || got[2] != "9.9.9" || got[3] != s.answeredFile(exe) {
 		t.Fatalf("guard started with %v", got)
+	}
+	if stale {
+		t.Fatal("the guard started with an answer left by an earlier run")
 	}
 	if b, _ := os.ReadFile(exe + ".previous"); string(b) != "OLD-BINARY" {
 		t.Fatalf("previous holds %q", b)
