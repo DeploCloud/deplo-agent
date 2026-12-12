@@ -84,6 +84,21 @@ func TestWriteComposeEnv_replacesWhatAContainerLeftAtTheEnvFile(t *testing.T) {
 	}
 }
 
+// A build never reads a FIFO a container left where its Dockerfile goes.
+func TestCheckStackBinds_aFIFOIsNotBuilt(t *testing.T) {
+	const slug = "deplo-agent-test-binds"
+	s, root := newFilesService(t, slug)
+	if err := unix.Mkfifo(filepath.Join(root, "Dockerfile"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	within(t, "checkStackBinds", func() {
+		err := s.checkStackBinds(slug, "services:\n  web:\n    image: x\n    build: .\n", nil)
+		if err == nil || !strings.Contains(err.Error(), "is not built") {
+			t.Errorf("want a refusal, got %v", err)
+		}
+	})
+}
+
 // A FIFO swapped into the working copy after the Lstat must not hang the comparison.
 func TestSameContent_aFIFOIsNotOpened(t *testing.T) {
 	dir := t.TempDir()

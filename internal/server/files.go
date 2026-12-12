@@ -73,12 +73,18 @@ func (s *Service) checkFilesBinds(slug string, rels []string) error {
 // one inside another a service mounts writable: Docker follows a link swapped in there on every start.
 func (s *Service) checkStackBinds(slug, composeYaml string, rels []string) error {
 	root := s.filesRoot(slug)
-	reads, writable, err := filesMounts(composeYaml, root)
+	reads, writable, builds, err := filesMounts(composeYaml, root)
 	if err != nil {
 		return err
 	}
 	if msg := swappableUse(reads, writable, root); msg != "" {
 		return errors.New(msg)
+	}
+	for _, b := range builds {
+		if bad := specialOnPath(root, b.path); bad != "" {
+			return fmt.Errorf("%s (%s) goes through %s, a link or a special file in this app's files that one of "+
+				"its containers could have put there, so it is not built", b.what, dotRel(root, b.path), dotRel(root, bad))
+		}
 	}
 	all := slices.Clone(rels)
 	for _, u := range reads {
@@ -105,9 +111,38 @@ type composeFileRef struct {
 	File string `yaml:"file"`
 }
 
-// filesMounts gathers what composeYaml mounts or reads from root, the app's files. A source with a variable
-// is a host path, which needs its own grant and is left to it.
-func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error) {
+// specialOnPath is the first part of p below root that is neither a folder nor a regular file, "" when none is.
+func specialOnPath(root, p string) string {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	cur := root
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return ""
+		}
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			return cur
+		}
+	}
+	return ""
+}
+
+// dotRel names p as the stack writes it, relative to root.
+func dotRel(root, p string) string {
+	r, err := filepath.Rel(root, p)
+	if err != nil || r == "." {
+		return "./"
+	}
+	return "./" + filepath.ToSlash(r)
+}
+
+// filesMounts gathers what composeYaml mounts or reads from root, the app's files, and what its builds
+// read there. A source with a variable is a host path, which needs its own grant and is left to it.
+func filesMounts(composeYaml, root string) (reads, writable, builds []hostUse, err error) {
 	var doc struct {
 		Services map[string]struct {
 			Volumes []any `yaml:"volumes"`
@@ -118,7 +153,7 @@ func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error
 		Configs map[string]composeFileRef `yaml:"configs"`
 	}
 	if err := yaml.Unmarshal([]byte(composeYaml), &doc); err != nil {
-		return nil, nil, fmt.Errorf("read the stack's mounts: %w", err)
+		return nil, nil, nil, fmt.Errorf("read the stack's mounts: %w", err)
 	}
 	// file: a bare relative name is a path, where in a volume it names a named volume.
 	under := func(src string, file bool) (string, bool) {
@@ -151,9 +186,10 @@ func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error
 				reads = append(reads, hostUse{"service " + name + "'s env_file", p})
 			}
 		}
+		// A build inside a writable mount is common (build: . beside .:/app): only what is there now is judged.
 		for _, b := range buildReadsOf(svc.Build) {
 			if p, in := under(b.path, true); in {
-				reads = append(reads, hostUse{"service " + name + "'s " + b.what, p})
+				builds = append(builds, hostUse{"service " + name + "'s " + b.what, p})
 			}
 		}
 	}
@@ -167,7 +203,7 @@ func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error
 			}
 		}
 	}
-	return reads, writable, nil
+	return reads, writable, builds, nil
 }
 
 // remoteRef is a build context or file compose fetches rather than reads from disk.
@@ -193,8 +229,8 @@ func envFilesOf(v any) []string {
 	return out
 }
 
-// buildReadsOf names what a service's build reads, as written: its context, its Dockerfile's folder
-// and each local additional context.
+// buildReadsOf names what a service's build reads, as written: its context, its Dockerfile and each
+// local additional context.
 func buildReadsOf(v any) []hostUse {
 	b, ok := v.(map[string]any)
 	if s, isStr := v.(string); isStr {
@@ -208,11 +244,12 @@ func buildReadsOf(v any) []hostUse {
 		ctx = "."
 	}
 	out := []hostUse{{"build context", ctx}}
-	if df, _ := b["dockerfile"].(string); df != "" && !remoteRef(ctx) {
+	if df, _ := b["dockerfile"].(string); !remoteRef(ctx) {
+		df = orDefault(df, "Dockerfile")
 		if !filepath.IsAbs(df) {
 			df = filepath.Join(ctx, df)
 		}
-		out = append(out, hostUse{"Dockerfile folder", filepath.Dir(df)})
+		out = append(out, hostUse{"Dockerfile", df})
 	}
 	add := func(name, src string) {
 		if !strings.HasPrefix(src, "service:") {
