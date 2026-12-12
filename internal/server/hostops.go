@@ -346,13 +346,9 @@ func removePreviewNetworks(ctx context.Context, names []string) {
 
 var installerBase = "https://raw.githubusercontent.com/DeploCloud/deplo/"
 
-// installerURL is the installer as tagged with the requested release; main only when none is named.
+// installerURL is the installer as tagged with the requested release.
 func installerURL(version string) string {
-	ref := "main"
-	if version != "" {
-		ref = "v" + version
-	}
-	return installerAt(ref)
+	return installerAt("v" + version)
 }
 
 func installerAt(ref string) string {
@@ -374,6 +370,11 @@ func (s *Service) UpdateControlPlane(ctx context.Context, req *pb.UpdateControlP
 	}
 	if commit := strings.TrimSpace(req.GetCommit()); commit != "" {
 		return s.updateControlPlaneFromCommit(ctx, req.GetControlPlaneHint(), version, commit)
+	}
+	// Without one the installer would come from main, which no release pinned and nothing checks.
+	if version == "" {
+		return &pb.UpdateControlPlaneResponse{Ok: false, Error: "No release was named for this update, so nothing " +
+			"was installed: this server installs only a named release, or a commit in developer mode."}, nil
 	}
 	dir, failure := controlPlaneInstall(ctx, req.GetControlPlaneHint())
 	if failure != "" {
