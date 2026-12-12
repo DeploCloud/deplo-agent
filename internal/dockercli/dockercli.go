@@ -105,6 +105,11 @@ func RunTail(ctx context.Context, timeout time.Duration, max int, args ...string
 	return capture(ctx, timeout, nil, false, NewTailBuf(max), NewTailBuf(max), args...)
 }
 
+// RunEnvTail is RunTail with RunEnv's extra env, for a secret a container's own tool reads.
+func RunEnvTail(ctx context.Context, timeout time.Duration, max int, extraEnv []string, args ...string) (Result, error) {
+	return capture(ctx, timeout, extraEnv, true, NewTailBuf(max), NewTailBuf(max), args...)
+}
+
 // RunEnv is Run with extra "KEY=VALUE" host-process env layered on (e.g.
 func RunEnv(ctx context.Context, timeout time.Duration, extraEnv []string, args ...string) (Result, error) {
 	return capture(ctx, timeout, extraEnv, true, &strings.Builder{}, &strings.Builder{}, args...)

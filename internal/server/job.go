@@ -252,7 +252,7 @@ func (s *Service) finishJob(j *job, code int32, timedOut bool, extraOut, extraEr
 }
 
 func hasShell(ctx context.Context, container, shell string) bool {
-	res, err := dockercli.Run(ctx, 5*time.Second, "exec", container, shell, "-c", ":")
+	res, err := dockercli.RunTail(ctx, 5*time.Second, execOutputTailBytes, "exec", container, shell, "-c", ":")
 	return err == nil && res.Code == 0
 }
 
