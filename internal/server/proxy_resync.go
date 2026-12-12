@@ -74,7 +74,7 @@ func (w *routeWatch) unknown(now time.Time) {
 
 // proxyResync starts and stops a container, which makes the proxy read every container again.
 func proxyResync(ctx context.Context) {
-	if _, err := dockercli.Run(ctx, holdStepTimeout, volumeHelperRun(ctx, "--network", "none", "--label", copierLabel, volumeHelperImage, "true")...); err != nil {
+	if _, err := dockercli.Run(ctx, holdStepTimeout, volumeHelperRun(ctx, "--label", copierLabel, volumeHelperImage, "true")...); err != nil {
 		log.Printf("deplo-agent: could not make the proxy read its routes again: %v", err)
 	}
 }

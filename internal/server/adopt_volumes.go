@@ -73,7 +73,7 @@ func adoptVolume(ctx context.Context, run dockerRun, project string, a *pb.Volum
 	if res, err := run(ctx, time.Minute, "volume", "create", a.GetVolume()); err != nil || res.Code != 0 {
 		return fail("create", err, res)
 	}
-	res, err := run(ctx, adoptTimeout, "run", "--network", "none", "-v", from+":/from:ro", "-v", a.GetVolume()+":/to",
+	res, err := run(ctx, adoptTimeout, "run", "-v", from+":/from:ro", "-v", a.GetVolume()+":/to",
 		volumeHelperImage, "cp", "-a", "/from/.", "/to/")
 	if err != nil || res.Code != 0 {
 		return fail("copy", err, res)

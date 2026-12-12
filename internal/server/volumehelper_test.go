@@ -17,6 +17,10 @@ func TestVolumeHelperRunSilencesTheContainerLog(t *testing.T) {
 	if !strings.Contains(joined, "--log-driver=none") {
 		t.Fatalf("no --log-driver=none in %q", joined)
 	}
+	// It runs as root over an App's data, so it gets no network to send it anywhere.
+	if strings.Count(joined, "--network") != 1 || !strings.Contains(joined, "--network none") {
+		t.Fatalf("want exactly --network none in %q", joined)
+	}
 	if argv[0] != "run" || argv[1] != "--rm" {
 		t.Fatalf("argv does not start with `run --rm`: %q", joined)
 	}
