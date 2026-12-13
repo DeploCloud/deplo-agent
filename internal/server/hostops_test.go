@@ -282,6 +282,24 @@ func TestUpdateControlPlaneRefusesAVersionThatIsNotOne(t *testing.T) {
 	}
 }
 
+// With no release named the installer would come from main, which no release pinned: nothing is fetched or run.
+func TestUpdateControlPlaneRefusesAnUpdateWithoutARelease(t *testing.T) {
+	fetched := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetched = true
+		w.Write([]byte("#!/usr/bin/env bash\n"))
+	}))
+	defer srv.Close()
+	restore := installerBase
+	installerBase = srv.URL + "/"
+	defer func() { installerBase = restore }()
+	svc := New(t.TempDir(), t.TempDir(), "/", "")
+	res, err := svc.UpdateControlPlane(context.Background(), &pb.UpdateControlPlaneRequest{ControlPlaneHint: "deplo"})
+	if err != nil || res.GetOk() || !strings.Contains(res.GetError(), "No release was named") || fetched {
+		t.Fatalf("want a refusal before any download, got %+v / %v (fetched %v)", res, err, fetched)
+	}
+}
+
 func TestUpdateControlPlaneTakesACanaryVersion(t *testing.T) {
 	svc := New(t.TempDir(), t.TempDir(), "/", "")
 	for _, version := range []string{"0.3.0-canary.1", "1.0.0-rc.2"} {
@@ -382,12 +400,12 @@ func TestInstallerComesFromTheRequestedReleaseTag(t *testing.T) {
 	installerBase = srv.URL + "/"
 	defer func() { installerBase = restore }()
 
-	for _, version := range []string{"0.5.0-canary.18", ""} {
+	for _, version := range []string{"0.5.0-canary.18", "0.8.4"} {
 		if _, err := installerScript(context.Background(), t.TempDir(), installerURL(version)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := []string{"/v0.5.0-canary.18/install.sh", "/main/install.sh"}
+	want := []string{"/v0.5.0-canary.18/install.sh", "/v0.8.4/install.sh"}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("fetched %v, want %v", paths, want)
 	}

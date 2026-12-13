@@ -21,7 +21,8 @@ func volumeHelperRun(ctx context.Context, args ...string) []string {
 		return append([]string{"volume", "inspect"}, missing...)
 	}
 	ensureVolumeHelperImage(ctx)
-	return append(append([]string{"run", "--rm", "--log-driver=none"}, helperPriority()...), args...)
+	// No helper needs a network: its data moves through its mounts and its stdin and stdout.
+	return append(append([]string{"run", "--rm", "--log-driver=none", "--network", "none"}, helperPriority()...), args...)
 }
 
 func ensureVolumeHelperImage(ctx context.Context) {

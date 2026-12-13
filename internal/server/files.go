@@ -73,12 +73,18 @@ func (s *Service) checkFilesBinds(slug string, rels []string) error {
 // one inside another a service mounts writable: Docker follows a link swapped in there on every start.
 func (s *Service) checkStackBinds(slug, composeYaml string, rels []string) error {
 	root := s.filesRoot(slug)
-	reads, writable, err := filesMounts(composeYaml, root)
+	reads, writable, builds, err := filesMounts(composeYaml, root)
 	if err != nil {
 		return err
 	}
 	if msg := swappableUse(reads, writable, root); msg != "" {
 		return errors.New(msg)
+	}
+	for _, b := range builds {
+		if bad := specialOnPath(root, b.path); bad != "" {
+			return fmt.Errorf("%s (%s) goes through %s, a link or a special file in this app's files that one of "+
+				"its containers could have put there, so it is not built", b.what, dotRel(root, b.path), dotRel(root, bad))
+		}
 	}
 	all := slices.Clone(rels)
 	for _, u := range reads {
@@ -105,25 +111,57 @@ type composeFileRef struct {
 	File string `yaml:"file"`
 }
 
-// filesMounts gathers what composeYaml mounts from root, the app's files. A source with a variable is a
-// host path, which needs its own grant and is left to it.
-func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error) {
+// specialOnPath is the first part of p below root that is neither a folder nor a regular file, "" when none is.
+func specialOnPath(root, p string) string {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	cur := root
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return ""
+		}
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			return cur
+		}
+	}
+	return ""
+}
+
+// dotRel names p as the stack writes it, relative to root.
+func dotRel(root, p string) string {
+	r, err := filepath.Rel(root, p)
+	if err != nil || r == "." {
+		return "./"
+	}
+	return "./" + filepath.ToSlash(r)
+}
+
+// filesMounts gathers what composeYaml mounts or reads from root, the app's files, and what its builds
+// read there. A source with a variable is a host path, which needs its own grant and is left to it.
+func filesMounts(composeYaml, root string) (reads, writable, builds []hostUse, err error) {
 	var doc struct {
 		Services map[string]struct {
 			Volumes []any `yaml:"volumes"`
+			EnvFile any   `yaml:"env_file"`
+			Build   any   `yaml:"build"`
 		} `yaml:"services"`
 		Secrets map[string]composeFileRef `yaml:"secrets"`
 		Configs map[string]composeFileRef `yaml:"configs"`
 	}
 	if err := yaml.Unmarshal([]byte(composeYaml), &doc); err != nil {
-		return nil, nil, fmt.Errorf("read the stack's mounts: %w", err)
+		return nil, nil, nil, fmt.Errorf("read the stack's mounts: %w", err)
 	}
-	under := func(src string) (string, bool) {
+	// file: a bare relative name is a path, where in a volume it names a named volume.
+	under := func(src string, file bool) (string, bool) {
 		src = strings.TrimSpace(src)
 		switch {
-		case strings.Contains(src, "$"):
+		case src == "" || strings.Contains(src, "$") || strings.HasPrefix(src, "~") || remoteRef(src):
 			return "", false
-		case src == "." || strings.HasPrefix(src, "./"):
+		case src == "." || strings.HasPrefix(src, "./") || (file && !filepath.IsAbs(src)):
 			src = filepath.Join(root, src)
 		case !filepath.IsAbs(src):
 			return "", false
@@ -132,13 +170,26 @@ func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error
 		return p, p == root || strings.HasPrefix(p, root+string(os.PathSeparator))
 	}
 	for _, name := range slices.Sorted(maps.Keys(doc.Services)) {
-		for _, v := range doc.Services[name].Volumes {
+		svc := doc.Services[name]
+		for _, v := range svc.Volumes {
 			src, ro, ok := bindOf(v)
-			if p, in := under(src); ok && in {
+			if p, in := under(src, false); ok && in {
 				reads = append(reads, hostUse{"service " + name + "'s volume", p})
 				if !ro {
 					writable = append(writable, hostUse{"service " + name, p})
 				}
+			}
+		}
+		for _, f := range envFilesOf(svc.EnvFile) {
+			// The deploy writes .env itself, by a rename, right before compose reads it.
+			if p, in := under(f, true); in && p != filepath.Join(root, ".env") {
+				reads = append(reads, hostUse{"service " + name + "'s env_file", p})
+			}
+		}
+		// A build inside a writable mount is common (build: . beside .:/app): only what is there now is judged.
+		for _, b := range buildReadsOf(svc.Build) {
+			if p, in := under(b.path, true); in {
+				builds = append(builds, hostUse{"service " + name + "'s " + b.what, p})
 			}
 		}
 	}
@@ -147,15 +198,84 @@ func filesMounts(composeYaml, root string) (reads, writable []hostUse, err error
 		refs map[string]composeFileRef
 	}{{"secret", doc.Secrets}, {"config", doc.Configs}} {
 		for _, k := range slices.Sorted(maps.Keys(block.refs)) {
-			if p, in := under(block.refs[k].File); in {
+			if p, in := under(block.refs[k].File, true); in {
 				reads = append(reads, hostUse{block.kind + " " + k, p})
 			}
 		}
 	}
-	return reads, writable, nil
+	return reads, writable, builds, nil
+}
+
+// remoteRef is a build context or file compose fetches rather than reads from disk.
+func remoteRef(s string) bool { return strings.Contains(s, "://") || strings.HasPrefix(s, "git@") }
+
+// envFilesOf reads env_file in each compose form: a path, a list of paths, a list of {path, required}.
+func envFilesOf(v any) []string {
+	list, ok := v.([]any)
+	if !ok {
+		list = []any{v}
+	}
+	var out []string
+	for _, e := range list {
+		switch e := e.(type) {
+		case string:
+			out = append(out, e)
+		case map[string]any:
+			if p, ok := e["path"].(string); ok {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// buildReadsOf names what a service's build reads, as written: its context, its Dockerfile and each
+// local additional context.
+func buildReadsOf(v any) []hostUse {
+	b, ok := v.(map[string]any)
+	if s, isStr := v.(string); isStr {
+		b, ok = map[string]any{"context": s}, true
+	}
+	if !ok {
+		return nil
+	}
+	ctx, _ := b["context"].(string)
+	if strings.TrimSpace(ctx) == "" {
+		ctx = "."
+	}
+	out := []hostUse{{"build context", ctx}}
+	if df, _ := b["dockerfile"].(string); !remoteRef(ctx) {
+		df = orDefault(df, "Dockerfile")
+		if !filepath.IsAbs(df) {
+			df = filepath.Join(ctx, df)
+		}
+		out = append(out, hostUse{"Dockerfile", df})
+	}
+	add := func(name, src string) {
+		if !strings.HasPrefix(src, "service:") {
+			out = append(out, hostUse{"build context " + name, src})
+		}
+	}
+	switch ac := b["additional_contexts"].(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(ac)) {
+			if s, ok := ac[k].(string); ok {
+				add(k, s)
+			}
+		}
+	case []any:
+		for _, e := range ac {
+			if s, ok := e.(string); ok {
+				k, src, _ := strings.Cut(s, "=")
+				add(k, src)
+			}
+		}
+	}
+	return out
 }
 
 // bindOf reads a service volume in either compose syntax; ok is false for a named, anonymous or tmpfs one.
+// A type with a variable may turn out a bind, so it counts as one.
 func bindOf(v any) (src string, ro, ok bool) {
 	switch v := v.(type) {
 	case string:
@@ -163,14 +283,37 @@ func bindOf(v any) (src string, ro, ok bool) {
 		if len(parts) < 2 {
 			return "", false, false
 		}
-		ro = len(parts) > 2 && slices.Contains(strings.Split(parts[2], ","), "ro")
+		if len(parts) > 2 {
+			// compose applies them in order, so the last of ro and rw wins.
+			for _, o := range strings.Split(parts[2], ",") {
+				if o == "ro" || o == "rw" {
+					ro = o == "ro"
+				}
+			}
+		}
 		return parts[0], ro, true
 	case map[string]any:
 		src, _ = v["source"].(string)
 		kind, _ := v["type"].(string)
-		return src, v["read_only"] == true || v["read_only"] == "true", kind == "bind" || kind == ""
+		return src, composeTrue(v["read_only"]), kind == "bind" || kind == "" || strings.Contains(kind, "$")
 	}
 	return "", false, false
+}
+
+// composeTrue reads a compose boolean written as a bool, a number or a string, as the panel does.
+func composeTrue(v any) bool {
+	switch v := v.(type) {
+	case bool:
+		return v
+	case int:
+		return v == 1
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "y", "yes", "true", "on", "1":
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeRel(rel string) (string, error) {

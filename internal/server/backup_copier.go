@@ -39,7 +39,7 @@ type volumeCopier struct {
 // then runs a helper per volume as before. stage, when set, is mounted for a copy on the same disk.
 func startCopier(ctx context.Context, vols []string, stage string) *volumeCopier {
 	c := &volumeCopier{dirs: map[string]string{}, stage: stage}
-	args := []string{"-d", "--network", "none", "--label", copierLabel}
+	args := []string{"-d", "--label", copierLabel}
 	for i, v := range vols {
 		if v == "" || validateVolumeName(v) != nil || c.dirs[v] != "" {
 			continue

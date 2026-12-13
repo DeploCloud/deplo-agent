@@ -68,3 +68,17 @@ func TestAPipeKeepsOnlyTheTailOfStderr(t *testing.T) {
 		t.Fatalf("code=%d, error of %d bytes", code, len(fmt.Sprint(err)))
 	}
 }
+
+// A container's own tool can print without end: only the tail is kept, and the env still reaches it.
+func TestRunEnvTail_keepsOnlyTheTail(t *testing.T) {
+	dir := t.TempDir()
+	body := "#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\0' x\necho \"$REDISCLI_AUTH\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	res, err := RunEnvTail(context.Background(), time.Minute, 1<<10, []string{"REDISCLI_AUTH=pw"}, "exec", "db", "redis-cli")
+	if err != nil || !strings.HasSuffix(res.Stdout, "pw\n") || len(res.Stdout) > 2<<10 {
+		t.Fatalf("err=%v, stdout of %d bytes ending %q", err, len(res.Stdout), res.Stdout[max(0, len(res.Stdout)-8):])
+	}
+}

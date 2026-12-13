@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -261,12 +262,15 @@ func runGit(ctx context.Context, e *emitter, dir, authHeader string, args ...str
 func runGitScoped(ctx context.Context, e *emitter, dir, scope, authHeader string, args ...string) error {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := dockercli.Command(cctx, "git", args...)
+	cmd, done, err := gitCommand(cctx, scope, authHeader, args...)
+	if err != nil {
+		return fmt.Errorf("git: %w", err)
+	}
+	defer done()
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = gitEnv(scope, authHeader)
-	err := dockercli.RunLines(cctx, cmd, func(line string) {
+	err = dockercli.RunLines(cctx, cmd, func(line string) {
 		e.log("info", sanitizeGitLine(line))
 	})
 	if err != nil {
@@ -278,9 +282,25 @@ func runGitScoped(ctx context.Context, e *emitter, dir, scope, authHeader string
 	return nil
 }
 
-// gitEnv is the environment of a git command that may send authHeader to the URLs under scope.
-func gitEnv(scope, authHeader string) []string {
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL="+gitAllowProtocol)
+// gitCommand is a git command with gitEnv, run from an empty home that done removes.
+func gitCommand(ctx context.Context, scope, authHeader string, args ...string) (cmd *exec.Cmd, done func(), err error) {
+	home, err := os.MkdirTemp("", "deplo-git-home-")
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd = dockercli.Command(ctx, "git", args...)
+	cmd.Env = gitEnv(home, scope, authHeader)
+	return cmd, func() { _ = os.RemoveAll(home) }, nil
+}
+
+// gitEnv is the environment of a git command that may send authHeader to the URLs under scope. No config,
+// credential or key of the server's root reaches it: ssh reads keys from the passwd home, not HOME,
+// so it is pointed at a key that does not exist.
+func gitEnv(home, scope, authHeader string) []string {
+	env := append(os.Environ(), "HOME="+home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL="+gitAllowProtocol,
+		"GIT_SSH_COMMAND=ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityFile="+filepath.Join(home, "no-key")+
+			" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="+filepath.Join(home, "known_hosts"))
 	if strings.TrimSpace(authHeader) == "" {
 		return env
 	}
@@ -294,7 +314,11 @@ func gitEnv(scope, authHeader string) []string {
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := dockercli.Command(cctx, "git", args...)
+	cmd, done, err := gitCommand(cctx, "", "", args...)
+	if err != nil {
+		return "", err
+	}
+	defer done()
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	return string(out), err

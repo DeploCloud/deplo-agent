@@ -138,6 +138,8 @@ func (s *Service) applyUpdate(ctx context.Context, exePath string, req *pb.SelfU
 			"cannot replace the agent binary at %s: %v (is the install dir writable? re-run the installer to upgrade)", exePath, err)
 	}
 	log.Printf("deplo-agent: self-update staged v%s at %s; restarting to apply", req.GetVersion(), exePath)
+	// An answer left by an earlier run of the same version would let the guard drop the previous binary at once.
+	_ = os.Remove(s.answeredFile(exePath))
 	if !kept {
 		log.Printf("deplo-agent: could not keep v%s beside v%s: nothing puts it back if v%s does not answer", AgentVersion, req.GetVersion(), req.GetVersion())
 	} else if err := startGuard(prev, exePath, req.GetVersion(), s.answeredFile(exePath)); err != nil {

@@ -56,7 +56,7 @@ func TestAdoptVolume_carriesTheUnnamedVolumeOnce(t *testing.T) {
 	if err != nil || !carried {
 		t.Fatalf("carried=%v err=%v", carried, err)
 	}
-	for _, want := range []string{"stop -t 30 c1", "volume create deplo-fise-fise-db-data", "run --network none -v " + anonVol + ":/from:ro -v deplo-fise-fise-db-data:/to"} {
+	for _, want := range []string{"stop -t 30 c1", "volume create deplo-fise-fise-db-data", "run -v " + anonVol + ":/from:ro -v deplo-fise-fise-db-data:/to"} {
 		if !f.did(want) {
 			t.Fatalf("missing %q in %v", want, f.calls)
 		}

@@ -242,23 +242,23 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 			return
 		}
 		bg := context.WithoutCancel(ctx)
-		_, _ = dockercli.RunEnv(bg, 15*time.Second, cliEnv, cli("CONFIG", "SET", "save", save)...)
+		_, _ = dockercli.RunEnvTail(bg, 15*time.Second, execOutputTailBytes, cliEnv, cli("CONFIG", "SET", "save", save)...)
 		if aof != "" {
-			_, _ = dockercli.RunEnv(bg, 15*time.Second, cliEnv, cli("CONFIG", "SET", "appendonly", aof)...)
+			_, _ = dockercli.RunEnvTail(bg, 15*time.Second, execOutputTailBytes, cliEnv, cli("CONFIG", "SET", "appendonly", aof)...)
 		}
 	}()
-	if res, err := dockercli.RunEnv(ctx, 15*time.Second, cliEnv, cli("CONFIG", "SET", "save", "")...); err != nil || res.Code != 0 {
+	if res, err := dockercli.RunEnvTail(ctx, 15*time.Second, execOutputTailBytes, cliEnv, cli("CONFIG", "SET", "save", "")...); err != nil || res.Code != 0 {
 		e.result(false, "redis CONFIG SET save: "+combineErr(err, res.Stderr))
 		return
 	}
 	// Append-only stays off from here: the next start must load the snapshot written below, not the
 	// append-only file, which still holds the data being replaced.
-	if res, err := dockercli.RunEnv(ctx, 15*time.Second, cliEnv, cli("CONFIG", "SET", "appendonly", "no")...); err != nil || res.Code != 0 {
+	if res, err := dockercli.RunEnvTail(ctx, 15*time.Second, execOutputTailBytes, cliEnv, cli("CONFIG", "SET", "appendonly", "no")...); err != nil || res.Code != 0 {
 		e.result(false, "redis CONFIG SET appendonly: "+combineErr(err, res.Stderr))
 		return
 	}
 	flushed = true
-	if res, err := dockercli.RunEnv(ctx, 30*time.Second, cliEnv, cli("FLUSHALL")...); err != nil || res.Code != 0 {
+	if res, err := dockercli.RunEnvTail(ctx, 30*time.Second, execOutputTailBytes, cliEnv, cli("FLUSHALL")...); err != nil || res.Code != 0 {
 		e.result(false, "redis FLUSHALL: "+combineErr(err, res.Stderr))
 		return
 	}
@@ -271,14 +271,14 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 		return
 	}
 
-	if code, rerr := dockercli.Run(ctx, 30*time.Second, "exec", c, "sh", "-c",
+	if code, rerr := dockercli.RunTail(ctx, 30*time.Second, execOutputTailBytes, "exec", c, "sh", "-c",
 		"rm -rf "+shellQuote(dir+"/appendonlydir")+" "+shellQuote(dir+"/appendonly.aof")); rerr != nil || code.Code != 0 {
 		e.result(false, "remove the append-only file: "+combineErr(rerr, code.Stderr))
 		return
 	}
 
 	e.log("info", "Reloading redis from the restored snapshot")
-	_, _ = dockercli.RunEnv(ctx, 15*time.Second, cliEnv, cli("SHUTDOWN", "NOSAVE")...)
+	_, _ = dockercli.RunEnvTail(ctx, 15*time.Second, execOutputTailBytes, cliEnv, cli("SHUTDOWN", "NOSAVE")...)
 
 	if !waitRedisReady(ctx, c, pw, 60*time.Second) {
 		e.result(false, "redis did not come back after SHUTDOWN NOSAVE - ensure the container has a restart policy")
@@ -304,7 +304,7 @@ func redisCliPrefix(container, pw string) (argv []string, env []string) {
 
 func redisConfig(ctx context.Context, container, pw, key string) string {
 	argv, env := redisCliPrefix(container, pw)
-	res, err := dockercli.RunEnv(ctx, 10*time.Second, env, append(argv, "CONFIG", "GET", key)...)
+	res, err := dockercli.RunEnvTail(ctx, 10*time.Second, execOutputTailBytes, env, append(argv, "CONFIG", "GET", key)...)
 	if err != nil || res.Code != 0 {
 		return ""
 	}
@@ -320,7 +320,7 @@ func waitRedisReady(ctx context.Context, container, pw string, timeout time.Dura
 	argv, env := redisCliPrefix(container, pw)
 	ping := append(argv, "PING")
 	for time.Now().Before(deadline) {
-		if res, err := dockercli.RunEnv(ctx, 5*time.Second, env, ping...); err == nil && res.Code == 0 &&
+		if res, err := dockercli.RunEnvTail(ctx, 5*time.Second, execOutputTailBytes, env, ping...); err == nil && res.Code == 0 &&
 			strings.Contains(strings.ToUpper(res.Stdout), "PONG") {
 			return true
 		}

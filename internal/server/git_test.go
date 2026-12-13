@@ -286,6 +286,47 @@ func TestRunGitEnv(t *testing.T) {
 	}
 }
 
+// git runs as root: root's config, credentials, ssh keys and known hosts must not reach a tenant's clone.
+func TestRunGit_runsFromAnEmptyHomeWithoutRootsConfigOrKeys(t *testing.T) {
+	out, bin := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\nenv > " + out + "/env\nls -A \"$HOME\" > " + out + "/home\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	e := &emitter{send: func(*pb.DeployEvent) error { return nil }}
+	if err := runGit(context.Background(), e, "", "", "ls-remote", "--", "git@example.com:r.git"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(out, "env"))
+	env := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			env[k] = v
+		}
+	}
+	home := env["HOME"]
+	if home == "" || home == os.Getenv("HOME") {
+		t.Fatalf("git ran with HOME %q", home)
+	}
+	if listed, _ := os.ReadFile(filepath.Join(out, "home")); len(listed) != 0 {
+		t.Fatalf("git's home was not empty: %q", listed)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("git's home %s was left behind (%v)", home, err)
+	}
+	if env["GIT_CONFIG_NOSYSTEM"] != "1" || env["GIT_CONFIG_GLOBAL"] != "/dev/null" || env["GIT_TERMINAL_PROMPT"] != "0" {
+		t.Fatalf("git could read the server's own config:\n%s", b)
+	}
+	ssh := env["GIT_SSH_COMMAND"]
+	for _, want := range []string{"-F /dev/null", "IdentitiesOnly=yes", "IdentityFile=" + filepath.Join(home, "no-key"),
+		"BatchMode=yes", "StrictHostKeyChecking=accept-new", "UserKnownHostsFile=" + filepath.Join(home, "known_hosts")} {
+		if !strings.Contains(ssh, want) {
+			t.Fatalf("GIT_SSH_COMMAND %q lacks %q", ssh, want)
+		}
+	}
+}
+
 func TestSubmoduleURLStaysOnTheRepositoryHost(t *testing.T) {
 	parent, _ := url.Parse("https://github.com/rustdesk/rustdesk-server")
 	for raw, want := range map[string]string{

@@ -51,8 +51,11 @@ func remoteHead(ctx context.Context, cloneURL, authHeader, branch string) string
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := dockercli.Command(cctx, "git", "ls-remote", "--", cloneURL, ref)
-	cmd.Env = gitEnv("", authHeader)
+	cmd, done, err := gitCommand(cctx, "", authHeader, "ls-remote", "--", cloneURL, ref)
+	if err != nil {
+		return ""
+	}
+	defer done()
 	out, err := cmd.Output()
 	if err != nil {
 		return ""

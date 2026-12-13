@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -34,6 +33,11 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, e *emitte
 		return false
 	}
 	if !s.adoptVolumes(ctx, req, e) {
+		return false
+	}
+	// Again, after the pulls and builds: the release still running could have swapped a link in since.
+	if err := s.checkStackBinds(req.GetSlug(), req.GetComposeYaml(), req.GetFilesBindSources()); err != nil {
+		e.result(false, err.Error(), "")
 		return false
 	}
 	composeArgs := composeUpArgs("deplo-"+req.GetSlug(), s.stackPath(req.GetSlug()), envFile, projectDir,
@@ -151,19 +155,9 @@ func (s *Service) writeComposeEnv(slug string, env map[string]string) (string, s
 		return "", "", err
 	}
 	envFile := filepath.Join(projectDir, ".env")
-	if li, err := os.Lstat(envFile); err == nil && li.Mode()&os.ModeSymlink != 0 {
-		return "", "", fmt.Errorf("refusing to write %s through a symlink", envFile)
-	}
-	f, err := os.OpenFile(envFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return "", "", err
-	}
-	_ = f.Chmod(0o600)
-	if _, err := f.Write([]byte(renderComposeEnvFile(env))); err != nil {
-		f.Close()
-		return "", "", err
-	}
-	if err := f.Close(); err != nil {
+	// The app's containers can write this folder: a rename replaces whatever link, FIFO or device
+	// node they left at .env without ever opening it.
+	if err := writeFileAtomic(envFile, []byte(renderComposeEnvFile(env)), 0o600); err != nil {
 		return "", "", err
 	}
 	_ = os.Remove(s.legacyEnvPath(slug))
@@ -187,18 +181,22 @@ func composeUpArgs(project, stackFile, envFile, projectDir string, forceRecreate
 
 const composeArgAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/=,+@-"
 
-var composeArgDenied = map[string]bool{
-	"-p":                  true,
-	"--project-name":      true,
-	"-f":                  true,
-	"--file":              true,
-	"--env-file":          true,
-	"--project-directory": true,
+// composeUpFlags is compose up's own flags, the panel's list (lib/deploy/compose-args.ts): a glued
+// -pNAME or -df/path is none of them.
+var composeUpFlags = map[string]bool{
+	"--abort-on-container-exit": true, "--abort-on-container-failure": true, "--always-recreate-deps": true,
+	"--attach": true, "--attach-dependencies": true, "--build": true, "-d": true, "--detach": true,
+	"--dry-run": true, "--exit-code-from": true, "--force-recreate": true, "--menu": true, "--no-attach": true,
+	"--no-build": true, "--no-color": true, "--no-deps": true, "--no-log-prefix": true, "--no-recreate": true,
+	"--no-start": true, "--profile": true, "--pull": true, "--quiet-build": true, "--quiet-pull": true,
+	"--remove-orphans": true, "-V": true, "--renew-anon-volumes": true, "--scale": true, "-t": true,
+	"--timeout": true, "--timestamps": true, "--wait": true, "--wait-timeout": true, "-w": true,
+	"--watch": true, "-y": true, "--yes": true,
 }
 
 func sanitizeComposeArgs(extra []string) []string {
 	const maxArgs, maxLen = 24, 128
-	if len(extra) == 0 || len(extra) > maxArgs {
+	if len(extra) == 0 || len(extra) > maxArgs || !strings.HasPrefix(extra[0], "-") {
 		return nil
 	}
 	for _, a := range extra {
@@ -210,11 +208,8 @@ func sanitizeComposeArgs(extra []string) []string {
 				return nil
 			}
 		}
-		name := a
-		if i := strings.IndexByte(a, '='); i >= 0 {
-			name = a[:i]
-		}
-		if composeArgDenied[name] {
+		name, _, _ := strings.Cut(a, "=")
+		if strings.HasPrefix(a, "-") && !composeUpFlags[name] {
 			return nil
 		}
 	}
