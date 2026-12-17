@@ -134,17 +134,24 @@ func (c readySample) standIn() bool {
 }
 
 // sweepStandIns takes down the stand-ins a restart cut short: Docker brings them back with the host,
-// and beside the live app they would serve an unconfirmed release until its next deploy.
+// and beside the live app they would serve an unconfirmed release until its next deploy. It does not drain them:
+// the agent answers nobody until this is over, and an update slow to answer is undone.
 func (s *Service) sweepStandIns() {
 	files, _ := filepath.Glob(s.stackPath("*" + standInSuffix))
 	quiet := &emitter{send: func(*pb.DeployEvent) error { return nil }}
 	for _, f := range files {
-		s.removeStandIn(strings.TrimSuffix(filepath.Base(f), standInSuffix+".yml"), quiet)
+		s.downStandIn(strings.TrimSuffix(filepath.Base(f), standInSuffix+".yml"), quiet)
 	}
 }
 
-// removeStandIn takes the stand-in down even when the deploy was canceled. Its volumes are the app's.
+// removeStandIn moves the stand-in's visitors back to the live containers, then takes it down.
 func (s *Service) removeStandIn(slug string, e *emitter) {
+	defer s.drain(projectContainers(context.Background(), "deplo-"+slug+standInSuffix), e)()
+	s.downStandIn(slug, e)
+}
+
+// downStandIn runs even when the deploy was canceled. The stand-in's volumes are the app's.
+func (s *Service) downStandIn(slug string, e *emitter) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	defer s.lockStack(slug)()

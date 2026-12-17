@@ -162,7 +162,7 @@ func TestStartStack_checksTheBindsAgainRightBeforeUp(t *testing.T) {
 	e, got := deployLog(s, slug)
 	req := &pb.DeployRequest{Slug: slug, SourceKind: pb.SourceKind_SOURCE_KIND_COMPOSE,
 		ComposeYaml: "services:\n  web:\n    image: x\n    volumes: [\"./data:/data\"]\n"}
-	if s.startStack(context.Background(), req, e) {
+	if s.startStack(context.Background(), req, false, e) {
 		t.Fatal("the stack came up over a link out of its files")
 	}
 	if _, res := got(); !strings.Contains(res.GetError(), "links outside") {

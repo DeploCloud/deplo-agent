@@ -285,7 +285,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 			return
 		}
 	}
-	if !s.startStack(ctx, req, e) {
+	if !s.startStack(ctx, req, standIn, e) {
 		if standIn {
 			s.removeStandIn(slug, e)
 		}
