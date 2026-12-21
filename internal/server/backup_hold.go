@@ -71,13 +71,7 @@ func (s *Service) holdVolumes(ctx context.Context, slug string, vols []string, l
 		return nil, err
 	}
 	h := &volumeHold{s: s, ids: ids, dirs: map[string]string{}, leave: leave, healthy: withHealth(ctx, ids, "healthy")}
-	if err := os.MkdirAll(s.holdJournalDir(), 0o700); err != nil {
-		leave()
-		return nil, err
-	}
-	h.journal = filepath.Join(s.holdJournalDir(), time.Now().UTC().Format("20060102T150405.000000000")+".json")
-	b, _ := json.Marshal(ids)
-	if err := os.WriteFile(h.journal, b, 0o600); err != nil {
+	if h.journal, err = s.journalPaused(ids); err != nil {
 		leave()
 		return nil, err
 	}
@@ -110,6 +104,16 @@ func (s *Service) holdVolumes(ctx context.Context, slug string, vols []string, l
 		return nil, &holdError{msg: strings.TrimSpace(msg)}
 	}
 	return h, nil
+}
+
+// journalPaused records ids before they are paused, for a restart of this agent to unpause.
+func (s *Service) journalPaused(ids []string) (string, error) {
+	if err := os.MkdirAll(s.holdJournalDir(), 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(s.holdJournalDir(), time.Now().UTC().Format("20060102T150405.000000000")+".json")
+	b, _ := json.Marshal(ids)
+	return path, os.WriteFile(path, b, 0o600)
 }
 
 // runningOn lists the running containers that mount one of vols, but skip.

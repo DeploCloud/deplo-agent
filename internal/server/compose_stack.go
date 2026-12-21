@@ -18,13 +18,14 @@ import (
 
 // startStack writes the admitted stack and brings it up under the stack lock, so a Reroute, Stop
 // or Destroy of the same app cannot interleave with it. Builds stay outside the lock.
-func (s *Service) startStack(ctx context.Context, req *pb.DeployRequest, e *emitter) bool {
+func (s *Service) startStack(ctx context.Context, req *pb.DeployRequest, standIn bool, e *emitter) bool {
 	defer s.lockStack(req.GetSlug())()
-	return s.upLocked(ctx, req, e)
+	return s.upLocked(ctx, req, standIn, e)
 }
 
-// upLocked writes the stack and runs compose up; the caller holds the stack's lock.
-func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, e *emitter) bool {
+// upLocked writes the stack and runs compose up; the caller holds the stack's lock. standIn: a copy of the
+// new version serves meanwhile, so what compose replaces gives its visitors up first.
+func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, standIn bool, e *emitter) bool {
 	envFile, projectDir, ok := s.writeStackFiles(req, e)
 	if !ok {
 		return false
@@ -45,6 +46,9 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, e *emitte
 	if late := lateServices(req.GetComposeYaml(), req.GetStartAfterReady()); len(late) > 0 {
 		composeArgs = withoutLate(composeArgs, heldBack(ctx, "deplo-"+req.GetSlug(), late))
 		e.lateArgs = lateUp(composeBaseArgs("deplo-"+req.GetSlug(), s.stackPath(req.GetSlug()), envFile, projectDir), late)
+	}
+	if standIn {
+		defer s.drain(aboutToStop(ctx, dockerConfigEnv(req), composeArgs), e)()
 	}
 	upLog := "docker compose up -d"
 	if req.GetForceRecreate() {
