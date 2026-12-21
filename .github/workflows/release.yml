@@ -101,7 +101,7 @@ jobs:
           sbom-path: dist/deplo-agent-${{ github.ref_name }}.spdx.json
 
       - name: Publish release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: |
             dist/deplo-agent-linux-amd64
