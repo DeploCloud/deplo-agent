@@ -45,6 +45,8 @@ func (s *Service) serverLogs() *serverLogs {
 		dir := filepath.Join(s.dataBase, "logs")
 		l := &serverLogs{path: filepath.Join(dir, "settings.json"), conns: newJournal(filepath.Join(dir, "connections")),
 			access: newJournal(filepath.Join(dir, "access")), stop: map[string]context.CancelFunc{}}
+		// A request is filed when it ends but stamped when it began; a connection is stamped as it is read.
+		l.conns.inOrder = true
 		loadJSON(l.path, &l.cfg)
 		l.conns.setLimits(l.cfg.Connections.KeepDays, l.cfg.Connections.MaxMB)
 		l.access.setLimits(l.cfg.Access.KeepDays, l.cfg.Access.MaxMB)

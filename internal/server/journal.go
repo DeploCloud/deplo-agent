@@ -29,6 +29,8 @@ type journal struct {
 	size     int64
 	// dropped: rows refused because today alone was over the ceiling.
 	dropped int64
+	// inOrder: rows are filed in time order, so a read stops at the first one past until.
+	inOrder bool
 }
 
 const journalExt = ".jsonl"
@@ -202,7 +204,7 @@ func (j *journal) read(ctx context.Context, cursor string, since, until int64, b
 }
 
 // readDay reads the whole rows of one day from off; done once limit rows went out, or budget or ctx ran out, or at
-// past: a row after until, left unread.
+// past: a row after until in an inOrder journal, left unread. Elsewhere such a row is skipped.
 func (j *journal) readDay(ctx context.Context, day string, off, since, until int64, budget *int, limit int, at func([]byte) (int64, bool), each func([]byte)) (pos int64, done, past bool) {
 	f, err := os.Open(filepath.Join(j.dir, day+journalExt))
 	if err != nil {
@@ -226,7 +228,10 @@ func (j *journal) readDay(ctx context.Context, day string, off, since, until int
 		row := bytes.TrimSpace(line)
 		t, ok := at(row)
 		if until != 0 && t > until {
-			return off, true, true
+			if j.inOrder {
+				return off, true, true
+			}
+			ok = false
 		}
 		off += int64(len(line))
 		*budget--

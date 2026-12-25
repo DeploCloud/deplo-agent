@@ -365,3 +365,18 @@ func TestServerLogWindowEndNeedsUntil(t *testing.T) {
 		t.Errorf("access with until: window_end %v, err %v", res.GetWindowEnd(), err)
 	}
 }
+
+func TestAccessLogReadsPastALaterRowToTheEndOfUntilsDay(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	// A long request that began before until is filed when it ends, after one that began later.
+	writeDay(t, s, "access", accessRow{T: filterT0 + 5, Host: "example.com"}, accessRow{T: filterT0 + 1, Host: "example.com"})
+	req := &pb.ReadServerLogRequest{UntilUnixMs: filterT0 + 2}
+	res, err := s.ReadAccessLog(t.Context(), req)
+	if err != nil || len(res.Rows) != 1 || res.Rows[0].UnixMs != filterT0+1 || !res.WindowEnd {
+		t.Fatalf("rows %v, window_end %v, err %v; want the row at +1 and window_end", res.GetRows(), res.GetWindowEnd(), err)
+	}
+	lowerScanBudget(t, 1)
+	if res, err := s.ReadAccessLog(t.Context(), req); err != nil || len(res.Rows) != 0 || res.WindowEnd {
+		t.Fatalf("budget stop: rows %v, window_end %v, err %v", res.GetRows(), res.GetWindowEnd(), err)
+	}
+}
