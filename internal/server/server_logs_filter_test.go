@@ -380,3 +380,23 @@ func TestAccessLogReadsPastALaterRowToTheEndOfUntilsDay(t *testing.T) {
 		t.Fatalf("budget stop: rows %v, window_end %v, err %v", res.GetRows(), res.GetWindowEnd(), err)
 	}
 }
+
+func TestServerLogWithNoDayFileIsAGapFromSince(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	for name, c := range map[string]struct {
+		req *pb.ReadServerLogRequest
+		gap bool
+	}{
+		"since":    {&pb.ReadServerLogRequest{SinceUnixMs: filterT0, UntilUnixMs: filterT0 + 1}, true},
+		"no since": {&pb.ReadServerLogRequest{UntilUnixMs: filterT0 + 1}, false},
+	} {
+		res, err := s.ReadConnectionLog(t.Context(), c.req)
+		if err != nil || res.Gap != c.gap || !res.WindowEnd {
+			t.Errorf("connections, %s: gap %v, window_end %v, err %v; want gap %v and window_end", name, res.GetGap(), res.GetWindowEnd(), err, c.gap)
+		}
+		acc, err := s.ReadAccessLog(t.Context(), c.req)
+		if err != nil || acc.Gap != c.gap || !acc.WindowEnd {
+			t.Errorf("access, %s: gap %v, window_end %v, err %v; want gap %v and window_end", name, acc.GetGap(), acc.GetWindowEnd(), err, c.gap)
+		}
+	}
+}

@@ -145,13 +145,13 @@ func (j *journal) pruneLocked(now time.Time) {
 }
 
 // read sends rows from the cursor, or from since, to each until limit; at is a row's time. gap: rows the cursor
-// pointed at are gone, or since is before the oldest day. end: every row up to until was read, never without it.
-// budget stops after that many rows scanned; 0 means none.
+// pointed at are gone, or since is before the oldest day or there is none. end: every row up to until was read,
+// never without it. budget stops after that many rows scanned; 0 means none.
 func (j *journal) read(ctx context.Context, cursor string, since, until int64, budget, limit int, at func([]byte) (int64, bool), each func([]byte)) (next string, gap, end bool, err error) {
 	j.flush()
 	days := j.days()
 	if len(days) == 0 {
-		return cursor, cursor != "", until != 0, nil
+		return cursor, cursor != "" || since > 0, until != 0, nil
 	}
 	start, off := "", int64(0)
 	if d, o, ok := strings.Cut(cursor, ":"); ok && len(d) == 8 {
