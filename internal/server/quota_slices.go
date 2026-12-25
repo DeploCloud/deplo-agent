@@ -251,6 +251,11 @@ func (s *Service) TeamUsage(ctx context.Context, req *pb.TeamUsageRequest) (*pb.
 	for _, t := range teams {
 		u := teamUsage(t)
 		u.Traffic = traffic[t]
+		for _, id := range bw.workloads(t) {
+			if c := traffic[id]; c != nil {
+				u.WorkloadTraffic = append(u.WorkloadTraffic, &pb.WorkloadTraffic{Id: id, Traffic: c})
+			}
+		}
 		out.Teams = append(out.Teams, u)
 	}
 	return out, nil

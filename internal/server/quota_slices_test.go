@@ -230,15 +230,17 @@ func TestTeamUsage_readsTheTeamAndItsChildren(t *testing.T) {
 
 func TestHello_saysTheDiskIsMeasured(t *testing.T) {
 	s := New(t.TempDir(), t.TempDir(), "/", "")
-	t.Cleanup(func() { quotaProbe.slice, quotaProbe.bandwidth, quotaProbe.at = false, false, time.Time{} })
+	t.Cleanup(func() {
+		quotaProbe.slice, quotaProbe.bandwidth, quotaProbe.workloads, quotaProbe.at = false, false, false, time.Time{}
+	})
 	// The probe's answer is set here: a CI runner has slices for teams, a run without a daemon has none.
 	for _, has := range []bool{false, true} {
-		quotaProbe.slice, quotaProbe.bandwidth, quotaProbe.at = has, has, time.Now()
+		quotaProbe.slice, quotaProbe.bandwidth, quotaProbe.workloads, quotaProbe.at = has, has, has, time.Now()
 		res, err := s.Hello(context.Background(), &pb.HelloRequest{})
 		if err != nil || res.GetDiskQuota() != "measured" || res.GetDiskQuotaReason() != "docker" {
 			t.Fatalf("%v %v", res, err)
 		}
-		for _, c := range []string{"quota.team-slice", "quota.bandwidth"} {
+		for _, c := range []string{"quota.team-slice", "quota.bandwidth", "quota.bandwidth.workloads"} {
 			if slices.Contains(res.GetCapabilities(), c) != has {
 				t.Fatalf("%s advertised against the probe (%v): %q", c, has, res.GetCapabilities())
 			}

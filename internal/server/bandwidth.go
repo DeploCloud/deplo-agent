@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -26,7 +27,7 @@ import (
 )
 
 // A team's bandwidth is an nftables policer (deplo ADR-0057): one limit per direction that every bridge of the team
-// calls, and two named counters for its traffic.
+// calls, and two named counters for its traffic. An App's own two are matched by its containers' addresses.
 const bwTable = "inet deplo_bw"
 
 // runNft runs nft with args, and script on its stdin when there is one.
@@ -47,9 +48,14 @@ var bootIDFile = "/proc/sys/kernel/random/boot_id"
 
 var bandwidthEvery = time.Minute
 
+// bandwidthSoon gathers a burst of container starts into one apply.
+var bandwidthSoon = 2 * time.Second
+
 type bandwidthRule struct {
 	Mbit     int32    `json:"mbit"`
 	Networks []string `json:"networks"`
+	// Apps and databases counted one by one too.
+	Workloads []string `json:"workloads,omitempty"`
 }
 
 type bandwidthState struct {
@@ -57,6 +63,7 @@ type bandwidthState struct {
 	mu    sync.Mutex
 	path  string
 	rules map[string]bandwidthRule
+	soon  atomic.Bool
 }
 
 func (s *Service) bandwidth() *bandwidthState {
@@ -79,6 +86,33 @@ func (b *bandwidthState) teams() []string {
 		out = append(out, t)
 	}
 	return out
+}
+
+// countsWorkloads needs b.mu held.
+func (b *bandwidthState) countsWorkloads() bool {
+	for _, r := range b.rules {
+		if len(r.Workloads) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// containerStarted applies again soon: a new container has an address no App's counter knows, or one that was
+// another App's. It never waits for an apply that runs.
+func (b *bandwidthState) containerStarted() {
+	if !b.soon.CompareAndSwap(false, true) {
+		return
+	}
+	time.AfterFunc(bandwidthSoon, func() {
+		b.soon.Store(false)
+		b.mu.Lock()
+		counts := b.countsWorkloads()
+		b.mu.Unlock()
+		if counts {
+			b.kick()
+		}
+	})
 }
 
 func (b *bandwidthState) save() error {
@@ -121,12 +155,18 @@ func (s *Service) ApplyTeamBandwidth(ctx context.Context, req *pb.ApplyTeamBandw
 			return nil, status.Errorf(codes.InvalidArgument, "%q is not a team network", n)
 		}
 	}
+	workloads := slices.Compact(slices.Sorted(slices.Values(req.GetWorkloads())))
+	for _, w := range workloads {
+		if err := validQuotaID("workload", w); err != nil {
+			return nil, err
+		}
+	}
 	if !bridgeNFOn(ctx) {
 		return nil, status.Error(codes.FailedPrecondition, "this server cannot see traffic inside a bridge (br_netfilter)")
 	}
 	b := s.bandwidth()
 	b.mu.Lock()
-	b.rules[team] = bandwidthRule{Mbit: req.GetBandwidthMbit(), Networks: nets}
+	b.rules[team] = bandwidthRule{Mbit: req.GetBandwidthMbit(), Networks: nets, Workloads: workloads}
 	err := b.save()
 	b.mu.Unlock()
 	if err != nil {
@@ -199,9 +239,20 @@ func (b *bandwidthState) apply(ctx context.Context) error {
 		nets = append(nets, r.Networks...)
 	}
 	bridges, proxy := teamBridges(ctx, nets)
+	var addrs map[string]map[netip.Addr]string
+	if b.countsWorkloads() {
+		addrs = workloadAddrs(ctx)
+	}
 	bridgeNFOn(ctx)
-	script := renderBandwidth(b.rules, bridges, proxy, have)
-	if _, err := runNft(ctx, script); err != nil {
+	_, err := runNft(ctx, renderBandwidth(b.rules, bridges, proxy, addrs, have))
+	if err != nil && len(addrs) > 0 {
+		// What the Apps add never costs the teams their counters.
+		if _, terr := runNft(ctx, renderBandwidth(b.rules, bridges, proxy, nil, have)); terr == nil {
+			log.Printf("deplo-agent: traffic of each App is not counted: %v", err)
+			return nil
+		}
+	}
+	if err != nil {
 		if have == nil {
 			return err
 		}
@@ -209,7 +260,7 @@ func (b *bandwidthState) apply(ctx context.Context) error {
 		if _, derr := runNft(ctx, "delete table "+bwTable+"\n"); derr != nil {
 			return err
 		}
-		_, err = runNft(ctx, renderBandwidth(b.rules, bridges, proxy, nil))
+		_, err = runNft(ctx, renderBandwidth(b.rules, bridges, proxy, addrs, nil))
 		return err
 	}
 	return nil
@@ -283,9 +334,48 @@ func teamBridges(ctx context.Context, nets []string) (map[string]string, map[str
 	return bridges, proxy
 }
 
+// workloadAddrs is, by network, the App or database behind each address of a running container; a preview is its App's.
+func workloadAddrs(ctx context.Context) map[string]map[netip.Addr]string {
+	res, err := dockercli.Run(ctx, 20*time.Second, "ps", "-q", "--no-trunc", "--filter", "label=deplo.project")
+	if err != nil || res.Code != 0 || len(splitLines(res.Stdout)) == 0 {
+		return nil
+	}
+	// One gone meanwhile fails the command but the others are still printed.
+	res, _ = dockercli.Run(ctx, 20*time.Second, append([]string{"inspect", "--format",
+		`{{index .Config.Labels "deplo.project"}}|{{index .Config.Labels "deplo.app"}}|{{json .NetworkSettings.Networks}}`},
+		splitLines(res.Stdout)...)...)
+	out := map[string]map[netip.Addr]string{}
+	for _, line := range splitLines(res.Stdout) {
+		f := strings.SplitN(line, "|", 3)
+		if len(f) != 3 {
+			continue
+		}
+		id := f[0]
+		if quotaID.MatchString(f[1]) {
+			id = f[1]
+		}
+		var on map[string]struct{ IPAddress, GlobalIPv6Address string }
+		if !quotaID.MatchString(id) || json.Unmarshal([]byte(f[2]), &on) != nil {
+			continue
+		}
+		for n, a := range on {
+			for _, raw := range []string{a.IPAddress, a.GlobalIPv6Address} {
+				if ip, err := netip.ParseAddr(raw); err == nil {
+					if out[n] == nil {
+						out[n] = map[netip.Addr]string{}
+					}
+					out[n][ip] = id
+				}
+			}
+		}
+	}
+	return out
+}
+
 // renderBandwidth is one nft transaction: the table, every team's counters, limits and chain, and the removal of
 // what the kernel has that no rule wants any more.
-func renderBandwidth(rules map[string]bandwidthRule, bridges map[string]string, proxy map[string][]netip.Addr, have []nftObject) string {
+func renderBandwidth(rules map[string]bandwidthRule, bridges map[string]string, proxy map[string][]netip.Addr,
+	addrs map[string]map[netip.Addr]string, have []nftObject) string {
 	var w strings.Builder
 	line := func(f string, a ...any) { fmt.Fprintf(&w, f+"\n", a...) }
 	line("add table %s", bwTable)
@@ -300,10 +390,14 @@ func renderBandwidth(rules map[string]bandwidthRule, bridges map[string]string, 
 	for _, team := range slices.Sorted(maps.Keys(rules)) {
 		r := rules[team]
 		in, out := team+"_in", team+"_out"
-		line("add counter %s %s", bwTable, in)
-		line("add counter %s %s", bwTable, out)
-		want["counter "+in], want["counter "+out] = true, true
+		for _, id := range append([]string{team}, r.Workloads...) {
+			for _, name := range []string{id + "_in", id + "_out"} {
+				line("add counter %s %s", bwTable, name)
+				want["counter "+name] = true
+			}
+		}
 		var brs, p4, p6 []string
+		apps := map[string][]netip.Addr{}
 		for _, n := range r.Networks {
 			if br := bridges[n]; br != "" {
 				brs = append(brs, strconv.Quote(br))
@@ -312,6 +406,11 @@ func renderBandwidth(rules map[string]bandwidthRule, bridges map[string]string, 
 						p4 = append(p4, ip.String())
 					} else {
 						p6 = append(p6, ip.String())
+					}
+				}
+				for ip, id := range addrs[n] {
+					if slices.Contains(r.Workloads, id) {
+						apps[id] = append(apps[id], ip)
 					}
 				}
 			}
@@ -340,6 +439,21 @@ func renderBandwidth(rules map[string]bandwidthRule, bridges map[string]string, 
 				line("add rule %s %s %s", bwTable, team, strings.TrimSpace(match+" "+verdict))
 			}
 		}
+		// An App's counter gives no verdict: the packet goes on to its team's, which accepts it.
+		countApp := func(match, proto, dir string) {
+			side := map[string]string{"in": "daddr", "out": "saddr"}[dir]
+			var pairs []string
+			for _, id := range r.Workloads {
+				for _, ip := range slices.SortedFunc(slices.Values(apps[id]), netip.Addr.Compare) {
+					if ip.Is4() == (proto == "ip") {
+						pairs = append(pairs, fmt.Sprintf("%s : %q", ip, id+"_"+dir))
+					}
+				}
+			}
+			if len(pairs) > 0 {
+				rule(match, fmt.Sprintf("counter name %s %s map { %s }", proto, side, strings.Join(pairs, ", ")))
+			}
+		}
 		// Proxy to App is traffic into the team, App to proxy out of it; App to database stays inside.
 		for _, fam := range []struct {
 			proto string
@@ -350,14 +464,20 @@ func renderBandwidth(rules map[string]bandwidthRule, bridges map[string]string, 
 			}
 			addrs := "{ " + strings.Join(fam.addrs, ", ") + " }"
 			rule(both+" "+fam.proto+" saddr "+addrs, police("down"))
+			countApp(both+" "+fam.proto+" saddr "+addrs, fam.proto, "in")
 			rule(both+" "+fam.proto+" saddr "+addrs, fmt.Sprintf("counter name %q accept", in))
 			rule(both+" "+fam.proto+" daddr "+addrs, police("up"))
+			countApp(both+" "+fam.proto+" daddr "+addrs, fam.proto, "out")
 			rule(both+" "+fam.proto+" daddr "+addrs, fmt.Sprintf("counter name %q accept", out))
 		}
 		rule(both, "accept")
 		rule("iifname "+set, police("up"))
+		countApp("iifname "+set, "ip", "out")
+		countApp("iifname "+set, "ip6", "out")
 		rule("iifname "+set, fmt.Sprintf("counter name %q accept", out))
 		rule("", police("down"))
+		countApp("", "ip", "in")
+		countApp("", "ip6", "in")
 		rule("", fmt.Sprintf("counter name %q accept", in))
 		line("add rule %s forward iifname %s jump %s", bwTable, set, team)
 		line("add rule %s forward oifname %s jump %s", bwTable, set, team)
@@ -370,7 +490,8 @@ func renderBandwidth(rules map[string]bandwidthRule, bridges map[string]string, 
 	return w.String()
 }
 
-// traffic is each team's counters, with an id that changes whenever they restart from 0.
+// traffic is the counters of each team, App and database by id, with a counter id that changes whenever they
+// restart from 0.
 func (b *bandwidthState) traffic(ctx context.Context) map[string]*pb.TeamTraffic {
 	out := map[string]*pb.TeamTraffic{}
 	if len(b.teams()) == 0 {
@@ -383,13 +504,17 @@ func (b *bandwidthState) traffic(ctx context.Context) map[string]*pb.TeamTraffic
 			objs[o.name] = o
 		}
 	}
-	for _, t := range b.teams() {
-		in, ok1 := objs[t+"_in"]
-		out2, ok2 := objs[t+"_out"]
-		if ok1 && ok2 {
-			out[t] = &pb.TeamTraffic{BytesIn: in.bytes, BytesOut: out2.bytes,
-				CounterId: boot + ":" + in.handle + ":" + out2.handle}
+	for name, in := range objs {
+		id, isIn := strings.CutSuffix(name, "_in")
+		if o, ok := objs[id+"_out"]; ok && isIn {
+			out[id] = &pb.TeamTraffic{BytesIn: in.bytes, BytesOut: o.bytes, CounterId: boot + ":" + in.handle + ":" + o.handle}
 		}
 	}
 	return out
+}
+
+func (b *bandwidthState) workloads(team string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.rules[team].Workloads
 }

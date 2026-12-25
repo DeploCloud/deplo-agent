@@ -16,20 +16,22 @@ import (
 // What the host has for quotas, asked again at most once a minute until it has it (DEP-274 §10).
 var quotaProbe struct {
 	sync.Mutex
-	slice, bandwidth bool
-	at               time.Time
+	slice, bandwidth, workloads bool
+	at                          time.Time
 }
 
 // quotaCapabilities: `quota.team-slice` needs cgroup v2, Docker on the systemd driver and cpu, memory and pids
-// delegated; `quota.bandwidth` needs nftables' limit and bridge netfilter. Each one alone, so neither blocks the other.
+// delegated; `quota.bandwidth` needs nftables' limit and bridge netfilter, `quota.bandwidth.workloads` its counter
+// maps too. A missing one never blocks the other.
 func quotaCapabilities(ctx context.Context) []string {
 	p := &quotaProbe
 	p.Lock()
 	defer p.Unlock()
-	if !(p.slice && p.bandwidth) && time.Since(p.at) > time.Minute {
+	if !(p.slice && p.bandwidth && p.workloads) && time.Since(p.at) > time.Minute {
 		p.at = time.Now()
 		p.slice = p.slice || teamSliceReady(ctx)
 		p.bandwidth = p.bandwidth || bandwidthReady(ctx)
+		p.workloads = p.workloads || p.bandwidth && workloadCountersReady(ctx)
 	}
 	var caps []string
 	if p.slice {
@@ -37,6 +39,9 @@ func quotaCapabilities(ctx context.Context) []string {
 	}
 	if p.bandwidth {
 		caps = append(caps, "quota.bandwidth")
+	}
+	if p.workloads {
+		caps = append(caps, "quota.bandwidth.workloads")
 	}
 	return caps
 }
@@ -79,6 +84,14 @@ func bandwidthReady(ctx context.Context) bool {
 		return true
 	}
 	return exec.CommandContext(ctx, "modprobe", "-n", "br_netfilter").Run() == nil
+}
+
+const nftMapProbe = `table inet deplo_bw_probe { counter c { }; chain f { counter name ip saddr map { 192.0.2.1 : "c" }; }; }
+`
+
+func workloadCountersReady(ctx context.Context) bool {
+	_, err := runNft(ctx, nftMapProbe, "-c")
+	return err == nil
 }
 
 // diskQuota is how a team's disk quota holds on this server: measured on Docker, whose one data-root every team shares.

@@ -72,6 +72,15 @@ message TeamUsage {
   // Unset without ApplyTeamBandwidth.
   TeamTraffic traffic = 10;
   int64 sampled_at_unix_ms = 11;
+  // Each App and database the bandwidth rule names (`quota.bandwidth.workloads`).
+  repeated WorkloadTraffic workload_traffic = 12;
+}
+
+// The part of the team's traffic that is one App's or database's; a container whose address is not known yet is
+// in the team's alone.
+message WorkloadTraffic {
+  string id = 1;
+  TeamTraffic traffic = 2;
 }
 
 // One child slice of the team: an App, a database, or "build".
@@ -96,6 +105,8 @@ message ApplyTeamBandwidthRequest {
   int32 bandwidth_mbit = 2;
   // Every network of the team on this server: deplo-env-*, deplo-team-*, deplo-preview-*.
   repeated string networks = 3;
+  // Apps (prj_) and databases (db_) of the team counted one by one too, whole: one left out loses its counters.
+  repeated string workloads = 4;
 }
 
 message ApplyTeamBandwidthResponse {

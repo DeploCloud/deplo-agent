@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -18,7 +20,7 @@ func TestRenderBandwidth_oneCeilingForEveryBridgeOfTheTeam(t *testing.T) {
 	rules := map[string]bandwidthRule{testTeam: {Mbit: 50, Networks: []string{"deplo-env-a", "deplo-env-b", "deplo-env-c"}}}
 	bridges := map[string]string{"deplo-env-a": "br-aaaaaaaaaaaa", "deplo-env-b": "dpl-b"}
 	proxy := map[string][]netip.Addr{"deplo-env-a": {netip.MustParseAddr("172.18.0.2"), netip.MustParseAddr("fd00::2")}}
-	got := renderBandwidth(rules, bridges, proxy, nil)
+	got := renderBandwidth(rules, bridges, proxy, nil, nil)
 	set := `{ "br-aaaaaaaaaaaa", "dpl-b" }`
 	for _, want := range []string{
 		"add limit inet deplo_bw " + testTeam + "_up_6250000 { rate over 6250000 bytes/second burst 625000 bytes; }",
@@ -48,7 +50,7 @@ func TestRenderBandwidth_countsWithoutACeilingAndDropsWhatNoRuleWants(t *testing
 		{kind: "counter", name: testTeam + "_in"}, {kind: "counter", name: "team_ffffffffffffffff_in"},
 		{kind: "limit", name: testTeam + "_up_6250000"},
 	}
-	got := renderBandwidth(rules, map[string]string{"deplo-team-x": "br-x"}, nil, have)
+	got := renderBandwidth(rules, map[string]string{"deplo-team-x": "br-x"}, nil, nil, have)
 	if strings.Contains(got, "limit name") || strings.Contains(got, "add limit") {
 		t.Fatalf("a team without a ceiling is policed:\n%s", got)
 	}
@@ -202,5 +204,163 @@ func TestListBwTable_readsHandlesAndBytes(t *testing.T) {
 	if len(objs) != 4 || objs[0] != (nftObject{kind: "counter", name: testTeam + "_in", handle: "2", bytes: 4096}) ||
 		objs[2].kind != "limit" || objs[3].name != "forward" {
 		t.Fatalf("%+v", objs)
+	}
+}
+
+func TestRenderBandwidth_countsEachAppBesideItsTeam(t *testing.T) {
+	bridges := map[string]string{"deplo-env-a": "br-a"}
+	proxy := map[string][]netip.Addr{"deplo-env-a": {netip.MustParseAddr("172.18.0.2")}}
+	addrs := map[string]map[netip.Addr]string{
+		"deplo-env-a": {
+			netip.MustParseAddr("172.18.0.5"): testApp, netip.MustParseAddr("172.18.0.6"): testApp,
+			netip.MustParseAddr("fd00::5"): testApp, netip.MustParseAddr("172.18.0.7"): testDB,
+			// Another team's, or one the panel did not name.
+			netip.MustParseAddr("172.18.0.9"): "prj_00000000000000ff",
+		},
+		"deplo-env-other": {netip.MustParseAddr("172.19.0.5"): testApp},
+	}
+	plain := map[string]bandwidthRule{testTeam: {Networks: []string{"deplo-env-a"}}}
+	named := map[string]bandwidthRule{testTeam: {Networks: []string{"deplo-env-a"}, Workloads: []string{testApp, testDB}}}
+	got := renderBandwidth(named, bridges, proxy, addrs, nil)
+	both := `iifname { "br-a" } oifname { "br-a" } `
+	to := `counter name ip daddr map { 172.18.0.5 : "` + testApp + `_in", 172.18.0.6 : "` + testApp + `_in", 172.18.0.7 : "` + testDB + `_in" }`
+	from := strings.ReplaceAll(strings.Replace(to, "daddr", "saddr", 1), "_in", "_out")
+	chain := "add rule inet deplo_bw " + testTeam + " "
+	for _, pair := range [][2]string{
+		{both + "ip saddr { 172.18.0.2 } " + to, both + "ip saddr { 172.18.0.2 } counter name \"" + testTeam + "_in\" accept"},
+		{both + "ip daddr { 172.18.0.2 } " + from, both + "ip daddr { 172.18.0.2 } counter name \"" + testTeam + "_out\" accept"},
+		{`iifname { "br-a" } ` + from, `iifname { "br-a" } counter name "` + testTeam + `_out" accept`},
+		{`iifname { "br-a" } counter name ip6 saddr map { fd00::5 : "` + testApp + `_out" }`, `iifname { "br-a" } counter name "` + testTeam + `_out" accept`},
+		{to, `counter name "` + testTeam + `_in" accept`},
+	} {
+		app, team := strings.Index(got, chain+pair[0]+"\n"), strings.Index(got, chain+pair[1]+"\n")
+		// The team's counter accepts, so an App counted after it never is.
+		if app < 0 || team < 0 || app > team {
+			t.Fatalf("%d %d for %q in:\n%s", app, team, pair[0], got)
+		}
+	}
+	if strings.Contains(got, "172.18.0.9") || strings.Contains(got, "172.19.0.5") {
+		t.Fatalf("counts what is not named or not on the team's networks:\n%s", got)
+	}
+	// Without the App lines it is the script an older panel gets.
+	var kept []string
+	for _, l := range strings.Split(got, "\n") {
+		if !strings.Contains(l, testApp) && !strings.Contains(l, testDB) {
+			kept = append(kept, l)
+		}
+	}
+	if was := renderBandwidth(plain, bridges, proxy, addrs, nil); strings.Join(kept, "\n") != was {
+		t.Fatalf("the team's rules changed:\n%s\nwas:\n%s", got, was)
+	}
+}
+
+func TestRenderBandwidth_keepsTheCounterOfAStoppedApp(t *testing.T) {
+	have := []nftObject{{kind: "counter", name: testApp + "_in"}, {kind: "counter", name: testDB + "_in"}}
+	rules := map[string]bandwidthRule{testTeam: {Networks: []string{"deplo-env-a"}, Workloads: []string{testApp}}}
+	got := renderBandwidth(rules, map[string]string{"deplo-env-a": "br-a"}, nil, nil, have)
+	if strings.Contains(got, "delete counter inet deplo_bw "+testApp) || strings.Contains(got, " map ") {
+		t.Fatalf("a stopped App loses its counter:\n%s", got)
+	}
+	if !strings.Contains(got, "delete counter inet deplo_bw "+testDB+"_in\n") {
+		t.Fatalf("an App nobody names keeps its counter:\n%s", got)
+	}
+}
+
+const appDocker = `case "$1" in
+network) echo 'deplo-env-a|aaaaaaaaaaaa1234|';;
+ps) echo c1; echo c2; echo c3;;
+inspect) case "$*" in
+*traefik*) echo '{"deplo-env-a":{"IPAddress":"172.18.0.2"}}';;
+*) echo '` + testApp + `||{"deplo-env-a":{"IPAddress":"172.18.0.5","GlobalIPv6Address":""}}'
+   echo 'prv_00000000000000cc|` + testApp + `|{"deplo-env-a":{"IPAddress":"172.18.0.6","GlobalIPv6Address":"fd00::6"}}'
+   echo '<no value>|<no value>|{"deplo-env-a":{"IPAddress":"172.18.0.8"}}'; exit 1;;
+esac;;
+esac`
+
+func TestApplyTeamBandwidth_countsAppsAndTheirPreviews(t *testing.T) {
+	bandwidthHost(t)
+	table := strings.Replace(listedTable, "\tlimit", "\tcounter "+testApp+"_in { # handle 9\n\t\tpackets 1 bytes 70\n\t}\n\n\tcounter "+
+		testApp+"_out { # handle 10\n\t\tpackets 1 bytes 7\n\t}\n\n\tlimit", 1)
+	scripts := fakeNft(t, table)
+	dockerOnPath(t, appDocker)
+	base := t.TempDir()
+	s := New(t.TempDir(), t.TempDir(), "/", base)
+	req := &pb.ApplyTeamBandwidthRequest{TeamId: testTeam, Networks: []string{"deplo-env-a"}, Workloads: []string{testDB, testApp, testApp}}
+	if _, err := s.ApplyTeamBandwidth(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	want := `counter name ip daddr map { 172.18.0.5 : "` + testApp + `_in", 172.18.0.6 : "` + testApp + `_in" }`
+	if !strings.Contains((*scripts)[0], want) || strings.Contains((*scripts)[0], "172.18.0.8") {
+		t.Fatalf("scripts %q", *scripts)
+	}
+	// A new agent run counts them on, and the team's counter id is the one an older agent gave.
+	res, err := New(t.TempDir(), t.TempDir(), "/", base).TeamUsage(t.Context(), &pb.TeamUsageRequest{TeamIds: []string{testTeam}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	team := res.GetTeams()[0]
+	if team.GetTraffic().GetCounterId() != "b00t:2:3" || team.GetTraffic().GetBytesIn() != 4096 {
+		t.Fatalf("team %v", team.GetTraffic())
+	}
+	// The database has no counter in the kernel: left out, never 0.
+	apps := team.GetWorkloadTraffic()
+	if len(apps) != 1 || apps[0].GetId() != testApp || apps[0].GetTraffic().GetBytesIn() != 70 ||
+		apps[0].GetTraffic().GetBytesOut() != 7 || apps[0].GetTraffic().GetCounterId() != "b00t:9:10" {
+		t.Fatalf("apps %v", apps)
+	}
+	if _, err := s.ApplyTeamBandwidth(t.Context(), &pb.ApplyTeamBandwidthRequest{TeamId: testTeam, Workloads: []string{"web"}}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("a bad id: %v", err)
+	}
+}
+
+func TestApplyTeamBandwidth_appRulesTheKernelRefusesNeverRestartTheTeam(t *testing.T) {
+	bandwidthHost(t)
+	fakeNft(t, listedTable)
+	var ran []string
+	listed := runNft
+	runNft = func(ctx context.Context, script string, args ...string) (string, error) {
+		if script == "" {
+			return listed(ctx, script, args...)
+		}
+		ran = append(ran, script)
+		if strings.Contains(script, " map ") {
+			return "", errors.New("nft: not supported")
+		}
+		return "", nil
+	}
+	dockerOnPath(t, appDocker)
+	s := New(t.TempDir(), t.TempDir(), "/", t.TempDir())
+	if _, err := s.ApplyTeamBandwidth(t.Context(), &pb.ApplyTeamBandwidthRequest{TeamId: testTeam,
+		Networks: []string{"deplo-env-a"}, Workloads: []string{testApp}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ran) != 2 || strings.Contains(ran[1], "delete table") || !strings.Contains(ran[1], testTeam+"_in\" accept") {
+		t.Fatalf("ran %q", ran)
+	}
+}
+
+func TestBandwidth_aStartedContainerIsCountedAtOnce(t *testing.T) {
+	bandwidthHost(t)
+	fakeNft(t, listedTable)
+	was := bandwidthSoon
+	bandwidthSoon = 0
+	t.Cleanup(func() { bandwidthSoon = was })
+	s := New(t.TempDir(), t.TempDir(), "/", t.TempDir())
+	b := s.bandwidth()
+	kicked := func() bool {
+		select {
+		case <-b.kicks:
+			return true
+		case <-time.After(200 * time.Millisecond):
+			return false
+		}
+	}
+	b.rules[testTeam] = bandwidthRule{Networks: []string{"deplo-env-a"}}
+	if b.containerStarted(); kicked() {
+		t.Fatal("a server that counts teams alone applies again at every start")
+	}
+	b.rules[testTeam] = bandwidthRule{Networks: []string{"deplo-env-a"}, Workloads: []string{testApp}}
+	if b.containerStarted(); !kicked() {
+		t.Fatal("the new container waits for the next minute")
 	}
 }

@@ -93,7 +93,7 @@ func (s *Service) StartProxyResync(ctx context.Context) {
 				w.unknown(time.Now())
 			}
 			first = false
-			_ = streamRouteEvents(ctx, w)
+			_ = streamRouteEvents(ctx, w, s.bandwidth().containerStarted)
 			select {
 			case <-ctx.Done():
 				return
@@ -118,7 +118,7 @@ func (s *Service) StartProxyResync(ctx context.Context) {
 	}()
 }
 
-func streamRouteEvents(ctx context.Context, w *routeWatch) error {
+func streamRouteEvents(ctx context.Context, w *routeWatch, started func()) error {
 	cmd := dockercli.Command(ctx, "docker", "events", "--filter", "type=container", "--format", "{{json .}}")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -139,6 +139,9 @@ func streamRouteEvents(ctx context.Context, w *routeWatch) error {
 		}
 		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Actor.ID == "" {
 			continue
+		}
+		if ev.Action == "start" && ev.Actor.Attributes["deplo.managed"] == "true" {
+			started()
 		}
 		w.event(ev.Action, ev.Actor.ID, ev.Actor.Attributes["traefik.enable"] == "true", time.Now())
 	}
