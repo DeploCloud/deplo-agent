@@ -117,7 +117,7 @@ jobs:
           "$RUNNER_TEMP/server.test" -test.list . > "$RUNNER_TEMP/all"
           mine=$(grep -E '^(Test|Example|Fuzz)' "$RUNNER_TEMP/all" | awk -v p="$PART" 'NR % 8 == p - 1' | paste -sd'|')
           [ -n "$mine" ] || { echo "::error::no test in part $PART"; exit 1; }
-          "$RUNNER_TEMP/server.test" -test.timeout 15m -test.v -test.run "^($mine)\$" > "$RUNNER_TEMP/log" ||
+          "$RUNNER_TEMP/server.test" -test.paniconexit0 -test.timeout 15m -test.v -test.run "^($mine)\$" > "$RUNNER_TEMP/log" ||
             { cat "$RUNNER_TEMP/log"; exit 1; }
           echo "The slowest here:"
           grep -E '^--- ' "$RUNNER_TEMP/log" | sed -E 's/.*: ([^ ]+) \(([0-9.]+)s\)/\2 \1/' | sort -rn | awk 'NR <= 12'
