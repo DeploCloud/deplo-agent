@@ -21,6 +21,7 @@ const (
 type readySample struct {
 	id, name, service string
 	project           string // the compose project, which names a deploy's stand-in
+	slug              string
 	status            string
 	restarts          int
 	created           time.Time

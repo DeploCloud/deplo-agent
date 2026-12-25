@@ -19,6 +19,7 @@ import (
 const readyInspectTemplate = `{"id":{{json .ID}},"name":{{json .Name}},` +
 	`"service":{{json (index .Config.Labels "com.docker.compose.service")}},` +
 	`"project":{{json (index .Config.Labels "com.docker.compose.project")}},` +
+	`"slug":{{json (index .Config.Labels "deplo.slug")}},` +
 	`"status":{{json .State.Status}},"restarts":{{json .RestartCount}},"created":{{json .Created}},` +
 	`"startedAt":{{json .State.StartedAt}},"pid":{{json .State.Pid}},` +
 	`"exitCode":{{json .State.ExitCode}},"oomKilled":{{json .State.OOMKilled}},` +
@@ -190,6 +191,28 @@ func sampleReady(ctx context.Context, slug, container string, stack bool) []read
 	return parseReadySamples(res.Stdout)
 }
 
+// sampleApps samples every app's containers with one question to Docker, by slug. nil when Docker did not answer it.
+func sampleApps(ctx context.Context) map[string][]readySample {
+	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-aq", "--filter", "label=deplo.slug")
+	if err != nil || res.Code != 0 {
+		return nil
+	}
+	out := map[string][]readySample{}
+	ids := splitLines(res.Stdout)
+	if len(ids) == 0 {
+		return out
+	}
+	// A container gone since the listing fails the call and leaves the others' rows.
+	res, err = dockercli.Run(ctx, 15*time.Second, append([]string{"inspect", "-f", readyInspectTemplate}, ids...)...)
+	if err != nil {
+		return nil
+	}
+	for _, c := range parseSamples(res.Stdout) {
+		out[c.slug] = append(out[c.slug], c)
+	}
+	return out
+}
+
 // sampleProject inspects every container of a compose project: the copies of a replicated app.
 func sampleProject(ctx context.Context, project string) []readySample {
 	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-aq", "--filter", "label=com.docker.compose.project="+project)
@@ -207,13 +230,24 @@ func sampleProject(ctx context.Context, project string) []readySample {
 	return parseReadySamples(res.Stdout)
 }
 
+// parseReadySamples adds what each running container listens on.
 func parseReadySamples(out string) []readySample {
+	samples := parseSamples(out)
+	for i, c := range samples {
+		if c.status == "running" {
+			samples[i].listeners = containerListeners(c.pid)
+		}
+	}
+	return samples
+}
+
+func parseSamples(out string) []readySample {
 	var samples []readySample
 	for _, line := range splitLines(out) {
 		var raw struct {
-			ID, Name, Service, Project, Status, Created, StartedAt, Health, RestartPolicy, IP string
-			Restarts, Pid, ExitCode                                                           int
-			OOMKilled                                                                         bool
+			ID, Name, Service, Project, Slug, Status, Created, StartedAt, Health, RestartPolicy, IP string
+			Restarts, Pid, ExitCode                                                                 int
+			OOMKilled                                                                               bool
 		}
 		if json.Unmarshal([]byte(line), &raw) != nil || raw.ID == "" {
 			continue
@@ -223,14 +257,11 @@ func parseReadySamples(out string) []readySample {
 		if started.Year() <= 1 {
 			started = time.Time{}
 		}
-		c := readySample{id: raw.ID, name: strings.TrimPrefix(raw.Name, "/"), service: raw.Service, project: raw.Project, status: raw.Status,
+		c := readySample{id: raw.ID, name: strings.TrimPrefix(raw.Name, "/"), service: raw.Service, project: raw.Project, slug: raw.Slug, status: raw.Status,
 			restarts: raw.Restarts, created: created, startedAt: started, pid: raw.Pid, exitCode: raw.ExitCode,
 			oomKilled: raw.OOMKilled, health: raw.Health, restartPolicy: raw.RestartPolicy}
 		if ips := strings.Fields(raw.IP); len(ips) > 0 {
 			c.ip = ips[0]
-		}
-		if c.status == "running" {
-			c.listeners = containerListeners(c.pid)
 		}
 		samples = append(samples, c)
 	}

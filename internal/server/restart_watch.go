@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +22,9 @@ import (
 )
 
 const (
-	restartTick      = 5 * time.Second
+	restartTick = 5 * time.Second
+	// How long one listing of every app speaks for the apps of a tick that come late in it.
+	restartSampleFor = time.Second
 	restartEventsCap = 200
 	restartRuleExt   = ".restart.json"
 	// Not a rule: the name must not end in restartRuleExt.
@@ -33,7 +36,9 @@ type restartWatcher struct {
 	dir string
 	now func() time.Time
 
-	list    func(ctx context.Context, slug string) []readySample
+	list func(ctx context.Context, slug string) []readySample
+	// listAll samples every app at once; nil, or a nil answer, asks for each one by itself.
+	listAll func(ctx context.Context) map[string][]readySample
 	probe   func(ctx context.Context, rule *pb.RestartRule, c readySample) bool
 	restart func(ctx context.Context, id string) error
 	// held reports a container paused for a volume copy; it is neither probed nor counted.
@@ -64,6 +69,7 @@ func newRestartWatcher(dir string) *restartWatcher {
 func (s *Service) restartWatch() *restartWatcher {
 	s.restartOnce.Do(func() {
 		s.rw = newRestartWatcher(s.stackDir)
+		s.rw.listAll = sampleApps
 		s.rw.held = s.HeldForBackup
 		s.rw.binds = s.checkStoredBinds
 	})
@@ -274,12 +280,23 @@ func (w *restartWatcher) slugs() []string {
 }
 
 func (w *restartWatcher) tick(ctx context.Context) {
+	atOnce := w.listAll != nil
+	var all map[string][]readySample
+	var at time.Time
 	for _, slug := range w.slugs() {
-		w.tickSlug(ctx, slug)
+		if atOnce && (all == nil || time.Since(at) > restartSampleFor) {
+			all = w.listAll(ctx)
+			at, atOnce = time.Now(), all != nil
+		}
+		if atOnce {
+			w.tickSlug(ctx, slug, all[slug])
+		} else {
+			w.tickSlug(ctx, slug, w.list(ctx, slug))
+		}
 	}
 }
 
-func (w *restartWatcher) tickSlug(ctx context.Context, slug string) {
+func (w *restartWatcher) tickSlug(ctx context.Context, slug string, all []readySample) {
 	w.mu.Lock()
 	st := w.states[slug]
 	w.mu.Unlock()
@@ -294,7 +311,6 @@ func (w *restartWatcher) tickSlug(ctx context.Context, slug string) {
 	}
 	w.mu.Unlock()
 
-	all := w.list(ctx, slug)
 	var targets []readySample
 	for _, c := range all {
 		if c.standIn() {
@@ -329,6 +345,9 @@ func (w *restartWatcher) check(ctx context.Context, slug string, st *restartStat
 		return
 	}
 	ok := w.probe(ctx, st.rule, c)
+	if !ok && w.listAll != nil && !w.unchanged(ctx, slug, c) {
+		return
+	}
 	w.mu.Lock()
 	// A container that is gone is never asked about again: its entry goes once its time has passed.
 	if len(w.due) > 1024 {
@@ -365,6 +384,13 @@ func (w *restartWatcher) check(ctx context.Context, slug string, st *restartStat
 	w.emit(&pb.RestartEvent{Kind: pb.RestartEvent_KIND_RESTARTED, Slug: slug, Container: c.name,
 		UnansweredS: int32(v.unanswered / time.Second), Restarts: int32(v.inWindowNow)})
 	w.mu.Unlock()
+}
+
+// unchanged asks about one container again before a miss counts: a shared listing may predate a restart or a deploy.
+func (w *restartWatcher) unchanged(ctx context.Context, slug string, c readySample) bool {
+	return slices.ContainsFunc(w.list(ctx, slug), func(now readySample) bool {
+		return now.id == c.id && now.status == c.status && now.health == c.health && now.startedAt.Equal(c.startedAt)
+	})
 }
 
 func probeContainer(ctx context.Context, rule *pb.RestartRule, c readySample) bool {
