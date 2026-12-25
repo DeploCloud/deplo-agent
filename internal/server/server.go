@@ -266,6 +266,9 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 // Hello is the health + identity handshake and the mandatory deploy pre-flight (PLAN P5).
 func (s *Service) Hello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloResponse, error) {
 	s.noteAnswered()
+	// Every call the panel makes starts with a Hello, so its two questions to Docker are asked at once.
+	proxy := make(chan bool, 1)
+	go func() { proxy <- dockercli.TraefikRunning(ctx) }()
 	version, available := dockercli.Server(ctx)
 	disk, why := diskQuota()
 	caps := append(slices.Clip(Capabilities), quotaCapabilities(ctx)...)
@@ -277,7 +280,7 @@ func (s *Service) Hello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloRes
 		Capabilities:    append(caps, s.hostCapabilities(ctx, version)...),
 		DiskQuota:       disk,
 		DiskQuotaReason: why,
-		TraefikRunning:  available && dockercli.TraefikRunning(ctx),
+		TraefikRunning:  <-proxy && available,
 		HostArch:        runtime.GOARCH,
 		PublicAddresses: hostinfo.PublicAddresses(),
 		LinkAddresses:   s.savedLinkAddresses(),
