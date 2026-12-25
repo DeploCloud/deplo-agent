@@ -77,6 +77,12 @@ func (g *appGate) leaver(slug string, hold bool) func() {
 	}
 }
 
+func (g *appGate) deploying(slug string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.deploys[slug] > 0
+}
+
 // waitForBackup holds a deploy back while a backup has the App paused; false when it stopped waiting, its result sent.
 func (s *Service) waitForBackup(ctx context.Context, slug string, e *emitter) (func(), bool) {
 	leave, waited, err := s.gate.enter(ctx, slug, false, appGateWait, func() {

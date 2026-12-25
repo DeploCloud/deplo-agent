@@ -76,6 +76,40 @@ func TestStandInFinish_aFailedSwapTakesTheStandInDownFirst(t *testing.T) {
 	})
 }
 
+func TestStandInLeft_aStopOrDeleteTakesItAlong(t *testing.T) {
+	for name, call := range map[string]func(*Service) (*pb.StackResult, error){
+		"stop": func(s *Service) (*pb.StackResult, error) {
+			return s.StopStack(context.Background(), &pb.StackRef{Slug: "shop"})
+		},
+		"delete": func(s *Service) (*pb.StackResult, error) {
+			return s.DestroyStack(context.Background(), &pb.StackRef{Slug: "shop"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := stackDocker(t, liveCopies(), "")
+			s := New(t.TempDir(), t.TempDir(), "/", "")
+			for _, slug := range []string{"shop", "shop" + standInSuffix} {
+				mustWrite(t, s.stackPath(slug), "services: {}\n")
+			}
+			leave, _, err := s.gate.enter(context.Background(), "shop", false, time.Second, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.dropLeftStandIn("shop")
+			if callAt(calls(), stackStandInUp, " down") >= 0 {
+				t.Fatal("the stand-in of a deploy still running was taken from it")
+			}
+			leave()
+			if res, err := call(s); err != nil || !res.GetOk() {
+				t.Fatalf("%v %v", res, err)
+			}
+			if got := calls(); callAt(got, stackStandInUp, " down") < 0 {
+				t.Fatalf("the left stand-in still serves:\n%s", strings.Join(got, "\n"))
+			}
+		})
+	}
+}
+
 func TestStandInLeaves_onlyTheDeployThatEnded(t *testing.T) {
 	leavingStandIns.Store("shop", true)
 	defer leavingStandIns.Delete("shop")

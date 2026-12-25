@@ -32,6 +32,9 @@ func (s *Service) StopStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRes
 		}
 	}
 	defer s.lockStack(slug)()
+	if len(services) == 0 {
+		s.dropLeftStandIn(slug)
+	}
 	return s.stopLocked(ctx, slug, services), nil
 }
 
@@ -112,6 +115,7 @@ func (s *Service) DestroyStack(ctx context.Context, ref *pb.StackRef) (*pb.Stack
 		return nil, err
 	}
 	defer s.lockStack(slug)()
+	s.dropLeftStandIn(slug)
 	return s.destroyStack(ctx, ref)
 }
 

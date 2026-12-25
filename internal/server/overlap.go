@@ -153,19 +153,35 @@ func (s *Service) sweepStandIns() {
 // finishBesideStandIn ends a deploy whose new version serves on its own, then takes the stand-in down. The stack stays
 // locked in between, so a stop, a delete or the next deploy of the app waits for that.
 func (s *Service) finishBesideStandIn(slug string, res *pb.DeployResult, e *emitter) {
-	defer s.lockStack(slug)()
 	leavingStandIns.Store(slug, true)
 	defer leavingStandIns.Delete(slug)
-	e.finish(res)
-	// Nobody reads the deploy's log past its result.
-	after := &emitter{send: func(ev *pb.DeployEvent) error {
+	var release func()
+	func() {
+		defer s.lockStack(slug)()
+		e.finish(res)
+		// Nobody reads the deploy's log past its result.
+		release = s.drain(projectContainers(context.Background(), "deplo-"+slug+standInSuffix), agentLog(slug))
+		s.downStandInLocked(slug, agentLog(slug))
+	}()
+	release()
+}
+
+// agentLog keeps a stack's warnings in the agent's own log.
+func agentLog(slug string) *emitter {
+	return &emitter{send: func(ev *pb.DeployEvent) error {
 		if l := ev.GetLog(); l.GetLevel() == "warn" {
 			log.Printf("deplo-agent: %s: %s", slug, l.GetText())
 		}
 		return nil
 	}}
-	defer s.drain(projectContainers(context.Background(), "deplo-"+slug+standInSuffix), after)()
-	s.downStandInLocked(slug, after)
+}
+
+// dropLeftStandIn takes down a stand-in its deploy could not remove, so a stopped or deleted app does not stay online.
+// The caller holds the stack's lock; a deploy still running owns its stand-in.
+func (s *Service) dropLeftStandIn(slug string) {
+	if isFile(s.stackPath(slug+standInSuffix)) && !s.gate.deploying(slug) {
+		s.downStandInLocked(slug, agentLog(slug))
+	}
 }
 
 // leavingStandIns holds the slugs whose deploy is over while its stand-in still leaves: out of the proxy's rotation it
