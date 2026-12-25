@@ -483,3 +483,102 @@ func TestIngestAccessLogMarksTheLogKeptOnlyWhileTheProxyWrites(t *testing.T) {
 		t.Fatalf("not marked: %v", j.lastKept())
 	}
 }
+
+// A day of gigabytes is not read from its start: a read opens near since, and misses nothing for it.
+func TestServerLogReadsOpenNearSince(t *testing.T) {
+	old := seekStep
+	seekStep = 256
+	t.Cleanup(func() { seekStep = old })
+	lowerScanBudget(t, 400)
+	s := &Service{dataBase: t.TempDir()}
+	const n, second = 5000, int64(1000)
+	conns := make([]connRow, n)
+	access := make([]accessRow, n)
+	for i := range conns {
+		at := filterT0 + int64(i)*second
+		conns[i] = connRow{T: at, DPort: 25}
+		access[i] = accessRow{T: at, Host: "a.example.com"}
+	}
+	// Filed when they end: the proxy restarts and a hundred sockets opened long before are written in one go.
+	for i := 2500; i < 2600; i++ {
+		access[i] = accessRow{T: filterT0, DurMs: int64(i) * second, Host: "a.example.com"}
+	}
+	writeDay(t, s, "connections", conns...)
+	writeDay(t, s, "access", access...)
+	for _, from := range []int64{0, 1, 2400, 2550, 4900, 4999} {
+		since := filterT0 + from*second
+		req := &pb.ReadServerLogRequest{SinceUnixMs: since, UntilUnixMs: since + 5*second, MatchPort: 25, Limit: 1}
+		got := connTimes(t, s, req)
+		if len(got) != 1 || got[0] != from*second {
+			t.Errorf("connections from %d: first row %v in one page", from, got)
+		}
+		req = &pb.ReadServerLogRequest{SinceUnixMs: since, UntilUnixMs: since + 5*second, MatchHost: "a.example.com", Limit: 1}
+		want := from
+		if from == 2550 {
+			continue // Only sockets there: nothing started at that second.
+		}
+		res, err := s.ReadAccessLog(t.Context(), req)
+		if err != nil || len(res.Rows) != 1 || res.Rows[0].UnixMs != filterT0+want*second {
+			t.Errorf("access from %d: %v, err %v", from, res.GetRows(), err)
+		}
+	}
+}
+
+func TestServerLogReadsSayTheCeilingRemovedDaysToKeep(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	now := time.Now()
+	day := func(ago int) string { return now.UTC().AddDate(0, 0, -ago).Format("20060102") }
+	for _, log := range []string{"connections", "access"} {
+		for _, ago := range []int{9, 2, 1} {
+			writeDayFile(t, s, log, day(ago), connRow{T: now.UnixMilli()})
+		}
+	}
+	l := s.serverLogs()
+	trimmed := func() [2]bool {
+		c, err := s.ReadConnectionLog(t.Context(), &pb.ReadServerLogRequest{UntilUnixMs: now.UnixMilli()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.ReadAccessLog(t.Context(), &pb.ReadServerLogRequest{UntilUnixMs: now.UnixMilli()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return [2]bool{c.Trimmed, a.Trimmed}
+	}
+	l.conns.prune(now)
+	l.access.prune(now)
+	if got := trimmed(); got != [2]bool{} {
+		t.Fatalf("only a day past its keep time went: trimmed %v", got)
+	}
+	l.conns.maxBytes = 1
+	l.conns.prune(now)
+	if got := trimmed(); got != [2]bool{true, false} {
+		t.Fatalf("the ceiling took days to keep from the connections: trimmed %v", got)
+	}
+	// It outlives a restart, and ends once those days would be gone anyway.
+	s = &Service{dataBase: s.dataBase}
+	if got := trimmed(); !got[0] {
+		t.Fatal("forgotten after a restart")
+	}
+	s.serverLogs().conns.keepDays = 1
+	if got := trimmed(); got[0] {
+		t.Fatal("still said when the days are past their keep time")
+	}
+}
+
+func TestRowTime(t *testing.T) {
+	for raw, want := range map[string]int64{
+		`{"t":1796896800000,"p":"tcp"}`: 1796896800000,
+		`{"p":"tcp","t":7}`:             7,
+		`{"t":7}`:                       7,
+	} {
+		if got, ok := rowTime([]byte(raw)); !ok || got != want {
+			t.Errorf("%s: %d, %v", raw, got, ok)
+		}
+	}
+	for _, raw := range []string{"", `{"t":17968{"t":7,"p":"tcp"}`, `{"t":"x","p":1}`, "half a row"} {
+		if got, ok := rowTime([]byte(raw)); ok {
+			t.Errorf("%q read as %d", raw, got)
+		}
+	}
+}

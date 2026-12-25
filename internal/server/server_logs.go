@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log"
 	"net/netip"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +49,7 @@ func (s *Service) serverLogs() *serverLogs {
 			access: newJournal(filepath.Join(dir, "access")), stop: map[string]context.CancelFunc{}}
 		// A request is filed when it ends but stamped when it began; a connection is stamped as it is read.
 		l.conns.inOrder = true
+		l.access.filed = accessFiled
 		loadJSON(l.path, &l.cfg)
 		l.conns.setLimits(l.cfg.Connections.KeepDays, l.cfg.Connections.MaxMB)
 		l.access.setLimits(l.cfg.Access.KeepDays, l.cfg.Access.MaxMB)
@@ -142,10 +145,28 @@ func readLimit(n int32) int {
 
 // rowTime is the "t" of a stored row, which both logs keep in unix milliseconds.
 func rowTime(raw []byte) (int64, bool) {
+	// It is written first: read there, a row outside the window costs no decoding.
+	if rest, ok := bytes.CutPrefix(raw, []byte(`{"t":`)); ok {
+		if n := bytes.IndexByte(rest, ','); n > 0 {
+			if t, err := strconv.ParseInt(string(rest[:n]), 10, 64); err == nil {
+				return t, true
+			}
+		}
+	}
 	var r struct {
 		T int64 `json:"t"`
 	}
 	return r.T, json.Unmarshal(raw, &r) == nil
+}
+
+// accessFiled is when a request ended, which is when the proxy wrote it.
+func accessFiled(raw []byte) (int64, bool) {
+	var r struct {
+		T int64 `json:"t"`
+		D int64 `json:"d"`
+	}
+	err := json.Unmarshal(raw, &r)
+	return r.T + r.D, err == nil
 }
 
 // A filtered read stops after this many rows, about 1-2 s of decoding, and leaves the rest to the next call.
@@ -158,7 +179,8 @@ func scanBudget(req *pb.ReadServerLogRequest) int {
 	return filteredScanBudget
 }
 
-// filteredTime is rowTime that also refuses a row match turns down: the journal reads past it.
+// filteredTime is rowTime that also refuses a row match turns down: the journal reads past it, as it does one outside
+// the window, which is not decoded.
 func filteredTime[R any](req *pb.ReadServerLogRequest, match func(R) bool) func([]byte) (int64, bool) {
 	filtered := req.GetMatchIp() != "" || req.GetMatchHost() != "" || req.GetMatchPort() != 0
 	return func(raw []byte) (int64, bool) {
@@ -166,7 +188,8 @@ func filteredTime[R any](req *pb.ReadServerLogRequest, match func(R) bool) func(
 		if !ok {
 			return t, false
 		}
-		if filtered {
+		inWindow := t >= req.GetSinceUnixMs() && (req.GetUntilUnixMs() == 0 || t <= req.GetUntilUnixMs())
+		if filtered && inWindow {
 			var r R
 			ok = json.Unmarshal(raw, &r) == nil && match(r)
 		}
@@ -212,6 +235,7 @@ func (s *Service) ReadConnectionLog(ctx context.Context, req *pb.ReadServerLogRe
 	}
 	out.Gap = out.Gap || l.conns.stoppedBefore(req.GetUntilUnixMs())
 	out.Lost = l.lost.Load() + l.conns.refused()
+	out.Trimmed = l.conns.trimmed()
 	return out, nil
 }
 
@@ -236,6 +260,7 @@ func (s *Service) ReadAccessLog(ctx context.Context, req *pb.ReadServerLogReques
 	}
 	out.Gap = out.Gap || l.access.stoppedBefore(req.GetUntilUnixMs())
 	out.Lost = l.access.refused()
+	out.Trimmed = l.access.trimmed()
 	return out, nil
 }
 

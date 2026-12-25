@@ -51,6 +51,8 @@ message ReadConnectionLogResponse {
   int64 lost = 4;
   // Every row up to until_unix_ms was read: stop paging. Never set without until_unix_ms.
   bool window_end = 5;
+  // The ceiling removed days that keep_days would still keep.
+  bool trimmed = 6;
 }
 
 message ConnectionRow {
@@ -78,6 +80,7 @@ message ReadAccessLogResponse {
   bool window_end = 4;
   // Requests not kept since the agent started: past the day's ceiling.
   int64 lost = 5;
+  bool trimmed = 6;
 }
 
 message AccessRow {

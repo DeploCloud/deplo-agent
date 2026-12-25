@@ -32,6 +32,8 @@ type journal struct {
 	marked  time.Time
 	// inOrder: rows are filed in time order, so a read stops at the first one past until.
 	inOrder bool
+	// filed is when a row was written, which only grows along a day's file.
+	filed func([]byte) (int64, bool)
 }
 
 const journalExt = ".jsonl"
@@ -44,7 +46,12 @@ const (
 	keptSlack = 3 * time.Minute
 )
 
-func newJournal(dir string) *journal { return &journal{dir: dir, keepDays: 7, maxBytes: 1 << 30} }
+// trimmedFile holds the newest day the ceiling removed before its keep time.
+const trimmedFile = "trimmed"
+
+func newJournal(dir string) *journal {
+	return &journal{dir: dir, keepDays: 7, maxBytes: 1 << 30, filed: rowTime}
+}
 
 func (j *journal) setLimits(keepDays, maxMB int32) {
 	j.mu.Lock()
@@ -177,8 +184,20 @@ func (j *journal) prune(now time.Time) {
 	j.pruneLocked(now)
 }
 
+func (j *journal) oldestKept(now time.Time) string {
+	return now.UTC().AddDate(0, 0, -j.keepDays+1).Format("20060102")
+}
+
+// trimmed: a day that would still be kept went for the ceiling.
+func (j *journal) trimmed() bool {
+	raw, err := os.ReadFile(filepath.Join(j.dir, trimmedFile))
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return err == nil && string(raw) >= j.oldestKept(time.Now())
+}
+
 func (j *journal) pruneLocked(now time.Time) {
-	oldest := now.UTC().AddDate(0, 0, -j.keepDays+1).Format("20060102")
+	oldest := j.oldestKept(now)
 	today := now.UTC().Format("20060102")
 	var total int64
 	sizes := map[string]int64{}
@@ -195,6 +214,9 @@ func (j *journal) pruneLocked(now time.Time) {
 		}
 		if os.Remove(filepath.Join(j.dir, d+journalExt)) == nil {
 			total -= sizes[d]
+			if d >= oldest {
+				_ = os.WriteFile(filepath.Join(j.dir, trimmedFile), []byte(d), 0o600)
+			}
 		}
 	}
 }
@@ -223,6 +245,7 @@ func (j *journal) read(ctx context.Context, cursor string, since, until int64, b
 	} else if since > 0 {
 		start = time.UnixMilli(since).UTC().Format("20060102")
 		gap = start < days[0]
+		off = j.seek(start, since-seekSlack)
 	}
 	last := ""
 	if until != 0 {
@@ -256,6 +279,52 @@ func (j *journal) read(ctx context.Context, cursor string, since, until int64, b
 		}
 	}
 	return next, gap, until != 0 && !done, ctx.Err()
+}
+
+const seekSlack = 10_000
+
+// seekStep is how near a seek gets, in bytes; a var so tests can lower it.
+var seekStep = int64(1 << 20)
+
+// seek is where a read of day can start and miss no row filed at t or later.
+func (j *journal) seek(day string, t int64) int64 {
+	f, err := os.Open(filepath.Join(j.dir, day+journalExt))
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return 0
+	}
+	lo, hi := int64(0), st.Size()
+	for hi-lo > seekStep {
+		mid := lo + (hi-lo)/2
+		if at, filed, ok := j.rowAfter(f, mid); ok && filed < t && at < hi {
+			lo = at
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+// rowAfter is the first whole row past off: where it starts and when it was filed.
+func (j *journal) rowAfter(f *os.File, off int64) (at, filed int64, ok bool) {
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		return 0, 0, false
+	}
+	r := bufio.NewReader(f)
+	cut, err := r.ReadBytes('\n')
+	if err != nil {
+		return 0, 0, false
+	}
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		return 0, 0, false
+	}
+	filed, ok = j.filed(bytes.TrimSpace(line))
+	return off + int64(len(cut)), filed, ok
 }
 
 // readDay reads the whole rows of one day from off; done once limit rows went out, or budget or ctx ran out, or at
