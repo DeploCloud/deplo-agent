@@ -29,11 +29,20 @@ type journal struct {
 	size     int64
 	// dropped: rows refused because today alone was over the ceiling.
 	dropped int64
+	marked  time.Time
 	// inOrder: rows are filed in time order, so a read stops at the first one past until.
 	inOrder bool
 }
 
 const journalExt = ".jsonl"
+
+// keptFile's time is when the log was last being kept, rows or not: it tells a quiet log from one that stopped.
+const keptFile = "kept"
+
+const (
+	keptEvery = time.Minute
+	keptSlack = 3 * time.Minute
+)
 
 func newJournal(dir string) *journal { return &journal{dir: dir, keepDays: 7, maxBytes: 1 << 30} }
 
@@ -70,6 +79,52 @@ func (j *journal) add(at time.Time, row any) error {
 	j.w.WriteByte('\n')
 	j.size += int64(len(raw)) + 1
 	return nil
+}
+
+// mark notes that the log is being kept now, on disk once a minute.
+func (j *journal) mark(now time.Time) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if now.Sub(j.marked) < keptEvery {
+		return
+	}
+	path := filepath.Join(j.dir, keptFile)
+	if os.MkdirAll(j.dir, 0o700) == nil && os.WriteFile(path, nil, 0o600) == nil && os.Chtimes(path, now, now) == nil {
+		j.marked = now
+	}
+}
+
+// lastKept is the last mark, or the newest day's last row in a log from before there was one; zero with neither.
+func (j *journal) lastKept() time.Time {
+	name := keptFile
+	if _, err := os.Stat(filepath.Join(j.dir, keptFile)); err != nil {
+		days := j.days()
+		if len(days) == 0 {
+			return time.Time{}
+		}
+		name = days[len(days)-1] + journalExt
+	}
+	st, err := os.Stat(filepath.Join(j.dir, name))
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
+}
+
+// stoppedBefore: until is past the last time the log was kept, so rows up to it may never have been written.
+func (j *journal) stoppedBefore(until int64) bool {
+	end := time.Now()
+	if t := time.UnixMilli(until); t.Before(end) {
+		end = t
+	}
+	last := j.lastKept()
+	return until != 0 && !last.IsZero() && end.Sub(last) > keptSlack
+}
+
+func (j *journal) refused() int64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.dropped
 }
 
 func (j *journal) openLocked(day string) error {

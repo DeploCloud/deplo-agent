@@ -210,9 +210,8 @@ func (s *Service) ReadConnectionLog(ctx context.Context, req *pb.ReadServerLogRe
 	if err != nil {
 		return nil, err
 	}
-	l.conns.mu.Lock()
-	out.Lost = l.lost.Load() + l.conns.dropped
-	l.conns.mu.Unlock()
+	out.Gap = out.Gap || l.conns.stoppedBefore(req.GetUntilUnixMs())
+	out.Lost = l.lost.Load() + l.conns.refused()
 	return out, nil
 }
 
@@ -235,6 +234,8 @@ func (s *Service) ReadAccessLog(ctx context.Context, req *pb.ReadServerLogReques
 	if err != nil {
 		return nil, err
 	}
+	out.Gap = out.Gap || l.access.stoppedBefore(req.GetUntilUnixMs())
+	out.Lost = l.access.refused()
 	return out, nil
 }
 

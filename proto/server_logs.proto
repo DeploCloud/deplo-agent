@@ -44,10 +44,10 @@ message ReadConnectionLogResponse {
   repeated ConnectionRow rows = 1;
   // Ask again from here; the same cursor when nothing is new.
   string next_cursor = 2;
-  // The log does not reach back to the cursor or to since_unix_ms: rows were removed by their keep time or the
-  // ceiling, or never kept.
+  // Part of what was asked is not in the log: it does not reach back to the cursor or to since_unix_ms, or it stopped
+  // being kept before until_unix_ms.
   bool gap = 3;
-  // Connections the kernel reported faster than the agent could read them, since it started.
+  // Connections not kept since the agent started: too fast to read, or past the day's ceiling.
   int64 lost = 4;
   // Every row up to until_unix_ms was read: stop paging. Never set without until_unix_ms.
   bool window_end = 5;
@@ -76,6 +76,8 @@ message ReadAccessLogResponse {
   string next_cursor = 2;
   bool gap = 3;
   bool window_end = 4;
+  // Requests not kept since the agent started: past the day's ceiling.
+  int64 lost = 5;
 }
 
 message AccessRow {

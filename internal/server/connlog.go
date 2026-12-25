@@ -56,6 +56,7 @@ func (s *Service) runConnectionLog(ctx context.Context) {
 		go func() {
 			defer close(done)
 			idx := &connIndex{}
+			l.conns.mark(time.Now())
 			flush := time.NewTicker(time.Second)
 			defer flush.Stop()
 			for {
@@ -70,6 +71,7 @@ func (s *Service) runConnectionLog(ctx context.Context) {
 					}
 				case <-flush.C:
 					l.conns.flush()
+					l.conns.mark(time.Now())
 				}
 			}
 		}()

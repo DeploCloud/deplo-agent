@@ -400,3 +400,86 @@ func TestServerLogWithNoDayFileIsAGapFromSince(t *testing.T) {
 		}
 	}
 }
+
+// A log that stopped would answer "nothing" for the time after, like one with nothing in it.
+func TestServerLogThatStoppedBeforeTheEndIsAGap(t *testing.T) {
+	now := time.Now()
+	for name, c := range map[string]struct {
+		kept, row time.Duration // ago; 0 kept is a log from before the mark
+		until     time.Duration
+		gap       bool
+	}{
+		"stopped for days":                 {72 * time.Hour, 72 * time.Hour, 0, true},
+		"stopped, asked up to that":        {72 * time.Hour, 72 * time.Hour, 72 * time.Hour, false},
+		"quiet but kept":                   {30 * time.Second, 72 * time.Hour, 0, false},
+		"quiet but kept, until the future": {30 * time.Second, 72 * time.Hour, -time.Hour, false},
+		"no mark, old rows":                {0, 72 * time.Hour, 0, true},
+		"no mark, fresh rows":              {0, time.Second, 0, false},
+	} {
+		s := &Service{dataBase: t.TempDir()}
+		at := now.Add(-c.row)
+		req := &pb.ReadServerLogRequest{SinceUnixMs: at.UnixMilli(), UntilUnixMs: now.Add(-c.until).UnixMilli()}
+		for _, log := range []string{"connections", "access"} {
+			day := at.UTC().Format("20060102")
+			writeDayFile(t, s, log, day, connRow{T: at.UnixMilli()})
+			dir := filepath.Join(s.dataBase, "logs", log)
+			if err := os.Chtimes(filepath.Join(dir, day+journalExt), at, at); err != nil {
+				t.Fatal(err)
+			}
+			if c.kept > 0 {
+				newJournal(dir).mark(now.Add(-c.kept))
+			}
+		}
+		conns, err := s.ReadConnectionLog(t.Context(), req)
+		if err != nil || conns.Gap != c.gap {
+			t.Errorf("connections, %s: gap %v, err %v; want %v", name, conns.GetGap(), err, c.gap)
+		}
+		access, err := s.ReadAccessLog(t.Context(), req)
+		if err != nil || access.Gap != c.gap {
+			t.Errorf("access, %s: gap %v, err %v; want %v", name, access.GetGap(), err, c.gap)
+		}
+		// Following the log has no end to fall short of.
+		if follow, err := s.ReadConnectionLog(t.Context(), &pb.ReadServerLogRequest{}); err != nil || follow.Gap {
+			t.Errorf("following, %s: gap %v, err %v", name, follow.GetGap(), err)
+		}
+	}
+}
+
+func TestServerLogReadsSayWhatTheCeilingRefused(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	l := s.serverLogs()
+	now := time.Now()
+	for _, j := range []*journal{l.conns, l.access} {
+		j.maxBytes = 1
+		if err := j.add(now, connRow{T: now.UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := &pb.ReadServerLogRequest{SinceUnixMs: now.UnixMilli(), UntilUnixMs: now.UnixMilli()}
+	conns, err := s.ReadConnectionLog(t.Context(), req)
+	if err != nil || conns.Lost != 1 {
+		t.Errorf("connections: lost %d, err %v; want 1", conns.GetLost(), err)
+	}
+	access, err := s.ReadAccessLog(t.Context(), req)
+	if err != nil || access.Lost != 1 {
+		t.Errorf("access: lost %d, err %v; want 1", access.GetLost(), err)
+	}
+}
+
+func TestIngestAccessLogMarksTheLogKeptOnlyWhileTheProxyWrites(t *testing.T) {
+	s := &Service{dataBase: t.TempDir(), agentDir: t.TempDir()}
+	j := s.serverLogs().access
+	pos := accessPos{RotatedAt: time.Now()}
+	s.ingestAccessLog(t.Context(), &pos)
+	if !j.lastKept().IsZero() {
+		t.Fatal("marked with no proxy log to read")
+	}
+	if err := os.MkdirAll(s.accessLogDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(s.accessLogDir(), accessLogFile), "")
+	s.ingestAccessLog(t.Context(), &pos)
+	if time.Since(j.lastKept()) > time.Minute {
+		t.Fatalf("not marked: %v", j.lastKept())
+	}
+}

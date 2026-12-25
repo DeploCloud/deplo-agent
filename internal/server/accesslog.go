@@ -119,6 +119,7 @@ func (s *Service) ingestAccessLog(ctx context.Context, pos *accessPos) {
 	if err != nil {
 		return
 	}
+	j.mark(time.Now())
 	if size == 0 || (size < accessRotateBytes && time.Since(pos.RotatedAt) < accessRotateAge) {
 		return
 	}
