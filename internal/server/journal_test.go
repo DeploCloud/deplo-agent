@@ -15,7 +15,7 @@ type testRow struct {
 }
 
 func readAll(j *journal, cursor string, since int64, limit int) (vals []string, next string, gap bool) {
-	next, gap, _ = j.read(context.Background(), cursor, since, 0, 0, limit, rowTime, func(raw []byte) { vals = append(vals, string(raw)) })
+	next, gap, _, _ = j.read(context.Background(), cursor, since, 0, 0, limit, rowTime, func(raw []byte) { vals = append(vals, string(raw)) })
 	return vals, next, gap
 }
 

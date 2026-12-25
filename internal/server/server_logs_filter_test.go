@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -20,6 +21,11 @@ import (
 const filterT0 = int64(1796896800000) // 2026-12-10T10:00:00Z
 
 func writeDay[T any](t *testing.T, s *Service, log string, rows ...T) {
+	t.Helper()
+	writeDayFile(t, s, log, "20261210", rows...)
+}
+
+func writeDayFile[T any](t *testing.T, s *Service, log, day string, rows ...T) {
 	t.Helper()
 	var b strings.Builder
 	for _, r := range rows {
@@ -34,7 +40,7 @@ func writeDay[T any](t *testing.T, s *Service, log string, rows ...T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, filepath.Join(dir, "20261210.jsonl"), b.String())
+	mustWrite(t, filepath.Join(dir, day+".jsonl"), b.String())
 }
 
 func connTimes(t *testing.T, s *Service, req *pb.ReadServerLogRequest) []int64 {
@@ -219,7 +225,7 @@ func TestServerLogReadsStopOnCancel(t *testing.T) {
 	writeDay(t, s, "access", accessRow{T: filterT0})
 	ctx, cancel := context.WithCancel(t.Context())
 	sent := 0
-	_, _, err := s.serverLogs().conns.read(ctx, "", 0, 0, 0, 10, rowTime, func([]byte) { sent++; cancel() })
+	_, _, _, err := s.serverLogs().conns.read(ctx, "", 0, 0, 0, 10, rowTime, func([]byte) { sent++; cancel() })
 	if !errors.Is(err, context.Canceled) || sent != 1 {
 		t.Fatalf("scan: %d rows, err %v", sent, err)
 	}
@@ -277,5 +283,85 @@ func TestConnectionLogSinceBeforeTheOldestDayIsAGap(t *testing.T) {
 		if err != nil || res.Gap != c.gap || len(res.Rows) != 1 {
 			t.Errorf("%s: gap %v, %d rows, err %v; want gap %v and the row", name, res.GetGap(), len(res.GetRows()), err, c.gap)
 		}
+	}
+}
+
+// pageToWindowEnd follows next_cursor until window_end, as the panel does, and fails past 5 calls.
+func pageToWindowEnd(t *testing.T, s *Service, req *pb.ReadServerLogRequest) (rows []int64, calls int) {
+	t.Helper()
+	for calls < 5 {
+		calls++
+		res, err := s.ReadConnectionLog(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range res.Rows {
+			rows = append(rows, r.UnixMs)
+		}
+		if res.WindowEnd {
+			return rows, calls
+		}
+		req.Cursor = res.NextCursor
+	}
+	t.Fatalf("no window_end after %d calls, cursor %s", calls, req.Cursor)
+	return nil, 0
+}
+
+func TestConnectionLogWindowEndsTodayAtARowAfterUntil(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	in, until, after := today.UnixMilli()+1, today.UnixMilli()+2, today.UnixMilli()+3
+	writeDayFile(t, s, "connections", today.Format("20060102"), connRow{T: in, DPort: 25}, connRow{T: after, DPort: 25})
+	rows, calls := pageToWindowEnd(t, s, &pb.ReadServerLogRequest{SinceUnixMs: in, UntilUnixMs: until, MatchPort: 25})
+	if !slices.Equal(rows, []int64{in}) || calls != 1 {
+		t.Fatalf("rows %v in %d calls; want the one row before until in 1", rows, calls)
+	}
+}
+
+func TestConnectionLogWindowEndsTodayAtTheEndOfTheFile(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	in := today.UnixMilli() + 1
+	writeDayFile(t, s, "connections", today.Format("20060102"), connRow{T: in, DPort: 25}, connRow{T: in, DPort: 443})
+	rows, calls := pageToWindowEnd(t, s, &pb.ReadServerLogRequest{SinceUnixMs: in, UntilUnixMs: in + 1, MatchPort: 25})
+	if !slices.Equal(rows, []int64{in}) || calls != 1 {
+		t.Fatalf("rows %v in %d calls; want 1 row in 1", rows, calls)
+	}
+}
+
+func TestConnectionLogWindowEndNotOnABudgetOrLimitStop(t *testing.T) {
+	lowerScanBudget(t, 2)
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections", connRow{T: filterT0}, connRow{T: filterT0 + 1}, connRow{T: filterT0 + 2},
+		connRow{T: filterT0 + 3, DPort: 25})
+	for name, req := range map[string]*pb.ReadServerLogRequest{
+		"budget": {UntilUnixMs: filterT0 + 3, MatchPort: 25},
+		"limit":  {UntilUnixMs: filterT0 + 3, Limit: 1},
+	} {
+		res, err := s.ReadConnectionLog(t.Context(), req)
+		if err != nil || res.WindowEnd {
+			t.Errorf("%s: window_end %v, err %v; want false", name, res.GetWindowEnd(), err)
+		}
+	}
+	rows, _ := pageToWindowEnd(t, s, &pb.ReadServerLogRequest{UntilUnixMs: filterT0 + 3, MatchPort: 25})
+	if !slices.Equal(rows, []int64{filterT0 + 3}) {
+		t.Fatalf("paged rows %v", rows)
+	}
+}
+
+func TestServerLogWindowEndNeedsUntil(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections", connRow{T: filterT0, DPort: 25})
+	writeDay(t, s, "access", accessRow{T: filterT0, Host: "example.com"})
+	for _, req := range []*pb.ReadServerLogRequest{{}, {MatchPort: 25}, {SinceUnixMs: filterT0, MatchIp: "::1"}} {
+		if res, err := s.ReadConnectionLog(t.Context(), req); err != nil || res.WindowEnd {
+			t.Errorf("connections %v: window_end %v, err %v", req, res.GetWindowEnd(), err)
+		}
+	}
+	if res, err := s.ReadAccessLog(t.Context(), &pb.ReadServerLogRequest{MatchHost: "example.com"}); err != nil || res.WindowEnd {
+		t.Errorf("access: window_end %v, err %v", res.GetWindowEnd(), err)
+	}
+	if res, err := s.ReadAccessLog(t.Context(), &pb.ReadServerLogRequest{UntilUnixMs: filterT0}); err != nil || !res.WindowEnd {
+		t.Errorf("access with until: window_end %v, err %v", res.GetWindowEnd(), err)
 	}
 }

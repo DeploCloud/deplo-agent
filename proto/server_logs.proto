@@ -22,8 +22,8 @@ message ServerLogSetting {
 
 message ApplyServerLogsResponse {}
 
-// With any of fields 4-7 set, a page may be empty yet carry a new next_cursor: keep paging while it changes and
-// the window is not over.
+// With any of fields 4-7 set, a page may be empty yet move next_cursor. With until_unix_ms set, keep paging until
+// window_end.
 message ReadServerLogRequest {
   // Where the last read stopped; empty starts at since_unix_ms, or at the oldest row kept.
   string cursor = 1;
@@ -49,6 +49,8 @@ message ReadConnectionLogResponse {
   bool gap = 3;
   // Connections the kernel reported faster than the agent could read them, since it started.
   int64 lost = 4;
+  // Every row up to until_unix_ms was read: stop paging. Never set without until_unix_ms.
+  bool window_end = 5;
 }
 
 message ConnectionRow {
@@ -73,6 +75,7 @@ message ReadAccessLogResponse {
   repeated AccessRow rows = 1;
   string next_cursor = 2;
   bool gap = 3;
+  bool window_end = 4;
 }
 
 message AccessRow {
