@@ -143,7 +143,8 @@ func (j *journal) pruneLocked(now time.Time) {
 }
 
 // read sends rows from the cursor, or from since, to each until limit; at is a row's time for since. gap: rows the
-// cursor pointed at are gone. until ends at its day, budget after that many rows scanned; 0 means neither.
+// cursor pointed at are gone, or since is before the oldest day. until ends at its day, budget after that many
+// rows scanned; 0 means neither.
 func (j *journal) read(ctx context.Context, cursor string, since, until int64, budget, limit int, at func([]byte) (int64, bool), each func([]byte)) (next string, gap bool, err error) {
 	j.flush()
 	days := j.days()
@@ -164,6 +165,7 @@ func (j *journal) read(ctx context.Context, cursor string, since, until int64, b
 		}
 	} else if since > 0 {
 		start = time.UnixMilli(since).UTC().Format("20060102")
+		gap = start < days[0]
 	}
 	last := ""
 	if until != 0 {

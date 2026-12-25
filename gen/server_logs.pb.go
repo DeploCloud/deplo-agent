@@ -279,7 +279,8 @@ type ReadConnectionLogResponse struct {
 	Rows  []*ConnectionRow       `protobuf:"bytes,1,rep,name=rows,proto3" json:"rows,omitempty"`
 	// Ask again from here; the same cursor when nothing is new.
 	NextCursor string `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
-	// Rows between the cursor and the first one sent were removed by their keep time or the ceiling.
+	// The log does not reach back to the cursor or to since_unix_ms: rows were removed by their keep time or the
+	// ceiling, or never kept.
 	Gap bool `protobuf:"varint,3,opt,name=gap,proto3" json:"gap,omitempty"`
 	// Connections the kernel reported faster than the agent could read them, since it started.
 	Lost          int64 `protobuf:"varint,4,opt,name=lost,proto3" json:"lost,omitempty"`

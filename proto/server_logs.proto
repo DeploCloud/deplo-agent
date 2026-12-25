@@ -44,7 +44,8 @@ message ReadConnectionLogResponse {
   repeated ConnectionRow rows = 1;
   // Ask again from here; the same cursor when nothing is new.
   string next_cursor = 2;
-  // Rows between the cursor and the first one sent were removed by their keep time or the ceiling.
+  // The log does not reach back to the cursor or to since_unix_ms: rows were removed by their keep time or the
+  // ceiling, or never kept.
   bool gap = 3;
   // Connections the kernel reported faster than the agent could read them, since it started.
   int64 lost = 4;

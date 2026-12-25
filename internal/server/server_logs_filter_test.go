@@ -261,3 +261,21 @@ func TestServerLogMatchIPRefusesAMalformedAddress(t *testing.T) {
 		t.Errorf("access: %v", err)
 	}
 }
+
+func TestConnectionLogSinceBeforeTheOldestDayIsAGap(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections", connRow{T: filterT0})
+	for name, c := range map[string]struct {
+		since int64
+		gap   bool
+	}{
+		"days before":  {filterT0 - 2*86_400_000, true},
+		"the same day": {filterT0 - 3_600_000, false},
+		"no since":     {0, false},
+	} {
+		res, err := s.ReadConnectionLog(t.Context(), &pb.ReadServerLogRequest{SinceUnixMs: c.since, UntilUnixMs: filterT0})
+		if err != nil || res.Gap != c.gap || len(res.Rows) != 1 {
+			t.Errorf("%s: gap %v, %d rows, err %v; want gap %v and the row", name, res.GetGap(), len(res.GetRows()), err, c.gap)
+		}
+	}
+}
