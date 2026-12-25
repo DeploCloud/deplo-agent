@@ -58,7 +58,7 @@ func (s *Service) backupProject(ctx context.Context, p *pb.ProjectDescriptor, de
 
 // archiveHere says the archive is written on this server's disk too.
 func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescriptor, tw *tar.Writer, e *bkEmitter, archiveHere bool) error {
-	copier := startCopier(ctx, p.GetVolumeNames(), s.newStage())
+	copier := startCopier(ctx, p.GetVolumeNames(), s.newStage(ctx))
 	defer copier.remove()
 	skip := ""
 	if copier != nil {

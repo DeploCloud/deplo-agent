@@ -6,6 +6,7 @@ package deplo.agent.v1;
 import "build.proto";
 import "health.proto";
 import "logs.proto";
+import "quota.proto";
 import "stack.proto";
 
 option go_package = "github.com/DeploCloud/deplo-agent/gen;agentpb";
@@ -141,6 +142,9 @@ message DeployRequest {
   // source (git or upload), build and start nothing. Keeps a cluster member's
   // checkout in step for a failover. Hello `deploy.compose.checkout`.
   bool checkout_only = 32;
+  // The App's team has a quota: its build runs in the team's builder, inside the team's slice.
+  // Hello `quota.team-slice`.
+  TeamQuotaBuild team_quota = 33;
 }
 
 message VolumeAdoption {
@@ -236,6 +240,8 @@ message DeployResult {
   // The paths the image this deploy built declares as volumes (VOLUME), read where it was built.
   // Hello capability `deploy.image-volumes`.
   repeated string image_volumes = 8;
+  // Set when a deploy with team_quota failed on the team's quota.
+  QuotaFailure quota_failure = 9;
 }
 
 // A compose file read from the app's source.

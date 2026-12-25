@@ -43,6 +43,12 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 	}
 	for _, args := range steps {
 		verb := args[len(base)]
+		if verb == "build" && req.GetTeamQuota() != nil {
+			if !s.runTeamBuild(ctx, req, args, env, "docker compose build", "", e) {
+				return nil, false
+			}
+			continue
+		}
 		var limit int64
 		timeout := 15 * time.Minute
 		if verb == "build" {

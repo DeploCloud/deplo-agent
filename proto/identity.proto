@@ -50,6 +50,11 @@ message HelloResponse {
   // Whether this agent still listens on a port of its own, which it stops doing once its
   // agent link works. Trusted only with the "agent-link" capability.
   bool listening = 10;
+  // How a team's disk quota holds here: "measured" (checked every few minutes) or "team-disk".
+  // Empty from an agent older than quotas: measured.
+  string disk_quota = 11;
+  // Why this server has no disk per team, e.g. "docker" (one data-root for every team).
+  string disk_quota_reason = 12;
 }
 
 // The panel addresses an agent links to: a primary and, while the panel keeps one, its fallback.

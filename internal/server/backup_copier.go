@@ -203,13 +203,18 @@ func (c *volumeCopier) remove() {
 // backupStageDir holds the copies a backup makes on this server's disk while its App is paused.
 func (s *Service) backupStageDir() string { return filepath.Join(s.dataBase, "backup-copies") }
 
-// newStage is an empty folder for one backup's copy; "" when none can be made.
-func (s *Service) newStage() string {
+// newStage is an empty folder for one backup's copy; "" when none can be made. The copier stays in the remapped
+// user namespace, so an archive keeps the owners the App sees: the folder is its root's.
+func (s *Service) newStage(ctx context.Context) string {
 	if err := os.MkdirAll(s.backupStageDir(), 0o700); err != nil {
 		return ""
 	}
 	dir, err := os.MkdirTemp(s.backupStageDir(), "copy-")
 	if err != nil {
+		return ""
+	}
+	if uid, gid, remapped := usernsRoot(ctx); remapped && os.Chown(dir, uid, gid) != nil {
+		removeStage(dir)
 		return ""
 	}
 	return dir

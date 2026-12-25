@@ -241,7 +241,7 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	if err := os.MkdirAll(s.stackDir, 0o755); err != nil {
 		return &pb.StackResult{Ok: false, Error: "create stack dir: " + err.Error()}, nil
 	}
-	if err := ensureTenantNetwork(ctx, req.GetNetwork()); err != nil {
+	if err := s.ensureTenantNetwork(ctx, req.GetNetwork()); err != nil {
 		return &pb.StackResult{Ok: false, Error: "ensure network: " + err.Error()}, nil
 	}
 
