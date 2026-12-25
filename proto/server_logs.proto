@@ -28,6 +28,14 @@ message ReadServerLogRequest {
   int64 since_unix_ms = 2;
   // At most this many rows; 0 means 1000, never more than 5000.
   int32 limit = 3;
+  // The newest row wanted, inclusive; 0 means no upper bound.
+  int64 until_unix_ms = 4;
+  // Exact address: egress_ip or source_ip of a connection, client_ip of a request.
+  string match_ip = 5;
+  // Requests only: the host, whole, in any case.
+  string match_host = 6;
+  // Connections only: destination_port; 0 means any.
+  int32 match_port = 7;
 }
 
 message ReadConnectionLogResponse {

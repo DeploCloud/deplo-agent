@@ -45,6 +45,11 @@ func (r accessRow) pb() *pb.AccessRow {
 		Bytes: r.Bytes, DurationMs: r.DurMs, Router: r.Router, Service: r.Svc}
 }
 
+func (r accessRow) matches(req *pb.ReadServerLogRequest) bool {
+	ip, host := req.GetMatchIp(), req.GetMatchHost()
+	return (ip == "" || r.Client == ip) && (host == "" || strings.EqualFold(r.Host, host))
+}
+
 // parseAccessLine reads one line of the proxy's JSON access log.
 func parseAccessLine(line []byte) (accessRow, bool) {
 	var l struct {

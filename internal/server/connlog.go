@@ -34,6 +34,11 @@ func (r connRow) pb() *pb.ConnectionRow {
 		DestinationPort: r.DPort, EgressIp: r.Egress, Network: r.Net, Container: r.Ctr, AppId: r.App, Slug: r.Slug, TeamId: r.Team}
 }
 
+func (r connRow) matches(req *pb.ReadServerLogRequest) bool {
+	ip, port := req.GetMatchIp(), req.GetMatchPort()
+	return (ip == "" || r.Egress == ip || r.Src == ip) && (port == 0 || r.DPort == port)
+}
+
 var protoNames = map[uint8]string{1: "icmp", 6: "tcp", 17: "udp", 58: "ipv6-icmp", 132: "sctp"}
 
 // runConnectionLog keeps a row per new connection out of a container until ctx ends, opening the kernel's

@@ -145,10 +145,28 @@ func rowTime(raw []byte) (int64, bool) {
 	return r.T, json.Unmarshal(raw, &r) == nil
 }
 
+// filteredTime is rowTime that also refuses a row past until or one match turns down: the journal reads past it.
+func filteredTime[R any](req *pb.ReadServerLogRequest, match func(R) bool) func([]byte) (int64, bool) {
+	until := req.GetUntilUnixMs()
+	filtered := req.GetMatchIp() != "" || req.GetMatchHost() != "" || req.GetMatchPort() != 0
+	return func(raw []byte) (int64, bool) {
+		t, ok := rowTime(raw)
+		if !ok || (until != 0 && t > until) {
+			return t, false
+		}
+		if filtered {
+			var r R
+			ok = json.Unmarshal(raw, &r) == nil && match(r)
+		}
+		return t, ok
+	}
+}
+
 func (s *Service) ReadConnectionLog(ctx context.Context, req *pb.ReadServerLogRequest) (*pb.ReadConnectionLogResponse, error) {
 	l := s.serverLogs()
 	out := &pb.ReadConnectionLogResponse{}
-	out.NextCursor, out.Gap = l.conns.read(req.GetCursor(), req.GetSinceUnixMs(), readLimit(req.GetLimit()), rowTime,
+	match := func(r connRow) bool { return r.matches(req) }
+	out.NextCursor, out.Gap = l.conns.read(req.GetCursor(), req.GetSinceUnixMs(), readLimit(req.GetLimit()), filteredTime(req, match),
 		func(raw []byte) {
 			var r connRow
 			if json.Unmarshal(raw, &r) == nil {
@@ -164,7 +182,8 @@ func (s *Service) ReadConnectionLog(ctx context.Context, req *pb.ReadServerLogRe
 func (s *Service) ReadAccessLog(ctx context.Context, req *pb.ReadServerLogRequest) (*pb.ReadAccessLogResponse, error) {
 	l := s.serverLogs()
 	out := &pb.ReadAccessLogResponse{}
-	out.NextCursor, out.Gap = l.access.read(req.GetCursor(), req.GetSinceUnixMs(), readLimit(req.GetLimit()), rowTime,
+	match := func(r accessRow) bool { return r.matches(req) }
+	out.NextCursor, out.Gap = l.access.read(req.GetCursor(), req.GetSinceUnixMs(), readLimit(req.GetLimit()), filteredTime(req, match),
 		func(raw []byte) {
 			var r accessRow
 			if json.Unmarshal(raw, &r) == nil {

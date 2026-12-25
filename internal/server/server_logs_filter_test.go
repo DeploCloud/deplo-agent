@@ -1,0 +1,159 @@
+package server
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+)
+
+const filterT0 = int64(1796896800000) // 2026-12-10T10:00:00Z
+
+func writeDay[T any](t *testing.T, s *Service, log string, rows ...T) {
+	t.Helper()
+	var b strings.Builder
+	for _, r := range rows {
+		raw, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(raw)
+		b.WriteByte('\n')
+	}
+	dir := filepath.Join(s.dataBase, "logs", log)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(dir, "20261210.jsonl"), b.String())
+}
+
+func connTimes(t *testing.T, s *Service, req *pb.ReadServerLogRequest) []int64 {
+	t.Helper()
+	res, err := s.ReadConnectionLog(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []int64
+	for _, r := range res.Rows {
+		out = append(out, r.UnixMs-filterT0)
+	}
+	return out
+}
+
+func TestConnectionLogNoFiltersUnchanged(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections",
+		connRow{T: filterT0, Src: "172.18.0.2", DPort: 25},
+		connRow{T: filterT0 + 1, Src: "172.18.0.3", DPort: 443, Egress: "10.77.0.12"},
+		connRow{T: filterT0 + 2})
+	for name, c := range map[string]struct {
+		req  *pb.ReadServerLogRequest
+		want []int64
+	}{
+		"nothing": {&pb.ReadServerLogRequest{}, []int64{0, 1, 2}},
+		"since":   {&pb.ReadServerLogRequest{SinceUnixMs: filterT0 + 1}, []int64{1, 2}},
+		"limit":   {&pb.ReadServerLogRequest{Limit: 2}, []int64{0, 1}},
+		"zeroes":  {&pb.ReadServerLogRequest{UntilUnixMs: 0, MatchIp: "", MatchHost: "", MatchPort: 0}, []int64{0, 1, 2}},
+	} {
+		if got := connTimes(t, s, c.req); !slices.Equal(got, c.want) {
+			t.Errorf("%s: rows %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestConnectionLogMatchIPAndPort(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections",
+		connRow{T: filterT0, Src: "172.18.0.2", DPort: 443, Egress: "10.77.0.12"},
+		connRow{T: filterT0 + 1, Src: "172.18.0.2", DPort: 25, Egress: "10.77.0.12"},
+		connRow{T: filterT0 + 2, Src: "172.18.0.3", DPort: 25, Egress: "10.77.0.13"})
+	for name, c := range map[string]struct {
+		req  *pb.ReadServerLogRequest
+		want []int64
+	}{
+		"egress and port": {&pb.ReadServerLogRequest{MatchIp: "10.77.0.12", MatchPort: 25}, []int64{1}},
+		"source":          {&pb.ReadServerLogRequest{MatchIp: "172.18.0.3"}, []int64{2}},
+		"port":            {&pb.ReadServerLogRequest{MatchPort: 25}, []int64{1, 2}},
+		"until inclusive": {&pb.ReadServerLogRequest{UntilUnixMs: filterT0 + 1}, []int64{0, 1}},
+		"limit is rows":   {&pb.ReadServerLogRequest{MatchPort: 25, Limit: 1}, []int64{1}},
+	} {
+		if got := connTimes(t, s, c.req); !slices.Equal(got, c.want) {
+			t.Errorf("%s: rows %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestConnectionLogFilterPagesForward(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	rows := make([]connRow, 5000, 5002)
+	for i := range rows {
+		rows[i] = connRow{T: filterT0 + int64(i), DPort: 443}
+	}
+	rows = append(rows, connRow{T: filterT0 + 5000, DPort: 25}, connRow{T: filterT0 + 5001, DPort: 443})
+	writeDay(t, s, "connections", rows...)
+	cursor, found := "", 0
+	for range 10 {
+		res, err := s.ReadConnectionLog(t.Context(), &pb.ReadServerLogRequest{Cursor: cursor, MatchPort: 25, Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found += len(res.Rows)
+		if res.NextCursor == cursor {
+			break
+		}
+		if cursor != "" && parseOffset(strings.TrimPrefix(res.NextCursor, "20261210:")) <= parseOffset(strings.TrimPrefix(cursor, "20261210:")) {
+			t.Fatalf("cursor went from %s to %s", cursor, res.NextCursor)
+		}
+		cursor = res.NextCursor
+	}
+	size := int64(0)
+	for _, r := range rows {
+		raw, _ := json.Marshal(r)
+		size += int64(len(raw)) + 1
+	}
+	if found != 1 || cursor != "20261210:"+strconv.FormatInt(size, 10) {
+		t.Fatalf("found %d, cursor %s, want 1 row and the end %d", found, cursor, size)
+	}
+}
+
+func TestAccessLogMatchHost(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "access",
+		accessRow{T: filterT0, Host: "example.com", Client: "198.51.100.7"},
+		accessRow{T: filterT0 + 1, Host: "www.example.com", Client: "198.51.100.7"},
+		accessRow{T: filterT0 + 2, Host: "example.com", Client: "198.51.100.8"})
+	for name, c := range map[string]struct {
+		req  *pb.ReadServerLogRequest
+		want []int64
+	}{
+		"host":            {&pb.ReadServerLogRequest{MatchHost: "Example.COM"}, []int64{0, 2}},
+		"host and client": {&pb.ReadServerLogRequest{MatchHost: "Example.COM", MatchIp: "198.51.100.8"}, []int64{2}},
+		"port is ignored": {&pb.ReadServerLogRequest{MatchPort: 25, UntilUnixMs: filterT0}, []int64{0}},
+	} {
+		res, err := s.ReadAccessLog(t.Context(), c.req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int64
+		for _, r := range res.Rows {
+			got = append(got, r.UnixMs-filterT0)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: rows %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestAccessLogFilterEmptyWindow(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "access", accessRow{T: filterT0, Host: "example.com"}, accessRow{T: filterT0 + 2, Host: "example.com"})
+	res, err := s.ReadAccessLog(t.Context(), &pb.ReadServerLogRequest{SinceUnixMs: filterT0 + 2, UntilUnixMs: filterT0 + 1})
+	if err != nil || len(res.Rows) != 0 {
+		t.Fatalf("rows %v, err %v", res.GetRows(), err)
+	}
+}
