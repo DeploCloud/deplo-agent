@@ -202,9 +202,10 @@ func sampleApps(ctx context.Context) map[string][]readySample {
 	if len(ids) == 0 {
 		return out
 	}
-	// A container gone since the listing fails the call and leaves the others' rows.
+	// A container gone since the listing fails the call and leaves the others' rows. A call cut short by its deadline
+	// (one container Docker hangs on) says nothing about any app.
 	res, err = dockercli.Run(ctx, 15*time.Second, append([]string{"inspect", "-f", readyInspectTemplate}, ids...)...)
-	if err != nil {
+	if err != nil || res.Code < 0 {
 		return nil
 	}
 	for _, c := range parseSamples(res.Stdout) {

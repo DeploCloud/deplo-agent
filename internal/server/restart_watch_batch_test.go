@@ -63,3 +63,49 @@ func TestWatcher_aMissOnAContainerThatChangedSinceTheListingDoesNotCount(t *test
 		t.Fatalf("a hung app was not restarted: %v", h.restarted)
 	}
 }
+
+// One container Docker hangs on ran the shared inspect into its deadline, and no app was looked at any more.
+func TestWatcher_oneStuckContainerLeavesTheOtherAppsWatched(t *testing.T) {
+	// Killed like a call past its deadline, whenever the stuck container is asked about.
+	dockerOnPath(t, `case "$*" in *b2*) kill -9 $$ ;; "ps -aq --filter label=deplo.slug=beta") printf 'b1\nb2\n'; exit ;; esac
+`+batchDocker)
+	if all := sampleApps(context.Background()); all != nil {
+		t.Fatalf("a call cut short answered %v, want no answer", all)
+	}
+	w := newRestartWatcher(t.TempDir())
+	w.listAll = sampleApps
+	probed := map[string]bool{}
+	w.probe = func(_ context.Context, _ *pb.RestartRule, c readySample) bool { probed[c.id] = true; return true }
+	w.release("alpha", httpRule(), true)
+	w.release("beta", httpRule(), true)
+	w.tick(context.Background())
+	if !probed["a1"] {
+		t.Fatal("an app was not watched because another one's container is stuck")
+	}
+}
+
+func TestWatcher_aMissCountsWhenTheContainerRestartedOnlyAfterIt(t *testing.T) {
+	h := &fakeHost{now: rt0.Add(10 * time.Minute), containers: []readySample{web(rt0)}}
+	w := newWatcherOn(t, h)
+	c := web(rt0)
+	asked := rt0.Add(20 * time.Minute)
+	for _, tc := range []struct {
+		name    string
+		started time.Time
+		want    bool
+	}{
+		{"same start", rt0, true},
+		{"restarted before the probe", asked.Add(-time.Second), false},
+		{"restarted while the probe waited", asked.Add(time.Second), true},
+	} {
+		h.containers = []readySample{web(tc.started)}
+		if got := w.unchanged(context.Background(), "web", httpRule(), c, asked); got != tc.want {
+			t.Errorf("%s: counts = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	h.containers = []readySample{web(rt0)}
+	h.containers[0].health = "starting"
+	if !w.unchanged(context.Background(), "web", httpRule(), c, asked) {
+		t.Error("Docker's own health decided a miss of the App's HTTP check")
+	}
+}

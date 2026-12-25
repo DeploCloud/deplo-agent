@@ -344,8 +344,9 @@ func (w *restartWatcher) check(ctx context.Context, slug string, st *restartStat
 	if st.rule.GetProbe() == pb.RestartRule_PROBE_DOCKER_HEALTH && c.health != "healthy" && c.health != "unhealthy" {
 		return
 	}
+	asked := w.now()
 	ok := w.probe(ctx, st.rule, c)
-	if !ok && w.listAll != nil && !w.unchanged(ctx, slug, c) {
+	if !ok && w.listAll != nil && !w.unchanged(ctx, slug, st.rule, c, asked) {
 		return
 	}
 	w.mu.Lock()
@@ -387,9 +388,16 @@ func (w *restartWatcher) check(ctx context.Context, slug string, st *restartStat
 }
 
 // unchanged asks about one container again before a miss counts: a shared listing may predate a restart or a deploy.
-func (w *restartWatcher) unchanged(ctx context.Context, slug string, c readySample) bool {
+// A restart after the probe was sent changes nothing: the miss was the listed container's own.
+func (w *restartWatcher) unchanged(ctx context.Context, slug string, rule *pb.RestartRule, c readySample, asked time.Time) bool {
 	return slices.ContainsFunc(w.list(ctx, slug), func(now readySample) bool {
-		return now.id == c.id && now.status == c.status && now.health == c.health && now.startedAt.Equal(c.startedAt)
+		if now.id != c.id {
+			return false
+		}
+		if !now.startedAt.Equal(c.startedAt) {
+			return now.startedAt.After(asked)
+		}
+		return now.status == c.status && (rule.GetProbe() != pb.RestartRule_PROBE_DOCKER_HEALTH || now.health == c.health)
 	})
 }
 
