@@ -95,6 +95,8 @@ func TestBindAddress_leavesTheOperatorsAddressAlone(t *testing.T) {
 func TestUnbindAddress_refusesWhileANetworkLeavesFromIt(t *testing.T) {
 	a := netip.MustParseAddr("2001:db8::20")
 	calls := addressHost(t, map[netip.Addr]string{})
+	// The customer's container is stopped: it needs its network to start again.
+	argv := dockerOnPath(t, `case "$1 $2" in "ps -a") printf 'deplo-traefik\ndeplo-web\n';; esac`)
 	s := &Service{dataBase: t.TempDir()}
 	if _, err := s.BindAddress(t.Context(), &pb.BindAddressRequest{Address: a.String()}); err != nil {
 		t.Fatal(err)
@@ -102,6 +104,9 @@ func TestUnbindAddress_refusesWhileANetworkLeavesFromIt(t *testing.T) {
 	s.networkEgress().nets["deplo-env-x"] = egressAddrs{IPv6: a.String()}
 	if _, err := s.UnbindAddress(t.Context(), &pb.UnbindAddressRequest{Address: a.String()}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("unbind under a network: %v", err)
+	}
+	if log := strings.Join(argv(), "\n"); strings.Contains(log, "network rm") || strings.Contains(log, "disconnect") {
+		t.Fatalf("a network in use was touched:\n%s", log)
 	}
 	delete(s.networkEgress().nets, "deplo-env-x")
 	hostAddrs = func() map[netip.Addr]string { return map[netip.Addr]string{a: "eth0"} }
@@ -112,6 +117,51 @@ func TestUnbindAddress_refusesWhileANetworkLeavesFromIt(t *testing.T) {
 	// The last one gone takes the unit with it.
 	if _, err := os.Stat(filepath.Join(unitDir, addressUnit)); !os.IsNotExist(err) {
 		t.Fatalf("the unit stayed: %v", err)
+	}
+}
+
+// A team's last App gone, or a preview torn down, leaves its network in egress.json: the panel no longer names it.
+func TestUnbindAddress_letsGoOfNetworksNobodyIsOn(t *testing.T) {
+	a := netip.MustParseAddr("203.0.113.20")
+	addressHost(t, map[netip.Addr]string{a: "eth0"})
+	argv := dockerOnPath(t, `case "$*" in
+"network inspect"*deplo-env-gone) echo "Error: network deplo-env-gone not found" >&2; exit 1;;
+"network inspect"*) echo '{"com.docker.network.host_ipv4":"203.0.113.20"}|false';;
+"ps -a"*network=deplo-env-empty*) echo deplo-traefik;;
+esac`)
+	s := &Service{dataBase: t.TempDir()}
+	s.addresses().addrs[a.String()] = "eth0"
+	nets := s.networkEgress().nets
+	nets["deplo-env-gone"] = egressAddrs{IPv4: a.String()}
+	nets["deplo-env-empty"] = egressAddrs{IPv4: a.String()}
+	nets["deplo-env-other"] = egressAddrs{IPv4: "203.0.113.21"}
+	got, err := s.UnbindAddress(t.Context(), &pb.UnbindAddressRequest{Address: a.String()})
+	if err != nil || !got.GetRemoved() {
+		t.Fatalf("UnbindAddress = %v, %v", got, err)
+	}
+	log := strings.Join(argv(), "\n")
+	off, rm := strings.Index(log, "network disconnect -f deplo-env-empty deplo-traefik"), strings.Index(log, "network rm deplo-env-empty")
+	if off < 0 || rm < off || strings.Contains(log, "network rm deplo-env-gone") || strings.Contains(log, "deplo-env-other") {
+		t.Fatalf("docker was asked:\n%s", log)
+	}
+	again := (&Service{dataBase: s.dataBase}).networkEgress().nets
+	if len(again) != 1 || again["deplo-env-other"].IPv4 == "" {
+		t.Fatalf("egress kept after a restart: %v", again)
+	}
+}
+
+func TestUnbindAddress_staysWhenDockerDoesNotAnswer(t *testing.T) {
+	a := netip.MustParseAddr("203.0.113.20")
+	calls := addressHost(t, map[netip.Addr]string{a: "eth0"})
+	dockerOnPath(t, `echo "Cannot connect to the Docker daemon" >&2; exit 1`)
+	s := &Service{dataBase: t.TempDir()}
+	s.addresses().addrs[a.String()] = "eth0"
+	s.networkEgress().nets["deplo-env-x"] = egressAddrs{IPv4: a.String()}
+	if _, err := s.UnbindAddress(t.Context(), &pb.UnbindAddressRequest{Address: a.String()}); err == nil {
+		t.Fatal("unbound an address without knowing who is on its network")
+	}
+	if len(*calls) != 0 || s.networkEgress().nets["deplo-env-x"].IPv4 == "" {
+		t.Fatalf("ip %q, egress %v", *calls, s.networkEgress().nets)
 	}
 }
 

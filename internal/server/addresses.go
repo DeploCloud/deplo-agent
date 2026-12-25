@@ -126,8 +126,8 @@ func (s *Service) UnbindAddress(ctx context.Context, req *pb.UnbindAddressReques
 	if err != nil {
 		return nil, err
 	}
-	if n := s.networkEgress().usedBy(a.String()); n != "" {
-		return nil, status.Errorf(codes.FailedPrecondition, "network %s leaves from %s: set its egress first", n, a)
+	if err := s.freeEgressOf(ctx, a.String()); err != nil {
+		return nil, err
 	}
 	st := s.addresses()
 	st.mu.Lock()

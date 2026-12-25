@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -54,16 +55,46 @@ func (s *Service) networkEgress() *egressState {
 	return s.egress
 }
 
-// usedBy is a network leaving from addr, or "".
-func (e *egressState) usedBy(addr string) string {
+// freeEgressOf takes addr off the networks nobody is on: gone from Docker, or left with the proxy alone, which go too.
+// A network with containers still leaves from it, so the address stays.
+func (s *Service) freeEgressOf(ctx context.Context, addr string) error {
+	e := s.networkEgress()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	empty := map[string][]string{}
 	for n, a := range e.nets {
-		if a.IPv4 == addr || a.IPv6 == addr {
-			return n
+		if a.IPv4 != addr && a.IPv6 != addr {
+			continue
 		}
+		// Stopped ones count: without their network they could not start again.
+		on, err := containersOn(ctx, n)
+		if err != nil {
+			return status.Error(codes.Internal, err.Error())
+		}
+		if slices.ContainsFunc(on, func(c string) bool { return c != traefikContainer }) {
+			return status.Errorf(codes.FailedPrecondition, "network %s leaves from %s: set its egress first", n, addr)
+		}
+		empty[n] = on
 	}
-	return ""
+	if len(empty) == 0 {
+		return nil
+	}
+	defer s.bandwidth().kick()
+	defer s.firewall().kick()
+	for n, on := range empty {
+		_, exists, err := inspectEgress(ctx, n)
+		if err == nil && exists {
+			err = removeNetwork(ctx, n, on)
+		}
+		if err != nil {
+			return status.Error(codes.Internal, err.Error())
+		}
+		delete(e.nets, n)
+	}
+	if err := saveJSON(e.path, e.nets); err != nil {
+		return status.Errorf(codes.Internal, "forget the network's egress: %v", err)
+	}
+	return nil
 }
 
 // usesIPv6: some network leaves from an IPv6 address, so it was made with IPv6.
@@ -185,29 +216,24 @@ func inspectEgress(ctx context.Context, name string) (networkEgressNow, bool, er
 // recreateNetwork takes every container off the network, makes it again with the new addresses and puts them back
 // with their aliases. They keep running; only this network is gone for that moment. A refused create puts it back.
 func recreateNetwork(ctx context.Context, name string, from, to egressAddrs) (*pb.SetNetworkEgressResponse, error) {
-	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-a", "--filter", "network="+name, "--format", "{{.Names}}")
-	if err != nil || res.Code != 0 {
-		return nil, fmt.Errorf("list the containers on %s: %v %s", name, err, res.Stderr)
+	on, err := containersOn(ctx, name)
+	if err != nil {
+		return nil, err
 	}
 	type member struct {
 		name    string
 		aliases []string
 	}
 	var members []member
-	for _, c := range splitLines(res.Stdout) {
+	for _, c := range on {
 		m := member{name: c}
 		r, _ := dockercli.Run(ctx, 10*time.Second, "inspect", "--format",
 			fmt.Sprintf("{{json (index .NetworkSettings.Networks %q).Aliases}}", name), c)
 		_ = json.Unmarshal([]byte(strings.TrimSpace(r.Stdout)), &m.aliases)
 		members = append(members, m)
 	}
-	for _, m := range members {
-		if r, err := dockercli.Run(ctx, 30*time.Second, "network", "disconnect", "-f", name, m.name); err != nil || r.Code != 0 {
-			return nil, fmt.Errorf("take %s off %s: %v %s", m.name, name, err, r.Stderr)
-		}
-	}
-	if r, err := dockercli.Run(ctx, 30*time.Second, "network", "rm", name); err != nil || r.Code != 0 {
-		return nil, fmt.Errorf("remove %s: %v %s", name, err, r.Stderr)
+	if err := removeNetwork(ctx, name, on); err != nil {
+		return nil, err
 	}
 	created := createNetwork(ctx, name, to)
 	if created != nil {
@@ -231,6 +257,27 @@ func recreateNetwork(ctx context.Context, name string, from, to egressAddrs) (*p
 		return nil, fmt.Errorf("make %s with its new addresses: %v; it is back as it was", name, created)
 	}
 	return out, nil
+}
+
+// containersOn is every container on the network, stopped ones too.
+func containersOn(ctx context.Context, name string) ([]string, error) {
+	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-a", "--filter", "network="+name, "--format", "{{.Names}}")
+	if err != nil || res.Code != 0 {
+		return nil, fmt.Errorf("list the containers on %s: %v %s", name, err, res.Stderr)
+	}
+	return splitLines(res.Stdout), nil
+}
+
+func removeNetwork(ctx context.Context, name string, on []string) error {
+	for _, c := range on {
+		if r, err := dockercli.Run(ctx, 30*time.Second, "network", "disconnect", "-f", name, c); err != nil || r.Code != 0 {
+			return fmt.Errorf("take %s off %s: %v %s", c, name, err, r.Stderr)
+		}
+	}
+	if r, err := dockercli.Run(ctx, 30*time.Second, "network", "rm", name); err != nil || r.Code != 0 {
+		return fmt.Errorf("remove %s: %v %s", name, err, r.Stderr)
+	}
+	return nil
 }
 
 func createNetwork(ctx context.Context, name string, e egressAddrs) error {
