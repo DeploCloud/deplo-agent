@@ -98,7 +98,11 @@ func TestVolumeBackup_freezesTheAppWhereTheProxyCannotSeeIt(t *testing.T) {
 	if got := argvVerbs(argv()); strings.Contains(got, "pause") {
 		t.Fatalf("docker paused the app: %q", got)
 	}
-	time.Sleep(10 * time.Millisecond)
+	waitWithin(t, 5*time.Second, "the thaw to be seen", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen) == 3
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	if strings.Join(seen, " ") != "0 1 0" {
@@ -158,7 +162,11 @@ func TestVolumeBackup_heldIsTheWholeFreezeAndTheThawAsksDockerNothing(t *testing
 	if err := s.writeProjectArchive(context.Background(), &pb.ProjectDescriptor{Slug: "agent-test-web", VolumeNames: []string{"deplo-agent-test-web-data"}}, tar.NewWriter(&buf), e, false); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(10 * time.Millisecond)
+	waitWithin(t, 5*time.Second, "the thaw to be seen", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return on > 0
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	if lookups != 1 {
