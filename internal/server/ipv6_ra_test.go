@@ -1,11 +1,14 @@
 package server
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
 const ifInet6 = `2a077e87546d0000be2411fffe576564 02 40 00 100 eth0
@@ -75,5 +78,31 @@ func TestKeepRARoute_leavesAHostWithoutIPv6EgressAlone(t *testing.T) {
 		if files, _ := os.ReadDir(sysctlDir); len(files) != 0 {
 			t.Errorf("%s: wrote %v", name, files)
 		}
+	}
+}
+
+func TestSetNetworkEgress_keepsRouterAdvertsBeforeAnIPv6Network(t *testing.T) {
+	addressHost(t, map[netip.Addr]string{netip.MustParseAddr("203.0.113.20"): "eth0", netip.MustParseAddr("2001:db8::20"): "eth0"})
+	s := raHost(t, nil)
+	acceptRA := filepath.Join(ipv6Conf, "eth0", "accept_ra")
+	seen := filepath.Join(t.TempDir(), "seen")
+	dockerOnPath(t, `case "$1 $2" in
+"network inspect") echo "Error: network not found" >&2; exit 1;;
+"network create") cat '`+acceptRA+`' >> '`+seen+`';;
+esac`)
+	if _, err := s.SetNetworkEgress(t.Context(), &pb.SetNetworkEgressRequest{Network: "deplo-env-a", Ipv4: "203.0.113.20"}); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := os.ReadDir(sysctlDir); len(files) != 0 {
+		t.Fatalf("an IPv4 egress wrote %v", files)
+	}
+	if _, err := s.SetNetworkEgress(t.Context(), &pb.SetNetworkEgressRequest{Network: "deplo-env-b", Ipv6: "2001:db8::20"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(seen); string(b) != "1\n2\n" {
+		t.Fatalf("accept_ra as docker made each network: %q, want 1 then 2", b)
+	}
+	if _, err := os.Stat(filepath.Join(sysctlDir, "60-deplo-ipv6-ra-eth0.conf")); err != nil {
+		t.Fatalf("not kept across a reboot: %v", err)
 	}
 }

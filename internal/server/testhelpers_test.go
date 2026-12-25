@@ -24,6 +24,8 @@ func TestMain(m *testing.M) {
 	buildStepCgroupDir = ""
 	// Nothing here asks this host's firewall, nor loads a module through it.
 	runNft = func(context.Context, string, ...string) (string, error) { return "", errors.New("no nft in the tests") }
+	// Nor turns its router adverts on: an IPv6 egress test would.
+	procIfInet6 = "/nonexistent/deplo-agent-test-if_inet6"
 	bandwidthEvery = time.Hour
 	// The tests read the state files back at once: they are written in place.
 	stateWritesInline = true

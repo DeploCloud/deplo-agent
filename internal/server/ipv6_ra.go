@@ -40,9 +40,13 @@ func raDevices(ifInet6 io.Reader) []string {
 // keepRARoute keeps router adverts on where IPv6 forwarding, which any IPv6 network turns on, would drop them and
 // the default route with them. Only where this agent's saved egress uses IPv6: a standard host stays as it is.
 func (s *Service) keepRARoute() {
-	if !s.networkEgress().usesIPv6() {
-		return
+	if s.networkEgress().usesIPv6() {
+		keepRARouteNow()
 	}
+}
+
+// keepRARouteNow turns accept_ra 1 into 2 on each interface with an advertised address, and keeps it for boot.
+func keepRARouteNow() {
 	f, err := os.Open(procIfInet6)
 	if err != nil {
 		return

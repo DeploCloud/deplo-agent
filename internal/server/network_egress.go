@@ -123,6 +123,10 @@ func (s *Service) SetNetworkEgress(ctx context.Context, req *pb.SetNetworkEgress
 		}
 		*f.into = a.String()
 	}
+	if want.IPv6 != "" {
+		// Before docker makes the IPv6 network, which turns forwarding on.
+		keepRARouteNow()
+	}
 	e := s.networkEgress()
 	e.mu.Lock()
 	defer e.mu.Unlock()
