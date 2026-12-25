@@ -174,6 +174,8 @@ func (*ApplyServerLogsResponse) Descriptor() ([]byte, []int) {
 	return file_server_logs_proto_rawDescGZIP(), []int{2}
 }
 
+// With any of fields 4-7 set, a page may be empty yet carry a new next_cursor: keep paging while it changes and
+// the window is not over.
 type ReadServerLogRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Where the last read stopped; empty starts at since_unix_ms, or at the oldest row kept.
@@ -183,7 +185,7 @@ type ReadServerLogRequest struct {
 	Limit int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	// The newest row wanted, inclusive; 0 means no upper bound.
 	UntilUnixMs int64 `protobuf:"varint,4,opt,name=until_unix_ms,json=untilUnixMs,proto3" json:"until_unix_ms,omitempty"`
-	// Exact address: egress_ip or source_ip of a connection, client_ip of a request.
+	// Exact address: egress_ip or source_ip of a connection, client_ip of a request. IPv6 in canonical form.
 	MatchIp string `protobuf:"bytes,5,opt,name=match_ip,json=matchIp,proto3" json:"match_ip,omitempty"`
 	// Requests only: the host, whole, in any case.
 	MatchHost string `protobuf:"bytes,6,opt,name=match_host,json=matchHost,proto3" json:"match_host,omitempty"`

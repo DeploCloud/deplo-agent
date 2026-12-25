@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -155,5 +157,73 @@ func TestAccessLogFilterEmptyWindow(t *testing.T) {
 	res, err := s.ReadAccessLog(t.Context(), &pb.ReadServerLogRequest{SinceUnixMs: filterT0 + 2, UntilUnixMs: filterT0 + 1})
 	if err != nil || len(res.Rows) != 0 {
 		t.Fatalf("rows %v, err %v", res.GetRows(), err)
+	}
+}
+
+func lowerScanBudget(t *testing.T, n int) {
+	was := filteredScanBudget
+	filteredScanBudget = n
+	t.Cleanup(func() { filteredScanBudget = was })
+}
+
+func TestConnectionLogUntilStopsAtItsDay(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections", connRow{T: filterT0})
+	// A row no writer files here: read only if the day after until's is opened.
+	mustWrite(t, filepath.Join(s.dataBase, "logs", "connections", "20261211.jsonl"), `{"t":1}`+"\n")
+	res, err := s.ReadConnectionLog(t.Context(), &pb.ReadServerLogRequest{UntilUnixMs: filterT0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rows) != 1 || !strings.HasPrefix(res.NextCursor, "20261210:") {
+		t.Fatalf("%d rows, cursor %s: want 1 row and a cursor on until's day", len(res.Rows), res.NextCursor)
+	}
+}
+
+func TestConnectionLogScanBudgetPages(t *testing.T) {
+	lowerScanBudget(t, 2)
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections", connRow{T: filterT0}, connRow{T: filterT0 + 1}, connRow{T: filterT0 + 2},
+		connRow{T: filterT0 + 3}, connRow{T: filterT0 + 4, DPort: 25})
+	cursor, last := "", int64(0)
+	for _, want := range []int{0, 0, 1} {
+		res, err := s.ReadConnectionLog(t.Context(), &pb.ReadServerLogRequest{Cursor: cursor, MatchPort: 25})
+		if err != nil {
+			t.Fatal(err)
+		}
+		off := parseOffset(strings.TrimPrefix(res.NextCursor, "20261210:"))
+		if len(res.Rows) != want || off <= last {
+			t.Fatalf("from %q: %d rows, cursor %s; want %d rows and a greater cursor", cursor, len(res.Rows), res.NextCursor, want)
+		}
+		cursor, last = res.NextCursor, off
+	}
+}
+
+func TestConnectionLogNoFiltersIgnoresScanBudget(t *testing.T) {
+	lowerScanBudget(t, 2)
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections", connRow{T: filterT0}, connRow{T: filterT0 + 1}, connRow{T: filterT0 + 2},
+		connRow{T: filterT0 + 3}, connRow{T: filterT0 + 4})
+	got := connTimes(t, s, &pb.ReadServerLogRequest{SinceUnixMs: filterT0 + 1, Limit: 3})
+	if !slices.Equal(got, []int64{1, 2, 3}) {
+		t.Fatalf("rows %v", got)
+	}
+}
+
+func TestServerLogReadsStopOnCancel(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections", connRow{T: filterT0}, connRow{T: filterT0 + 1})
+	writeDay(t, s, "access", accessRow{T: filterT0})
+	ctx, cancel := context.WithCancel(t.Context())
+	sent := 0
+	_, _, err := s.serverLogs().conns.read(ctx, "", 0, 0, 0, 10, rowTime, func([]byte) { sent++; cancel() })
+	if !errors.Is(err, context.Canceled) || sent != 1 {
+		t.Fatalf("scan: %d rows, err %v", sent, err)
+	}
+	if _, err := s.ReadConnectionLog(ctx, &pb.ReadServerLogRequest{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("connections: %v", err)
+	}
+	if _, err := s.ReadAccessLog(ctx, &pb.ReadServerLogRequest{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("access: %v", err)
 	}
 }

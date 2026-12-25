@@ -3,8 +3,10 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -141,12 +143,12 @@ func (j *journal) pruneLocked(now time.Time) {
 }
 
 // read sends rows from the cursor, or from since, to each until limit; at is a row's time for since. gap: rows the
-// cursor pointed at are gone.
-func (j *journal) read(cursor string, since int64, limit int, at func([]byte) (int64, bool), each func([]byte)) (next string, gap bool) {
+// cursor pointed at are gone. until ends at its day, budget after that many rows scanned; 0 means neither.
+func (j *journal) read(ctx context.Context, cursor string, since, until int64, budget, limit int, at func([]byte) (int64, bool), each func([]byte)) (next string, gap bool, err error) {
 	j.flush()
 	days := j.days()
 	if len(days) == 0 {
-		return cursor, cursor != ""
+		return cursor, cursor != "", nil
 	}
 	start, off := "", int64(0)
 	if d, o, ok := strings.Cut(cursor, ":"); ok && len(d) == 8 {
@@ -158,10 +160,17 @@ func (j *journal) read(cursor string, since int64, limit int, at func([]byte) (i
 			// The cursor's day is gone: on from the next one kept.
 			start, gap = days[i], true
 		default:
-			return cursor, false
+			return cursor, false, nil
 		}
 	} else if since > 0 {
 		start = time.UnixMilli(since).UTC().Format("20060102")
+	}
+	last := ""
+	if until != 0 {
+		last = time.UnixMilli(until).UTC().Format("20060102")
+	}
+	if budget <= 0 {
+		budget = math.MaxInt
 	}
 	next = cursor
 	sent := 0
@@ -169,20 +178,23 @@ func (j *journal) read(cursor string, since int64, limit int, at func([]byte) (i
 		if d < start {
 			continue
 		}
+		if last != "" && d > last {
+			break
+		}
 		if d != start {
 			off = 0
 		}
-		pos, done := j.readDay(d, off, since, limit-sent, at, func(row []byte) { each(row); sent++ })
+		pos, done := j.readDay(ctx, d, off, since, &budget, limit-sent, at, func(row []byte) { each(row); sent++ })
 		next = d + ":" + strconv.FormatInt(pos, 10)
 		if done {
 			break
 		}
 	}
-	return next, gap
+	return next, gap, ctx.Err()
 }
 
-// readDay reads the whole rows of one day from off; done once limit rows went out.
-func (j *journal) readDay(day string, off, since int64, limit int, at func([]byte) (int64, bool), each func([]byte)) (int64, bool) {
+// readDay reads the whole rows of one day from off; done once limit rows went out, or budget or ctx ran out.
+func (j *journal) readDay(ctx context.Context, day string, off, since int64, budget *int, limit int, at func([]byte) (int64, bool), each func([]byte)) (int64, bool) {
 	f, err := os.Open(filepath.Join(j.dir, day+journalExt))
 	if err != nil {
 		return off, false
@@ -194,12 +206,16 @@ func (j *journal) readDay(day string, off, since int64, limit int, at func([]byt
 	r := bufio.NewReaderSize(f, 64<<10)
 	n := 0
 	for n < limit {
+		if *budget == 0 || ctx.Err() != nil {
+			return off, true
+		}
 		line, err := r.ReadBytes('\n')
 		if err != nil {
 			// A row still being written is read next time, whole.
 			return off, false
 		}
 		off += int64(len(line))
+		*budget--
 		row := bytes.TrimSpace(line)
 		if t, ok := at(row); !ok || t < since {
 			continue

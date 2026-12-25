@@ -22,6 +22,8 @@ message ServerLogSetting {
 
 message ApplyServerLogsResponse {}
 
+// With any of fields 4-7 set, a page may be empty yet carry a new next_cursor: keep paging while it changes and
+// the window is not over.
 message ReadServerLogRequest {
   // Where the last read stopped; empty starts at since_unix_ms, or at the oldest row kept.
   string cursor = 1;
@@ -30,7 +32,7 @@ message ReadServerLogRequest {
   int32 limit = 3;
   // The newest row wanted, inclusive; 0 means no upper bound.
   int64 until_unix_ms = 4;
-  // Exact address: egress_ip or source_ip of a connection, client_ip of a request.
+  // Exact address: egress_ip or source_ip of a connection, client_ip of a request. IPv6 in canonical form.
   string match_ip = 5;
   // Requests only: the host, whole, in any case.
   string match_host = 6;

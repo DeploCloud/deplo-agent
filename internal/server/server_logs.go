@@ -145,6 +145,16 @@ func rowTime(raw []byte) (int64, bool) {
 	return r.T, json.Unmarshal(raw, &r) == nil
 }
 
+// A filtered read stops after this many rows, about 1-2 s of decoding, and leaves the rest to the next call.
+var filteredScanBudget = 200_000
+
+func scanBudget(req *pb.ReadServerLogRequest) int {
+	if req.GetUntilUnixMs() == 0 && req.GetMatchIp() == "" && req.GetMatchHost() == "" && req.GetMatchPort() == 0 {
+		return 0
+	}
+	return filteredScanBudget
+}
+
 // filteredTime is rowTime that also refuses a row past until or one match turns down: the journal reads past it.
 func filteredTime[R any](req *pb.ReadServerLogRequest, match func(R) bool) func([]byte) (int64, bool) {
 	until := req.GetUntilUnixMs()
@@ -166,13 +176,18 @@ func (s *Service) ReadConnectionLog(ctx context.Context, req *pb.ReadServerLogRe
 	l := s.serverLogs()
 	out := &pb.ReadConnectionLogResponse{}
 	match := func(r connRow) bool { return r.matches(req) }
-	out.NextCursor, out.Gap = l.conns.read(req.GetCursor(), req.GetSinceUnixMs(), readLimit(req.GetLimit()), filteredTime(req, match),
+	var err error
+	out.NextCursor, out.Gap, err = l.conns.read(ctx, req.GetCursor(), req.GetSinceUnixMs(), req.GetUntilUnixMs(),
+		scanBudget(req), readLimit(req.GetLimit()), filteredTime(req, match),
 		func(raw []byte) {
 			var r connRow
 			if json.Unmarshal(raw, &r) == nil {
 				out.Rows = append(out.Rows, r.pb())
 			}
 		})
+	if err != nil {
+		return nil, err
+	}
 	l.conns.mu.Lock()
 	out.Lost = l.lost.Load() + l.conns.dropped
 	l.conns.mu.Unlock()
@@ -183,13 +198,18 @@ func (s *Service) ReadAccessLog(ctx context.Context, req *pb.ReadServerLogReques
 	l := s.serverLogs()
 	out := &pb.ReadAccessLogResponse{}
 	match := func(r accessRow) bool { return r.matches(req) }
-	out.NextCursor, out.Gap = l.access.read(req.GetCursor(), req.GetSinceUnixMs(), readLimit(req.GetLimit()), filteredTime(req, match),
+	var err error
+	out.NextCursor, out.Gap, err = l.access.read(ctx, req.GetCursor(), req.GetSinceUnixMs(), req.GetUntilUnixMs(),
+		scanBudget(req), readLimit(req.GetLimit()), filteredTime(req, match),
 		func(raw []byte) {
 			var r accessRow
 			if json.Unmarshal(raw, &r) == nil {
 				out.Rows = append(out.Rows, r.pb())
 			}
 		})
+	if err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
