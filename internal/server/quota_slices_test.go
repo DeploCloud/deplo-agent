@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -229,12 +230,18 @@ func TestTeamUsage_readsTheTeamAndItsChildren(t *testing.T) {
 
 func TestHello_saysTheDiskIsMeasured(t *testing.T) {
 	s := New(t.TempDir(), t.TempDir(), "/", "")
-	res, err := s.Hello(context.Background(), &pb.HelloRequest{})
-	if err != nil || res.GetDiskQuota() != "measured" || res.GetDiskQuotaReason() != "docker" {
-		t.Fatalf("%v %v", res, err)
-	}
-	// No daemon in the tests: no slices for teams, and nothing advertised that would not hold.
-	if slices.Contains(res.GetCapabilities(), "quota.team-slice") || slices.Contains(res.GetCapabilities(), "quota.bandwidth") {
-		t.Fatalf("capabilities %q", res.GetCapabilities())
+	t.Cleanup(func() { quotaProbe.slice, quotaProbe.bandwidth, quotaProbe.at = false, false, time.Time{} })
+	// The probe's answer is set here: a CI runner has slices for teams, a run without a daemon has none.
+	for _, has := range []bool{false, true} {
+		quotaProbe.slice, quotaProbe.bandwidth, quotaProbe.at = has, has, time.Now()
+		res, err := s.Hello(context.Background(), &pb.HelloRequest{})
+		if err != nil || res.GetDiskQuota() != "measured" || res.GetDiskQuotaReason() != "docker" {
+			t.Fatalf("%v %v", res, err)
+		}
+		for _, c := range []string{"quota.team-slice", "quota.bandwidth"} {
+			if slices.Contains(res.GetCapabilities(), c) != has {
+				t.Fatalf("%s advertised against the probe (%v): %q", c, has, res.GetCapabilities())
+			}
+		}
 	}
 }
