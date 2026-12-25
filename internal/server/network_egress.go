@@ -66,6 +66,18 @@ func (e *egressState) usedBy(addr string) string {
 	return ""
 }
 
+// usesIPv6: some network leaves from an IPv6 address, so it was made with IPv6.
+func (e *egressState) usesIPv6() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, a := range e.nets {
+		if a.IPv6 != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // ensureTenantNetwork makes the stack's network when it is missing, with its egress addresses, and puts the proxy on it.
 func (s *Service) ensureTenantNetwork(ctx context.Context, network string) error {
 	if network == "" {

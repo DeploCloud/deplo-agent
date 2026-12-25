@@ -22,7 +22,9 @@ func TestRaDevices_onlyGlobalAddressesFromAdverts(t *testing.T) {
 	}
 }
 
-func TestKeepRARoute_turnsOneIntoTwoAndKeepsIt(t *testing.T) {
+// raHost is a host whose eth0 takes its IPv6 route from adverts, with egress saved as given.
+func raHost(t *testing.T, egress map[string]egressAddrs) *Service {
+	t.Helper()
 	dir := t.TempDir()
 	was := [3]string{procIfInet6, ipv6Conf, sysctlDir}
 	t.Cleanup(func() { procIfInet6, ipv6Conf, sysctlDir = was[0], was[1], was[2] })
@@ -34,7 +36,18 @@ func TestKeepRARoute_turnsOneIntoTwoAndKeepsIt(t *testing.T) {
 	}
 	_ = os.WriteFile(procIfInet6, []byte(ifInet6), 0o644)
 	_ = os.WriteFile(filepath.Join(ipv6Conf, "eth0", "accept_ra"), []byte("1\n"), 0o644)
-	keepRARoute()
+	s := &Service{dataBase: filepath.Join(dir, "data")}
+	if egress != nil {
+		if err := saveJSON(filepath.Join(s.dataBase, "network", "egress.json"), egress); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+func TestKeepRARoute_turnsOneIntoTwoAndKeepsIt(t *testing.T) {
+	s := raHost(t, map[string]egressAddrs{"deplo-env-a": {IPv6: "2001:db8::20"}})
+	s.keepRARoute()
 	if b, _ := os.ReadFile(filepath.Join(ipv6Conf, "eth0", "accept_ra")); string(b) != "2\n" {
 		t.Fatalf("accept_ra = %q", b)
 	}
@@ -43,8 +56,24 @@ func TestKeepRARoute_turnsOneIntoTwoAndKeepsIt(t *testing.T) {
 	}
 	// An admin's 0 (no adverts at all) is theirs: left alone.
 	_ = os.WriteFile(filepath.Join(ipv6Conf, "eth0", "accept_ra"), []byte("0\n"), 0o644)
-	keepRARoute()
+	s.keepRARoute()
 	if b, _ := os.ReadFile(filepath.Join(ipv6Conf, "eth0", "accept_ra")); string(b) != "0\n" {
 		t.Fatalf("changed an admin's 0: %q", b)
+	}
+}
+
+func TestKeepRARoute_leavesAHostWithoutIPv6EgressAlone(t *testing.T) {
+	for name, egress := range map[string]map[string]egressAddrs{
+		"nothing saved": nil,
+		"IPv4 only":     {"deplo-env-a": {IPv4: "203.0.113.20"}},
+	} {
+		s := raHost(t, egress)
+		s.keepRARoute()
+		if b, _ := os.ReadFile(filepath.Join(ipv6Conf, "eth0", "accept_ra")); string(b) != "1\n" {
+			t.Errorf("%s: accept_ra = %q", name, b)
+		}
+		if files, _ := os.ReadDir(sysctlDir); len(files) != 0 {
+			t.Errorf("%s: wrote %v", name, files)
+		}
 	}
 }
