@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -30,7 +32,11 @@ func (s *Service) startStandIn(ctx context.Context, req *pb.DeployRequest, live 
 		return false, nil
 	}
 	slug := req.GetSlug()
-	if err := os.WriteFile(s.stackPath(slug+standInSuffix), []byte(req.GetStandInComposeYaml()), 0o600); err != nil {
+	// The last deploy's stand-in may still be on its way out, and it is taken down with this file.
+	unlock := s.lockStack(slug)
+	err := os.WriteFile(s.stackPath(slug+standInSuffix), []byte(req.GetStandInComposeYaml()), 0o600)
+	unlock()
+	if err != nil {
 		e.log("warn", "Could not keep the app online during this deploy ("+err.Error()+"), so it goes offline briefly.")
 		return false, nil
 	}
@@ -144,17 +150,52 @@ func (s *Service) sweepStandIns() {
 	}
 }
 
+// finishBesideStandIn ends a deploy whose new version serves on its own, then takes the stand-in down. The stack stays
+// locked in between, so a stop, a delete or the next deploy of the app waits for that.
+func (s *Service) finishBesideStandIn(slug string, res *pb.DeployResult, e *emitter) {
+	defer s.lockStack(slug)()
+	leavingStandIns.Store(slug, true)
+	defer leavingStandIns.Delete(slug)
+	e.finish(res)
+	// Nobody reads the deploy's log past its result.
+	after := &emitter{send: func(ev *pb.DeployEvent) error {
+		if l := ev.GetLog(); l.GetLevel() == "warn" {
+			log.Printf("deplo-agent: %s: %s", slug, l.GetText())
+		}
+		return nil
+	}}
+	defer s.drain(projectContainers(context.Background(), "deplo-"+slug+standInSuffix), after)()
+	s.downStandInLocked(slug, after)
+}
+
+// leavingStandIns holds the slugs whose deploy is over while its stand-in still leaves: out of the proxy's rotation it
+// reads as unhealthy, which says nothing about the app.
+var leavingStandIns sync.Map
+
+func standInLeaves(container string) bool {
+	name, rest, found := strings.Cut(strings.TrimPrefix(container, "/"), standInSuffix)
+	if !found || (rest != "" && rest[0] != '-') {
+		return false
+	}
+	_, leaving := leavingStandIns.Load(strings.TrimPrefix(name, "deplo-"))
+	return leaving
+}
+
 // removeStandIn moves the stand-in's visitors back to the live containers, then takes it down.
 func (s *Service) removeStandIn(slug string, e *emitter) {
 	defer s.drain(projectContainers(context.Background(), "deplo-"+slug+standInSuffix), e)()
 	s.downStandIn(slug, e)
 }
 
-// downStandIn runs even when the deploy was canceled. The stand-in's volumes are the app's.
 func (s *Service) downStandIn(slug string, e *emitter) {
+	defer s.lockStack(slug)()
+	s.downStandInLocked(slug, e)
+}
+
+// downStandInLocked runs even when the deploy was canceled. The stand-in's volumes are the app's.
+func (s *Service) downStandInLocked(slug string, e *emitter) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	defer s.lockStack(slug)()
 	res, err := dockercli.Run(ctx, 2*time.Minute, append(s.standInCompose(slug), "down", "--remove-orphans")...)
 	if err != nil || res.Code != 0 {
 		e.log("warn", "Could not remove the copy that kept the app online; the next deploy removes it.")

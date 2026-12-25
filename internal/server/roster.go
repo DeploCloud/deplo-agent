@@ -120,10 +120,13 @@ func (r *roster) Entries() []rosterEntry {
 
 // copyEntries needs r.mu held.
 func (r *roster) copyEntries() []rosterEntry {
-	out := make([]rosterEntry, len(r.entries))
-	copy(out, r.entries)
-	for i := range out {
-		out[i].OomKills = r.ooms[out[i].ID]
+	out := make([]rosterEntry, 0, len(r.entries))
+	for _, e := range r.entries {
+		if standInLeaves(e.Name) {
+			continue
+		}
+		e.OomKills = r.ooms[e.ID]
+		out = append(out, e)
 	}
 	return out
 }

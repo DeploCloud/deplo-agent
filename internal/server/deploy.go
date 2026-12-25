@@ -301,6 +301,10 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 	e.phase(pb.DeployPhase_DEPLOY_PHASE_WAITING)
 	res := s.awaitStarted(ctx, req, name, isCompose, replicaCount(req.GetComposeYaml()), started, commitSha, e)
 	res = s.startLate(ctx, req, res, e)
+	if standIn && res.GetReady() {
+		s.finishBesideStandIn(slug, res, e)
+		return
+	}
 	if standIn {
 		s.removeStandIn(slug, e)
 	}

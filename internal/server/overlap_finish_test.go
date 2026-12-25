@@ -1,0 +1,90 @@
+package server
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+)
+
+// atResult runs a stack deploy and calls check while its result is being sent.
+func atResult(t *testing.T, s *Service, check func(*pb.DeployResult)) {
+	t.Helper()
+	seen := false
+	s.runDeploy(context.Background(), stackRequest(), &emitter{send: func(ev *pb.DeployEvent) error {
+		if r := ev.GetResult(); r != nil {
+			seen = true
+			check(r)
+		}
+		return nil
+	}})
+	if !seen {
+		t.Fatal("the deploy sent no result")
+	}
+}
+
+func TestStandInFinish_aReadyDeployAnswersBeforeItsStandInIsGone(t *testing.T) {
+	calls := stackDocker(t, append(liveCopies(), standInCopies("healthy")...), "")
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	locked := make(chan struct{})
+	atResult(t, s, func(r *pb.DeployResult) {
+		if !r.GetReady() {
+			t.Fatalf("deploy failed: %q", r.GetError())
+		}
+		got := calls()
+		if live := callAt(got, stackLiveUp, " up -d"); live < 0 || callAt(got[live:], stackStandInUp, " down") >= 0 {
+			t.Fatalf("want the live stack replaced and the stand-in still there; got:\n%s", strings.Join(got, "\n"))
+		}
+		if !standInLeaves("/deplo-shop_next-web_next-1") {
+			t.Fatal("a stand-in on its way out still counts as a copy of the app")
+		}
+		go func() {
+			defer close(locked)
+			defer s.lockStack("shop")()
+			if _, err := os.Stat(s.stackPath("shop" + standInSuffix)); !os.IsNotExist(err) {
+				t.Errorf("a stop, a delete or the next deploy got the stack before its stand-in was gone: %v", err)
+			}
+		}()
+		time.Sleep(50 * time.Millisecond)
+	})
+	<-locked
+	got := calls()
+	if callAt(got[callAt(got, stackLiveUp, " up -d"):], stackStandInUp, " down") < 0 {
+		t.Fatalf("the stand-in was left running:\n%s", strings.Join(got, "\n"))
+	}
+	if standInLeaves("deplo-shop_next-web_next-1") {
+		t.Fatal("the next deploy's stand-in would be hidden")
+	}
+}
+
+func TestStandInFinish_aFailedSwapTakesTheStandInDownFirst(t *testing.T) {
+	live := liveCopies()
+	live[0].health = "starting"
+	calls := stackDocker(t, append(live, standInCopies("healthy")...), "")
+	atResult(t, New(t.TempDir(), t.TempDir(), "/", ""), func(r *pb.DeployResult) {
+		got := calls()
+		up := callAt(got, stackLiveUp, " up -d")
+		if r.GetReady() || up < 0 {
+			t.Fatalf("want a live stack that was replaced and never got ready, got ready=%v:\n%s", r.GetReady(), strings.Join(got, "\n"))
+		}
+		if callAt(got[up:], stackStandInUp, " down") < 0 {
+			t.Fatalf("the stand-in outlived a failed deploy:\n%s", strings.Join(got, "\n"))
+		}
+	})
+}
+
+func TestStandInLeaves_onlyTheDeployThatEnded(t *testing.T) {
+	leavingStandIns.Store("shop", true)
+	defer leavingStandIns.Delete("shop")
+	for name, want := range map[string]bool{
+		"deplo-shop_next": true, "/deplo-shop_next-web_next-2": true,
+		"deplo-shop-web-1": false, "deplo-shop-web_next-1": false, "deplo-blog_next": false, "deplo-shop_nextcloud-1": false,
+	} {
+		if got := standInLeaves(name); got != want {
+			t.Errorf("standInLeaves(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

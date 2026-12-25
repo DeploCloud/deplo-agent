@@ -102,6 +102,9 @@ func listProjectContainers(ctx context.Context, projectID string) ([]containerRo
 		if err := json.Unmarshal([]byte(line), &raw); err != nil {
 			continue
 		}
+		if standInLeaves(raw.Names) {
+			continue
+		}
 		rows = append(rows, containerRow{Name: raw.Names, Image: raw.Image, State: raw.State})
 	}
 	return rows, nil
