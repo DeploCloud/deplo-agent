@@ -34,9 +34,8 @@ func (r connRow) pb() *pb.ConnectionRow {
 		DestinationPort: r.DPort, EgressIp: r.Egress, Network: r.Net, Container: r.Ctr, AppId: r.App, Slug: r.Slug, TeamId: r.Team}
 }
 
-func (r connRow) matches(req *pb.ReadServerLogRequest) bool {
-	ip, port := req.GetMatchIp(), req.GetMatchPort()
-	return (ip == "" || r.Egress == ip || r.Src == ip) && (port == 0 || r.DPort == port)
+func (r connRow) matches(ip netip.Addr, port int32) bool {
+	return (!ip.IsValid() || sameAddr(r.Egress, ip) || sameAddr(r.Src, ip)) && (port == 0 || r.DPort == port)
 }
 
 var protoNames = map[uint8]string{1: "icmp", 6: "tcp", 17: "udp", 58: "ipv6-icmp", 132: "sctp"}

@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
@@ -225,5 +228,36 @@ func TestServerLogReadsStopOnCancel(t *testing.T) {
 	}
 	if _, err := s.ReadAccessLog(ctx, &pb.ReadServerLogRequest{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("access: %v", err)
+	}
+}
+
+func TestServerLogMatchIPComparesAddresses(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections",
+		connRow{T: filterT0, Src: "172.18.0.2", Egress: "2001:db8::12"},
+		connRow{T: filterT0 + 1, Src: "172.18.0.3", Egress: "10.77.0.12"})
+	writeDay(t, s, "access", accessRow{T: filterT0, Client: "2001:db8::7"}, accessRow{T: filterT0 + 1, Client: "198.51.100.7"})
+	if got := connTimes(t, s, &pb.ReadServerLogRequest{MatchIp: "2001:DB8:0:0::12"}); !slices.Equal(got, []int64{0}) {
+		t.Errorf("long IPv6: rows %v", got)
+	}
+	if got := connTimes(t, s, &pb.ReadServerLogRequest{MatchIp: "::ffff:10.77.0.12"}); !slices.Equal(got, []int64{1}) {
+		t.Errorf("mapped IPv4: rows %v", got)
+	}
+	res, err := s.ReadAccessLog(t.Context(), &pb.ReadServerLogRequest{MatchIp: "2001:0db8::0007"})
+	if err != nil || len(res.Rows) != 1 || res.Rows[0].UnixMs != filterT0 {
+		t.Errorf("access long IPv6: %v, %v", res.GetRows(), err)
+	}
+}
+
+func TestServerLogMatchIPRefusesAMalformedAddress(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	writeDay(t, s, "connections", connRow{T: filterT0, Src: "172.18.0.2"})
+	writeDay(t, s, "access", accessRow{T: filterT0, Client: "198.51.100.7"})
+	req := &pb.ReadServerLogRequest{MatchIp: "198.51.100"}
+	if _, err := s.ReadConnectionLog(t.Context(), req); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("connections: %v", err)
+	}
+	if _, err := s.ReadAccessLog(t.Context(), req); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("access: %v", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net/netip"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -172,11 +173,31 @@ func filteredTime[R any](req *pb.ReadServerLogRequest, match func(R) bool) func(
 	}
 }
 
+// matchAddr is match_ip, unmapped; the zero Addr when it is empty.
+func matchAddr(req *pb.ReadServerLogRequest) (netip.Addr, error) {
+	if req.GetMatchIp() == "" {
+		return netip.Addr{}, nil
+	}
+	a, err := netip.ParseAddr(req.GetMatchIp())
+	if err != nil {
+		return a, status.Errorf(codes.InvalidArgument, "match_ip %q is not an IP address", req.GetMatchIp())
+	}
+	return a.Unmap(), nil
+}
+
+func sameAddr(raw string, a netip.Addr) bool {
+	b, err := netip.ParseAddr(raw)
+	return err == nil && b.Unmap() == a
+}
+
 func (s *Service) ReadConnectionLog(ctx context.Context, req *pb.ReadServerLogRequest) (*pb.ReadConnectionLogResponse, error) {
+	ip, err := matchAddr(req)
+	if err != nil {
+		return nil, err
+	}
 	l := s.serverLogs()
 	out := &pb.ReadConnectionLogResponse{}
-	match := func(r connRow) bool { return r.matches(req) }
-	var err error
+	match := func(r connRow) bool { return r.matches(ip, req.GetMatchPort()) }
 	out.NextCursor, out.Gap, err = l.conns.read(ctx, req.GetCursor(), req.GetSinceUnixMs(), req.GetUntilUnixMs(),
 		scanBudget(req), readLimit(req.GetLimit()), filteredTime(req, match),
 		func(raw []byte) {
@@ -195,10 +216,13 @@ func (s *Service) ReadConnectionLog(ctx context.Context, req *pb.ReadServerLogRe
 }
 
 func (s *Service) ReadAccessLog(ctx context.Context, req *pb.ReadServerLogRequest) (*pb.ReadAccessLogResponse, error) {
+	ip, err := matchAddr(req)
+	if err != nil {
+		return nil, err
+	}
 	l := s.serverLogs()
 	out := &pb.ReadAccessLogResponse{}
-	match := func(r accessRow) bool { return r.matches(req) }
-	var err error
+	match := func(r accessRow) bool { return r.matches(ip, req.GetMatchHost()) }
 	out.NextCursor, out.Gap, err = l.access.read(ctx, req.GetCursor(), req.GetSinceUnixMs(), req.GetUntilUnixMs(),
 		scanBudget(req), readLimit(req.GetLimit()), filteredTime(req, match),
 		func(raw []byte) {

@@ -32,7 +32,7 @@ message ReadServerLogRequest {
   int32 limit = 3;
   // The newest row wanted, inclusive; 0 means no upper bound.
   int64 until_unix_ms = 4;
-  // Exact address: egress_ip or source_ip of a connection, client_ip of a request. IPv6 in canonical form.
+  // The same address in any notation: egress_ip or source_ip of a connection, client_ip of a request.
   string match_ip = 5;
   // Requests only: the host, whole, in any case.
   string match_host = 6;
