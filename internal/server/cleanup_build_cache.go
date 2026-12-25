@@ -47,7 +47,7 @@ func cleanBuildCache(ctx context.Context, p cleanupParams) *pb.CleanupScopeResul
 const staleBuildDirAfter = 2 * time.Hour
 
 // Never evict cache a build running right now may still be reaching for.
-const buildCacheCeilingMinHours = 1
+const buildCacheCeilingMinAge = time.Hour
 
 var staleBuildDirPrefixes = []string{"deplo-git-", "deplo-build-", "deplo-dockercfg-"}
 
@@ -182,14 +182,14 @@ func enforceBuildCacheCeiling(ctx context.Context, p cleanupParams, r *pb.Cleanu
 	if err != nil {
 		return
 	}
-	hours, over := ceilingEvictionHours(records, ceiling, time.Now())
+	age, over := ceilingEvictionAge(records, ceiling, time.Now())
 	if !over {
 		return
 	}
 	cctx, cancel := context.WithTimeout(ctx, cleanupBuilderPruneTimeout)
 	defer cancel()
 	res, err := removeObject(cctx, "builder", "prune", "--force", "--all",
-		"--filter", "until="+strconv.Itoa(hours)+"h")
+		"--filter", "until="+age.String())
 	if err != nil {
 		addScopeError(r, "build-cache ceiling: "+err.Error())
 		return
@@ -209,9 +209,9 @@ func enforceBuildCacheCeiling(ctx context.Context, p cleanupParams, r *pb.Cleanu
 	}
 }
 
-// ceilingEvictionHours is the `until=` age that frees enough of the OLDEST
-// cache to land under the ceiling. over is false when nothing has to go.
-func ceilingEvictionHours(records []buildCacheRecord, ceiling int64, now time.Time) (hours int, over bool) {
+// ceilingEvictionAge is the `until=` age that frees enough of the OLDEST cache to land under the ceiling, to the
+// minute: rounded to the hour it drops every build of a busy hour. over is false when nothing has to go.
+func ceilingEvictionAge(records []buildCacheRecord, ceiling int64, now time.Time) (age time.Duration, over bool) {
 	type aged struct {
 		age  time.Duration
 		size int64
@@ -240,8 +240,8 @@ func ceilingEvictionHours(records []buildCacheRecord, ceiling int64, now time.Ti
 	for _, a := range dated {
 		freed += a.size
 		if freed >= need {
-			return max(int(a.age.Hours()), buildCacheCeilingMinHours), true
+			return max(a.age.Truncate(time.Minute), buildCacheCeilingMinAge), true
 		}
 	}
-	return buildCacheCeilingMinHours, true
+	return buildCacheCeilingMinAge, true
 }

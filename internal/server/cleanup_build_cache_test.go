@@ -30,20 +30,34 @@ func TestCeilingEvictsOldestUntilUnderTheLimit(t *testing.T) {
 		cacheRec("7.14GB", time.Hour, now),
 	}
 
-	hours, over := ceilingEvictionHours(records, 25*gb, now)
+	age, over := ceilingEvictionAge(records, 25*gb, now)
 	if !over {
 		t.Fatal("a 37.14 GB cache under a 25 GB ceiling has to evict")
 	}
-	if hours != 50 {
-		t.Fatalf("until=%dh; want 50h - the two oldest records cover the 12.14 GB overflow", hours)
+	if age != 50*time.Hour {
+		t.Fatalf("until=%s; want 50h - the two oldest records cover the 12.14 GB overflow", age)
+	}
+}
+
+// Every build of a busy hour is one to two hours old: the oldest one makes room, the others stay for their next deploy.
+func TestCeilingSparesTheYoungerBuildsOfTheSameHour(t *testing.T) {
+	now := time.Now()
+	records := []buildCacheRecord{
+		cacheRec("3GB", 70*time.Minute, now),
+		cacheRec("3GB", 115*time.Minute+30*time.Second, now),
+		cacheRec("3GB", 90*time.Minute, now),
+	}
+	age, over := ceilingEvictionAge(records, int64(8e9), now)
+	if !over || age != 115*time.Minute {
+		t.Fatalf("until=%s over=%v; want 1h55m, which only the oldest build is past", age, over)
 	}
 }
 
 func TestCeilingLeavesACacheUnderTheLimitAlone(t *testing.T) {
 	now := time.Now()
 	records := []buildCacheRecord{cacheRec("5GB", 400*time.Hour, now)}
-	if hours, over := ceilingEvictionHours(records, int64(10e9), now); over {
-		t.Fatalf("pruned (until=%dh) a cache already under the ceiling", hours)
+	if age, over := ceilingEvictionAge(records, int64(10e9), now); over {
+		t.Fatalf("pruned (until=%s) a cache already under the ceiling", age)
 	}
 }
 
@@ -51,9 +65,9 @@ func TestCeilingLeavesACacheUnderTheLimitAlone(t *testing.T) {
 func TestCeilingFloorsTheAgeAtOneHour(t *testing.T) {
 	now := time.Now()
 	records := []buildCacheRecord{cacheRec("20GB", 20*time.Minute, now)}
-	hours, over := ceilingEvictionHours(records, int64(1e9), now)
-	if !over || hours != buildCacheCeilingMinHours {
-		t.Fatalf("until=%dh over=%v; want %dh", hours, over, buildCacheCeilingMinHours)
+	age, over := ceilingEvictionAge(records, int64(1e9), now)
+	if !over || age != buildCacheCeilingMinAge {
+		t.Fatalf("until=%s over=%v; want %s", age, over, buildCacheCeilingMinAge)
 	}
 }
 
@@ -61,14 +75,14 @@ func TestCeilingFloorsTheAgeAtOneHour(t *testing.T) {
 func TestCeilingFiresOnRecordsWithNoUsableDate(t *testing.T) {
 	now := time.Now()
 	records := []buildCacheRecord{{ID: "x", Size: "30GB", CreatedAt: "not a date"}}
-	hours, over := ceilingEvictionHours(records, int64(1e9), now)
-	if !over || hours != buildCacheCeilingMinHours {
-		t.Fatalf("until=%dh over=%v; want %dh", hours, over, buildCacheCeilingMinHours)
+	age, over := ceilingEvictionAge(records, int64(1e9), now)
+	if !over || age != buildCacheCeilingMinAge {
+		t.Fatalf("until=%s over=%v; want %s", age, over, buildCacheCeilingMinAge)
 	}
 }
 
 func TestCeilingIgnoresAnEmptyCache(t *testing.T) {
-	if _, over := ceilingEvictionHours(nil, int64(1e9), time.Now()); over {
+	if _, over := ceilingEvictionAge(nil, int64(1e9), time.Now()); over {
 		t.Fatal("an empty cache has nothing to evict")
 	}
 }
