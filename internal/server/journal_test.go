@@ -99,13 +99,6 @@ func TestJournal_goesOnAfterAWriteTheDiskRefused(t *testing.T) {
 	j := newJournal(t.TempDir())
 	now := time.Now().UTC()
 	add := func(v string) { _ = j.add(now, testRow{T: now.UnixMilli(), V: v}) }
-	kept := func() time.Time {
-		st, err := os.Stat(filepath.Join(j.dir, keptFile))
-		if err != nil {
-			return time.Time{}
-		}
-		return st.ModTime()
-	}
 	add("before")
 	j.flush()
 	// A file open for reading refuses every write, as a full disk does.
@@ -119,8 +112,8 @@ func TestJournal_goesOnAfterAWriteTheDiskRefused(t *testing.T) {
 	add("lost too")
 	j.flush()
 	j.mark(now)
-	if j.refused() != 2 || !kept().IsZero() {
-		t.Fatalf("%d refused, want 2; marked %v, want never", j.refused(), kept())
+	if j.refused() != 2 || len(j.spans()) != 0 {
+		t.Fatalf("%d refused, want 2; marked %v, want never", j.refused(), j.spans())
 	}
 	add("after")
 	j.flush()
@@ -128,7 +121,7 @@ func TestJournal_goesOnAfterAWriteTheDiskRefused(t *testing.T) {
 		t.Fatalf("rows %q", got)
 	}
 	j.mark(now)
-	if kept().IsZero() {
+	if len(j.spans()) == 0 {
 		t.Fatal("not marked once it writes again")
 	}
 }

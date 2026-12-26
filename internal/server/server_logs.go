@@ -38,6 +38,7 @@ type serverLogs struct {
 	access *journal
 	// The running producers, by log.
 	stop map[string]context.CancelFunc
+	// lost: connections the log never got, until the next mark counts them in.
 	lost atomic.Int64
 	once sync.Once
 }
@@ -233,8 +234,9 @@ func (s *Service) ReadConnectionLog(ctx context.Context, req *pb.ReadServerLogRe
 	if err != nil {
 		return nil, err
 	}
-	out.Gap = out.Gap || l.conns.stoppedBefore(req.GetUntilUnixMs())
-	out.Lost = l.lost.Load() + l.conns.refused()
+	out.Gap = out.Gap || l.conns.unkept(req.GetSinceUnixMs(), req.GetUntilUnixMs())
+	l.conns.lose(time.Now(), l.lost.Swap(0))
+	out.Lost = l.conns.lost(req.GetSinceUnixMs(), req.GetUntilUnixMs())
 	out.Trimmed = l.conns.trimmed()
 	return out, nil
 }
@@ -258,8 +260,8 @@ func (s *Service) ReadAccessLog(ctx context.Context, req *pb.ReadServerLogReques
 	if err != nil {
 		return nil, err
 	}
-	out.Gap = out.Gap || l.access.stoppedBefore(req.GetUntilUnixMs())
-	out.Lost = l.access.refused()
+	out.Gap = out.Gap || l.access.unkept(req.GetSinceUnixMs(), req.GetUntilUnixMs())
+	out.Lost = l.access.lost(req.GetSinceUnixMs(), req.GetUntilUnixMs())
 	out.Trimmed = l.access.trimmed()
 	return out, nil
 }

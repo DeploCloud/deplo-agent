@@ -427,7 +427,10 @@ func TestServerLogThatStoppedBeforeTheEndIsAGap(t *testing.T) {
 				t.Fatal(err)
 			}
 			if c.kept > 0 {
-				newJournal(dir).mark(now.Add(-c.kept))
+				kept := keptLog{Spans: [][2]int64{{at.UnixMilli(), now.Add(-c.kept).UnixMilli()}}}
+				if err := saveJSON(filepath.Join(dir, keptFile), kept); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		conns, err := s.ReadConnectionLog(t.Context(), req)

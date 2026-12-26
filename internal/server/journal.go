@@ -42,17 +42,13 @@ type journal struct {
 	filed func([]byte) (int64, bool)
 	// failed: the last write did not reach the disk.
 	failed bool
+	// kept is keptFile's, read on first use; unsaved: Lost grew since saved, when it was last written.
+	kept    *keptLog
+	unsaved bool
+	saved   time.Time
 }
 
 const journalExt = ".jsonl"
-
-// keptFile's time is when the log was last being kept, rows or not: it tells a quiet log from one that stopped.
-const keptFile = "kept"
-
-const (
-	keptEvery = time.Minute
-	keptSlack = 3 * time.Minute
-)
 
 const roomEvery = 5 * time.Second
 
@@ -82,10 +78,10 @@ func (j *journal) add(at time.Time, row any) error {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	day := at.UTC().Format("20060102")
+	day := at.UTC().Format(dayLayout)
 	if day != j.day || j.f == nil {
 		if err := j.openLocked(day); err != nil {
-			j.dropped++
+			j.loseLocked(day, 1)
 			j.failed = true
 			return err
 		}
@@ -128,59 +124,22 @@ func (j *journal) writeLocked() error {
 	return err
 }
 
-// mark notes that the log is being kept now, on disk once a minute.
-func (j *journal) mark(now time.Time) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.failed {
-		// Not kept now; the next mark tries the disk itself, for a log with no row to try it.
-		j.failed = false
-		return
+// lastRow is when the newest day was last written; zero with no day.
+func (j *journal) lastRow() time.Time {
+	days := j.days()
+	if len(days) == 0 {
+		return time.Time{}
 	}
-	if now.Sub(j.marked) < keptEvery {
-		return
-	}
-	path := filepath.Join(j.dir, keptFile)
-	if os.MkdirAll(j.dir, 0o700) == nil && os.WriteFile(path, nil, 0o600) == nil && os.Chtimes(path, now, now) == nil {
-		j.marked = now
-	}
-}
-
-// lastKept is the last mark, or the newest day's last row in a log from before there was one; zero with neither.
-func (j *journal) lastKept() time.Time {
-	name := keptFile
-	if _, err := os.Stat(filepath.Join(j.dir, keptFile)); err != nil {
-		days := j.days()
-		if len(days) == 0 {
-			return time.Time{}
-		}
-		name = days[len(days)-1] + journalExt
-	}
-	st, err := os.Stat(filepath.Join(j.dir, name))
+	st, err := os.Stat(filepath.Join(j.dir, days[len(days)-1]+journalExt))
 	if err != nil {
 		return time.Time{}
 	}
 	return st.ModTime()
 }
 
-// stoppedBefore: until is past the last time the log was kept, so rows up to it may never have been written.
-func (j *journal) stoppedBefore(until int64) bool {
-	end := time.Now()
-	if t := time.UnixMilli(until); t.Before(end) {
-		end = t
-	}
-	last := j.lastKept()
-	return until != 0 && !last.IsZero() && end.Sub(last) > keptSlack
-}
-
-func (j *journal) refused() int64 {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.dropped
-}
-
 func (j *journal) openLocked(day string) error {
 	j.closeLocked()
+	j.foldLocked()
 	if err := os.MkdirAll(j.dir, 0o700); err != nil {
 		return err
 	}
@@ -246,7 +205,7 @@ func (j *journal) prune(now time.Time) {
 }
 
 func (j *journal) oldestKept(now time.Time) string {
-	return now.UTC().AddDate(0, 0, -j.keepDays+1).Format("20060102")
+	return now.UTC().AddDate(0, 0, -j.keepDays+1).Format(dayLayout)
 }
 
 // trimmed: a day that would still be kept went for the ceiling.
@@ -259,7 +218,10 @@ func (j *journal) trimmed() bool {
 
 func (j *journal) pruneLocked(now time.Time) {
 	oldest := j.oldestKept(now)
-	today := now.UTC().Format("20060102")
+	if from, err := time.Parse(dayLayout, oldest); err == nil {
+		j.keptLocked().forget(from)
+	}
+	today := now.UTC().Format(dayLayout)
 	var total int64
 	sizes := map[string]int64{}
 	days := j.days()
@@ -277,19 +239,24 @@ func (j *journal) pruneLocked(now time.Time) {
 			total -= sizes[d]
 			if d >= oldest {
 				_ = os.WriteFile(filepath.Join(j.dir, trimmedFile), []byte(d), 0o600)
+				if day, err := time.Parse(dayLayout, d); err == nil {
+					j.keptLocked().forget(day.AddDate(0, 0, 1))
+					j.unsaved = true
+				}
 			}
 		}
 	}
 }
 
 // read sends rows from the cursor, or from since, to each until limit; at is a row's time. gap: rows the cursor
-// pointed at are gone, or since is before the oldest day or there is none. end: every row up to until was read,
+// pointed at are gone or, in a log that never noted when it was kept, since is before the oldest day. end: every row up to until was read,
 // never without it. budget stops after that many rows scanned; 0 means none.
 func (j *journal) read(ctx context.Context, cursor string, since, until int64, budget, limit int, at func([]byte) (int64, bool), each func([]byte)) (next string, gap, end bool, err error) {
 	j.flush()
 	days := j.days()
+	unnoted := len(j.spans()) == 0
 	if len(days) == 0 {
-		return cursor, cursor != "" || since > 0, until != 0, nil
+		return cursor, cursor != "" || (since > 0 && unnoted), until != 0, nil
 	}
 	start, off := "", int64(0)
 	if d, o, ok := strings.Cut(cursor, ":"); ok && len(d) == 8 {
@@ -304,13 +271,13 @@ func (j *journal) read(ctx context.Context, cursor string, since, until int64, b
 			return cursor, false, until != 0, nil
 		}
 	} else if since > 0 {
-		start = time.UnixMilli(since).UTC().Format("20060102")
-		gap = start < days[0]
+		start = time.UnixMilli(since).UTC().Format(dayLayout)
+		gap = unnoted && start < days[0]
 		off = j.seek(start, since-seekSlack)
 	}
 	last := ""
 	if until != 0 {
-		last = time.UnixMilli(until).UTC().Format("20060102")
+		last = time.UnixMilli(until).UTC().Format(dayLayout)
 	}
 	if budget <= 0 {
 		budget = math.MaxInt

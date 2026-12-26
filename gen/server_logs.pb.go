@@ -279,10 +279,10 @@ type ReadConnectionLogResponse struct {
 	Rows  []*ConnectionRow       `protobuf:"bytes,1,rep,name=rows,proto3" json:"rows,omitempty"`
 	// Ask again from here; the same cursor when nothing is new.
 	NextCursor string `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
-	// Part of what was asked is not in the log: it does not reach back to the cursor or to since_unix_ms, or it stopped
-	// being kept before until_unix_ms.
+	// Part of what was asked is not in the log: it does not reach back to the cursor, or it was not
+	// being kept for a part of since_unix_ms to until_unix_ms.
 	Gap bool `protobuf:"varint,3,opt,name=gap,proto3" json:"gap,omitempty"`
-	// Connections not kept since the agent started: too fast to read, or past the day's ceiling.
+	// Connections of the days asked for that were not kept: too fast to read, past the day's ceiling, or refused by the disk.
 	Lost int64 `protobuf:"varint,4,opt,name=lost,proto3" json:"lost,omitempty"`
 	// Every row up to until_unix_ms was read: stop paging. Never set without until_unix_ms.
 	WindowEnd bool `protobuf:"varint,5,opt,name=window_end,json=windowEnd,proto3" json:"window_end,omitempty"`
@@ -505,7 +505,7 @@ type ReadAccessLogResponse struct {
 	NextCursor string                 `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
 	Gap        bool                   `protobuf:"varint,3,opt,name=gap,proto3" json:"gap,omitempty"`
 	WindowEnd  bool                   `protobuf:"varint,4,opt,name=window_end,json=windowEnd,proto3" json:"window_end,omitempty"`
-	// Requests not kept since the agent started: past the day's ceiling.
+	// Requests of the days asked for that were not kept: past the day's ceiling, or refused by the disk.
 	Lost          int64 `protobuf:"varint,5,opt,name=lost,proto3" json:"lost,omitempty"`
 	Trimmed       bool  `protobuf:"varint,6,opt,name=trimmed,proto3" json:"trimmed,omitempty"`
 	unknownFields protoimpl.UnknownFields

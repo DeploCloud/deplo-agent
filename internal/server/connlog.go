@@ -139,6 +139,7 @@ func (l *serverLogs) keepConnections(ctx context.Context, flows <-chan seenFlow)
 			if !ok {
 				file(true)
 				l.conns.flush()
+				l.markConnections()
 				return
 			}
 			held = append(held, f)
@@ -162,9 +163,15 @@ func (l *serverLogs) keepConnections(ctx context.Context, flows <-chan seenFlow)
 			want = want || (len(held) > 0 && time.Since(lastRead) > connReread)
 			file(false)
 			l.conns.flush()
-			l.conns.mark(time.Now())
+			l.markConnections()
 		}
 	}
+}
+
+func (l *serverLogs) markConnections() {
+	now := time.Now()
+	l.conns.lose(now, l.lost.Swap(0))
+	l.conns.mark(now)
 }
 
 type netChange struct {
