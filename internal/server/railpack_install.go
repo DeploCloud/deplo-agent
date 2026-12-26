@@ -142,12 +142,18 @@ func installTarBinary(ctx context.Context, url, binary, dest, wantSHA256 string)
 			return err
 		}
 		tmp := f.Name()
-		if _, err := io.Copy(f, io.LimitReader(tr, 256<<20)); err != nil {
-			f.Close()
+		_, err = io.Copy(f, io.LimitReader(tr, 256<<20))
+		if err == nil {
+			// Synced: an empty one left by a power cut would pass for installed, and fail every build.
+			err = f.Sync()
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
 			_ = os.Remove(tmp)
 			return fmt.Errorf("extract %s: %w", binary, err)
 		}
-		f.Close()
 		if err := os.Chmod(tmp, 0o755); err != nil {
 			_ = os.Remove(tmp)
 			return err
