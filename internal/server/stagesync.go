@@ -66,7 +66,8 @@ const stageWaitFor = 15 * time.Minute
 // time (30 s by default): a pass looks this far back before the one it follows.
 const ctimeLag = 40 * time.Second
 
-// The passes made while the App still runs stop once one is this quick: the pause then lasts about as long.
+// The passes made while the App still runs stop once one is this quick, the pause then lasts about as long, or once
+// one had over half as much to write as the one before: the App writes as fast as it is copied.
 const (
 	livePasses   = 3
 	liveQuick    = 500 * time.Millisecond
@@ -77,8 +78,7 @@ const (
 
 // stageSyncWhenTold is `stage-sync --wait <ctl> <since> <from> <to>...`: the pass an App is paused for, started before
 // the pause. It first catches up with the running App and keeps in memory what it saw, so the last pass reads only
-// the volume. It says how long its last one took in <ctl>/.ready, waits for <ctl>/.go, and writes "files bytes ns" to
-// <ctl>/.done.
+// the volume. It says it is ready in <ctl>/.ready, waits for <ctl>/.go, and writes "files bytes ns" to <ctl>/.done.
 func stageSyncWhenTold(ctl string, since int64, pairs []string, stderr io.Writer) int {
 	s := &syncer{since: time.Unix(0, since), gentle: true, seen: map[string]stamp{}, sums: map[string][]uint64{}, seed: maphash.MakeSeed()}
 	pass := func() (took time.Duration, err error) {
@@ -90,19 +90,19 @@ func stageSyncWhenTold(ctl string, since int64, pairs []string, stderr io.Writer
 		s.since = start.Add(-ctimeLag)
 		return time.Since(start), err
 	}
-	var live time.Duration
-	for i := 0; i < livePasses; i++ {
-		var err error
-		if live, err = pass(); err != nil {
+	for i, before := 0, int64(0); i < livePasses; i++ {
+		live, err := pass()
+		if err != nil {
 			fmt.Fprintln(stderr, "stage-sync:", err)
 			return 1
 		}
-		if live < liveQuick {
+		if live < liveQuick || i > 0 && s.bytes > before/2 {
 			break
 		}
+		before = s.bytes
 	}
 	s.gentle = false
-	if err := renameInto(filepath.Join(ctl, ".ready"), strconv.FormatInt(live.Nanoseconds(), 10)); err != nil {
+	if err := renameInto(filepath.Join(ctl, ".ready"), "ready"); err != nil {
 		fmt.Fprintln(stderr, "stage-sync:", err)
 		return 1
 	}
@@ -255,7 +255,7 @@ func (s *syncer) entry(sp, dp string) error {
 		}
 		n := si.Size()
 		if big {
-			n, err = s.copyChanged(sp, dp)
+			n, err = s.copyChanged(sp, dp, n)
 		} else {
 			delete(s.sums, sp)
 			err = copyRegular(sp, dp, s.gentle)
@@ -329,8 +329,10 @@ func (s *syncer) sumFile(dp string) ([]uint64, error) {
 }
 
 // copyChanged writes to dp only the steps of sp it does not hold yet, and says how many bytes that was: a database
-// that changed a page is not copied whole while its App is paused.
-func (s *syncer) copyChanged(sp, dp string) (written int64, err error) {
+// that changed a page is not copied whole while its App is paused. With the App paused it gives up as soon as size
+// bytes would clearly outlast holdLongest: no long pause for nothing.
+func (s *syncer) copyChanged(sp, dp string, size int64) (written int64, err error) {
+	start := time.Now()
 	sums := s.sums[sp]
 	// Known again only once the whole file went through.
 	delete(s.sums, sp)
@@ -377,6 +379,9 @@ func (s *syncer) copyChanged(sp, dp string) (written int64, err error) {
 				}
 			}
 			off += int64(n)
+			if took := time.Since(start); !s.gentle && took > holdLongest/6 && took.Seconds()*float64(size) > holdLongest.Seconds()*float64(off) {
+				return written, fmt.Errorf("only %s of a %s file was read in %s", humanBytes(off), humanBytes(size), took.Round(time.Millisecond))
+			}
 		}
 		if rerr == io.EOF {
 			break

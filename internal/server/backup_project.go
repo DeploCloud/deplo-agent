@@ -98,8 +98,7 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 	// c44: fise was paused 4.1 s and lab-kit-a 21.5 s for a whole copy. Past its budget the App runs again, and the
 	// copy made while it was paused is no backup.
 	budget := holdBudget
-	// Twice too slow beside the running App is too slow with it paused: no long pause for nothing.
-	if why == "" && (copier == nil || copier.live < 2*holdLongest) {
+	if why == "" {
 		budget = holdLongest
 	}
 	heldCtx, cancelHeld := context.WithCancel(ctx)
@@ -155,6 +154,9 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 			return overBudget()
 		} else if err != nil {
 			why = "copying the data on the server's own disk failed: " + err.Error()
+			if time.Since(hold.start) >= holdBudget {
+				return overBudget()
+			}
 			// What is left is a whole copy, which holdBudget bounds.
 			budget = holdBudget
 			watchdog.Reset(budget - time.Since(hold.start))

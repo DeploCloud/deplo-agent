@@ -658,18 +658,6 @@ func TestVolumeBackup_aSecondCopyPastTheShortBudgetIsStillABackup(t *testing.T) 
 	}
 }
 
-// A pass that took minutes beside the running App would not fit the long budget either: the App is not paused for it.
-func TestVolumeBackup_aHopelessPassGetsOnlyTheShortBudget(t *testing.T) {
-	shortHold(t)
-	dockerOnPath(t, strings.Replace(stagingDockerTold("sleep 3"), `touch "$st/.ready"`, `printf 60000000000 > "$st/.r"; mv "$st/.r" "$st/.ready"`, 1))
-	stagedFree(t, 10<<30, 20<<30)
-	e := &bkEmitter{send: func(ev *pb.BackupEvent) error { return nil }}
-	err := (&Service{dataBase: t.TempDir()}).writeProjectArchive(context.Background(), &pb.ProjectDescriptor{Slug: "agent-test-web", VolumeNames: []string{"deplo-agent-test-web-data"}}, tar.NewWriter(io.Discard), e, false)
-	if err == nil || !strings.Contains(err.Error(), "within 300ms of pausing it") || e.held >= holdLongest {
-		t.Fatalf("paused %v: %v", e.held, err)
-	}
-}
-
 // A pass whose process dies does not keep the App paused for the rest of the long budget.
 func TestVolumeBackup_aPassThatDiesFreesTheApp(t *testing.T) {
 	shortHold(t)
@@ -679,7 +667,7 @@ func TestVolumeBackup_aPassThatDiesFreesTheApp(t *testing.T) {
 	stagedFree(t, 10<<30, 20<<30)
 	e := &bkEmitter{send: func(ev *pb.BackupEvent) error { return nil }}
 	err := (&Service{dataBase: t.TempDir()}).writeProjectArchive(context.Background(), &pb.ProjectDescriptor{Slug: "agent-test-web", VolumeNames: []string{"deplo-agent-test-web-data"}}, tar.NewWriter(io.Discard), e, false)
-	if err == nil || !strings.Contains(err.Error(), "within 300ms of pausing it") || !strings.Contains(err.Error(), "stopped before its end") {
+	if err == nil || !strings.Contains(err.Error(), "of pausing it") || !strings.Contains(err.Error(), "stopped before its end") {
 		t.Fatalf("want the whole copy refused at its own budget, with why: %v", err)
 	}
 	if e.held > 3*time.Second {
@@ -737,5 +725,21 @@ func TestVolumeBackup_aTarErrorFailsTheBackup(t *testing.T) {
 	s := &Service{dataBase: t.TempDir()}
 	if err, _ := archiveWith(t, s); err == nil || !strings.Contains(err.Error(), "file changed") {
 		t.Fatalf("want the tar error, got %v", err)
+	}
+}
+
+// A pass that gives up past the short budget leaves no time for a whole copy: the backup ends there and says why.
+func TestVolumeBackup_aPassThatGivesUpLateEndsTheBackup(t *testing.T) {
+	shortHold(t)
+	holdLongest = 20 * time.Second
+	argv := dockerOnPath(t, stagingDockerTold(`sleep 0.5; echo "error only 1.4 GB" > "$st/.done.tmp" && mv "$st/.done.tmp" "$st/.done"`))
+	stagedFree(t, 10<<30, 20<<30)
+	e := &bkEmitter{send: func(ev *pb.BackupEvent) error { return nil }}
+	err := (&Service{dataBase: t.TempDir()}).writeProjectArchive(context.Background(), &pb.ProjectDescriptor{Slug: "agent-test-web", VolumeNames: []string{"deplo-agent-test-web-data"}}, tar.NewWriter(io.Discard), e, false)
+	if err == nil || !strings.Contains(err.Error(), "within 20s of pausing it") || !strings.Contains(err.Error(), "only 1.4 GB") {
+		t.Fatalf("want the long budget and the reason: %v", err)
+	}
+	if got := strings.Join(argv(), "\n"); !strings.Contains(got, "unpause abc123def456") || strings.Contains(got, " tar -C ") {
+		t.Fatalf("the App runs again and nothing is archived: %q", got)
 	}
 }

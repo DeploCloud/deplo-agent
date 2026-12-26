@@ -37,8 +37,6 @@ type volumeCopier struct {
 	// ended is closed once that pass's process is gone; lower gives the copier its memory cap back.
 	ended chan struct{}
 	lower func()
-	// live is how long that pass last took beside the running App.
-	live time.Duration
 }
 
 // startCopier runs one helper that mounts every volume read-only and waits; nil when it cannot, and the copy
@@ -142,9 +140,7 @@ func (c *volumeCopier) readyPass(ctx context.Context, since time.Time) bool {
 		_, _ = dockercli.Run(ctx, copierLife, argv...)
 	}()
 	for {
-		if raw, err := os.ReadFile(filepath.Join(c.stage, ".ready")); err == nil {
-			ns, _ := strconv.ParseInt(string(raw), 10, 64)
-			c.live = time.Duration(ns)
+		if _, err := os.Stat(filepath.Join(c.stage, ".ready")); err == nil {
 			c.told = true
 			return true
 		}

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -277,5 +278,25 @@ func TestStageSync_aPassThatFollowsLeavesUntouchedEntriesAlone(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dst, "a/b/old")); string(b) != "own" {
 		t.Fatalf("an untouched entry was copied again: %q", b)
+	}
+}
+
+// 26 Dec 2026: with the App paused, a file that cannot be read in time ends the pass early, not after holdLongest.
+func TestStageSync_aFileTooSlowForThePauseGivesUp(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeAt(t, src, "app.db", string(make([]byte, bigFile)))
+	s := &syncer{gentle: true, seen: map[string]stamp{}, sums: map[string][]uint64{}, seed: maphash.MakeSeed(), since: time.Now().Add(-time.Hour)}
+	if err := s.tree(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	was := holdLongest
+	holdLongest = 6 * time.Microsecond
+	t.Cleanup(func() { holdLongest = was })
+	if err := s.tree(src, dst); err != nil {
+		t.Fatalf("beside the running App a slow pass goes on: %v", err)
+	}
+	s.gentle = false
+	if err := s.tree(src, dst); err == nil || !strings.Contains(err.Error(), "only 0.0 GB of a 0.0 GB file") {
+		t.Fatalf("want the pass to give up at its first step: %v", err)
 	}
 }
