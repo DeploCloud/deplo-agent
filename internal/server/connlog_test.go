@@ -2,11 +2,17 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/netip"
+	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DeploCloud/deplo-agent/internal/conntrack"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 func TestConnIndex_attributesAFlowOutOfAContainerOnly(t *testing.T) {
@@ -27,10 +33,11 @@ func TestConnIndex_attributesAFlowOutOfAContainerOnly(t *testing.T) {
 	}
 	t.Cleanup(func() { loadConnIndex, connHostAddrs = was, wasHost })
 	ip := netip.MustParseAddr
-	now := time.UnixMilli(1765400000000)
 	x := &connIndex{}
-	row, ok := x.row(t.Context(), conntrack.Flow{Proto: 6, Src: ip("172.18.0.2"), Dst: ip("198.51.100.7"), SrcPort: 40000, DstPort: 25,
-		ReplySrc: ip("198.51.100.7"), ReplyDst: ip("203.0.113.20")}, now)
+	x.add(readConnView(t.Context()))
+	now := time.Now()
+	row, ok, _ := x.row(seenFlow{conntrack.Flow{Proto: 6, Src: ip("172.18.0.2"), Dst: ip("198.51.100.7"), SrcPort: 40000, DstPort: 25,
+		ReplySrc: ip("198.51.100.7"), ReplyDst: ip("203.0.113.20")}, now}, false)
 	want := connRow{T: now.UnixMilli(), Proto: "tcp", Src: "172.18.0.2", SPort: 40000, Dst: "198.51.100.7", DPort: 25,
 		Egress: "203.0.113.20", Net: "deplo-env-a", Ctr: "deplo-web", App: testApp, Slug: "web", Team: testTeam}
 	if !ok || row != want {
@@ -48,9 +55,129 @@ func TestConnIndex_attributesAFlowOutOfAContainerOnly(t *testing.T) {
 		"a helper on the bridge": {Proto: 6, Src: ip("172.17.0.5"), Dst: ip("198.51.100.7"), DstPort: 443},
 		"to broadcast":           {Proto: 17, Src: ip("172.18.0.2"), Dst: ip("255.255.255.255"), DstPort: 67},
 	} {
-		if _, ok := x.row(t.Context(), f, now); ok {
+		if _, ok, _ := x.row(seenFlow{f, now}, false); ok {
 			t.Fatalf("%s was logged", name)
 		}
+	}
+}
+
+// Docker hands a freed address to the next container: a row names who had it at that moment, or nobody.
+func TestKeepConnections_namesWhoHadTheAddressThen(t *testing.T) {
+	const ms = time.Millisecond
+	type step struct {
+		at      time.Duration
+		who     string // the address is this team's from now; "-" for nobody's
+		late    time.Duration
+		connect bool
+	}
+	for name, c := range map[string]struct {
+		steps    []step
+		readTime time.Duration
+		want     []string
+	}{
+		"the network of another team, 29 s after a read": {
+			[]step{{at: 0, who: "alpha"}, {at: 5000 * ms, connect: true}, {at: 6000 * ms, who: "-"}, {at: 6010 * ms, who: "beta"},
+				{at: 29_000 * ms, connect: true}}, 50 * ms, []string{"alpha", "beta"}},
+		"the first moments of the new one": {
+			[]step{{at: 0, who: "alpha"}, {at: 5000 * ms, connect: true}, {at: 5010 * ms, who: "-"}, {at: 5020 * ms, who: "beta"},
+				{at: 5025 * ms, connect: true}}, 50 * ms, []string{"alpha", "beta"}},
+		"an event that comes in late": {
+			[]step{{at: 0, who: "alpha"}, {at: 5000 * ms, who: "-", late: 400 * ms}, {at: 5010 * ms, who: "beta", late: 400 * ms},
+				{at: 5020 * ms, connect: true}}, 50 * ms, []string{"beta"}},
+		"a container that lives half a second": {
+			[]step{{at: 0, who: "-"}, {at: 5000 * ms, who: "beta"}, {at: 5200 * ms, connect: true}, {at: 5500 * ms, who: "-"}},
+			50 * ms, []string{"beta"}},
+		"changed again before Docker was read": {
+			[]step{{at: 0, who: "alpha"}, {at: 5000 * ms, who: "beta"}, {at: 5100 * ms, connect: true}, {at: 5200 * ms, who: "gamma"}},
+			300 * ms, []string{""}},
+		"Docker does not answer": {
+			[]step{{at: 0, who: "alpha"}, {at: 5000 * ms, who: "beta"}, {at: 5100 * ms, connect: true}}, time.Hour, []string{""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				wasLoad, wasHost, wasWatch := loadConnIndex, connHostAddrs, watchNetworks
+				t.Cleanup(func() { loadConnIndex, connHostAddrs, watchNetworks = wasLoad, wasHost, wasWatch })
+				ip := netip.MustParseAddr
+				var mu sync.Mutex
+				who := c.steps[0].who
+				first := true
+				connHostAddrs = func() map[netip.Addr]bool { return nil }
+				loadConnIndex = func(ctx context.Context) ([]subnet, map[netip.Addr]ctrInfo) {
+					mu.Lock()
+					now, wait := who, c.readTime
+					if first {
+						first, wait = false, ms
+					}
+					mu.Unlock()
+					sleepCtx(ctx, wait)
+					if ctx.Err() != nil {
+						return nil, nil
+					}
+					if now == "-" {
+						return []subnet{{netip.MustParsePrefix("10.9.0.0/16"), "other"}}, nil
+					}
+					return []subnet{{netip.MustParsePrefix("172.20.0.0/16"), "deplo-team-" + now}},
+						map[netip.Addr]ctrInfo{ip("172.20.0.2"): {id: now, name: now, app: now, team: now}}
+				}
+				events := make(chan netChange, 16)
+				watchNetworks = func(ctx context.Context, changes chan<- netChange) {
+					for {
+						select {
+						case e := <-events:
+							changes <- e
+						case <-ctx.Done():
+							return
+						}
+					}
+				}
+				l := (&Service{dataBase: t.TempDir()}).serverLogs()
+				flows := make(chan seenFlow, 16)
+				done := make(chan struct{})
+				go func() { defer close(done); l.keepConnections(t.Context(), flows) }()
+				start := time.Now()
+				for _, st := range c.steps[1:] {
+					time.Sleep(time.Until(start.Add(st.at)))
+					if st.connect {
+						flows <- seenFlow{conntrack.Flow{Proto: 6, Src: ip("172.20.0.2"), Dst: ip("198.51.100.7"), DstPort: 25}, time.Now()}
+						continue
+					}
+					mu.Lock()
+					who = st.who
+					mu.Unlock()
+					e := netChange{time.Now(), st.who != "-"}
+					time.AfterFunc(st.late, func() { events <- e })
+				}
+				time.Sleep(15 * time.Second)
+				close(flows)
+				<-done
+				got := []string{}
+				_, _, _, _ = l.conns.read(t.Context(), "", 0, 0, 0, 10, rowTime, func(raw []byte) {
+					var r connRow
+					_ = json.Unmarshal(raw, &r)
+					if r.App != r.Team || r.Ctr != r.Team || (r.Net != "" && r.Net != "deplo-team-"+r.Team) {
+						t.Errorf("a row of two owners: %+v", r)
+					}
+					got = append(got, r.Team)
+				})
+				if !slices.Equal(got, c.want) {
+					t.Fatalf("rows of %q, want %q", got, c.want)
+				}
+			})
+		})
+	}
+}
+
+func TestParseNetChange_putsTheEventBackWhenItHappened(t *testing.T) {
+	now := time.Now()
+	c, ok := parseNetChange(fmt.Sprintf("%d connect", now.Add(-300*time.Millisecond).UnixNano()), now)
+	if !ok || !c.joined || now.Sub(c.at) != 300*time.Millisecond {
+		t.Fatalf("got %+v, %v, %v ago", c, ok, now.Sub(c.at))
+	}
+	if c, ok := parseNetChange(fmt.Sprintf("%d destroy", now.Add(time.Hour).UnixNano()), now); !ok || c.joined || !c.at.Equal(now) {
+		t.Fatalf("an event from a clock set back: %+v, %v", c, ok)
+	}
+	if _, ok := parseNetChange("Error response from daemon", now); ok {
+		t.Fatal("an error read as a change")
 	}
 }
 
@@ -63,6 +190,29 @@ func TestSliceTeam_readsTheTeamOfACgroupParent(t *testing.T) {
 	} {
 		if got := sliceTeam(in); got != want {
 			t.Fatalf("sliceTeam(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestE2E_watchNetworksHearsDocker(t *testing.T) {
+	needsRealDocker(t)
+	name := fmt.Sprintf("deplo-agent-test-watch-%d", time.Now().UnixNano())
+	changes := make(chan netChange, 256)
+	go watchNetworks(t.Context(), changes)
+	start := time.Now()
+	for _, args := range [][]string{{"network", "create", name}, {"network", "rm", name}} {
+		if res, err := dockercli.Run(t.Context(), 20*time.Second, args...); err != nil || res.Code != 0 {
+			t.Fatalf("docker %v: %v %s", args, err, res.Stderr)
+		}
+	}
+	for range 2 {
+		select {
+		case c := <-changes:
+			if c.at.Before(start) || c.at.After(time.Now()) {
+				t.Fatalf("a change at %v, started at %v", c.at, start)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Docker's change was not heard")
 		}
 	}
 }
