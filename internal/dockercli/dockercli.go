@@ -40,7 +40,8 @@ func Run(ctx context.Context, timeout time.Duration, args ...string) (Result, er
 		return c.res, nil
 	}
 	res, err := capture(ctx, timeout, nil, false, &strings.Builder{}, &strings.Builder{}, args...)
-	if err == nil && ttl > 0 {
+	// A read that was killed says nothing about Docker, and the next caller must ask for itself.
+	if err == nil && res.Code >= 0 && ttl > 0 {
 		reads.Lock()
 		if reads.gen == gen {
 			if len(reads.at) > 1024 {
