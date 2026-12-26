@@ -21,6 +21,8 @@ type keptLog struct {
 	Spans [][2]int64 `json:"spans,omitempty"`
 	// Lost is rows by UTC day.
 	Lost map[string]int64 `json:"lost,omitempty"`
+	// Mixed is the days whose rows are out of order, the clock having jumped: read whole.
+	Mixed []string `json:"mixed,omitempty"`
 }
 
 const dayLayout = "20060102"
@@ -47,6 +49,19 @@ func (j *journal) loseLocked(day string, n int64) {
 		j.keptLocked().Lost[day] += n
 		j.unsaved = true
 	}
+}
+
+func (j *journal) mixLocked(day string) {
+	if k := j.keptLocked(); !slices.Contains(k.Mixed, day) {
+		k.Mixed = append(k.Mixed, day)
+		j.unsaved = true
+	}
+}
+
+func (j *journal) mixed(day string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Contains(j.keptLocked().Mixed, day)
 }
 
 // lose counts n rows of at's day that never reached the log.
@@ -100,6 +115,7 @@ func (k *keptLog) forget(from time.Time) {
 	for i := range k.Spans {
 		k.Spans[i][0] = max(k.Spans[i][0], ms)
 	}
+	k.Mixed = slices.DeleteFunc(k.Mixed, func(d string) bool { return d < from.UTC().Format(dayLayout) })
 	for d := range k.Lost {
 		if d < from.UTC().Format(dayLayout) {
 			delete(k.Lost, d)

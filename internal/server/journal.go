@@ -38,11 +38,13 @@ type journal struct {
 	marked time.Time
 	// inOrder: rows are filed in time order, so a read stops at the first one past until.
 	inOrder bool
-	// filed is when a row was written, which only grows along a day's file.
+	// filed is when a row was written, which only grows along a day's file, within seekSlack, unless the clock jumped:
+	// such a day is noted in kept.Mixed. high is the newest in the open file.
 	filed func([]byte) (int64, bool)
+	high  int64
 	// failed: the last write did not reach the disk.
 	failed bool
-	// kept is keptFile's, read on first use; unsaved: Lost grew since saved, when it was last written.
+	// kept is keptFile's, read on first use; unsaved: what it says beyond Spans changed since saved.
 	kept    *keptLog
 	unsaved bool
 	saved   time.Time
@@ -92,6 +94,12 @@ func (j *journal) add(at time.Time, row any) error {
 	if j.noRoom || j.size+int64(len(raw))+1 > j.maxBytes {
 		j.dropped++
 		return nil
+	}
+	if filed, ok := j.filed(raw); ok {
+		if filed < j.high-seekSlack {
+			j.mixLocked(day)
+		}
+		j.high = max(j.high, filed)
 	}
 	j.buf = append(append(j.buf, raw...), '\n')
 	j.size += int64(len(raw)) + 1
@@ -152,7 +160,7 @@ func (j *journal) openLocked(day string) error {
 		_ = f.Close()
 		return err
 	}
-	j.day, j.f, j.size = day, f, size
+	j.day, j.f, j.size, j.high = day, f, size, j.lastFiled(f, size)
 	j.pruneLocked(time.Now())
 	return nil
 }
@@ -169,6 +177,17 @@ func endLastRow(f *os.File) (int64, error) {
 	}
 	_, err = f.Write([]byte{'\n'})
 	return st.Size() + 1, err
+}
+
+// lastFiled is when the last row of f was filed; 0 with none that can be read.
+func (j *journal) lastFiled(f *os.File, size int64) int64 {
+	tail := make([]byte, min(size, 64<<10))
+	if _, err := f.ReadAt(tail, size-int64(len(tail))); err != nil {
+		return 0
+	}
+	tail = bytes.TrimSpace(tail)
+	filed, _ := j.filed(tail[bytes.LastIndexByte(tail, '\n')+1:])
+	return filed
 }
 
 func (j *journal) closeLocked() {
@@ -273,7 +292,9 @@ func (j *journal) read(ctx context.Context, cursor string, since, until int64, b
 	} else if since > 0 {
 		start = time.UnixMilli(since).UTC().Format(dayLayout)
 		gap = unnoted && start < days[0]
-		off = j.seek(start, since-seekSlack)
+		if !j.mixed(start) {
+			off = j.seek(start, since-seekSlack)
+		}
 	}
 	last := ""
 	if until != 0 {
@@ -309,6 +330,7 @@ func (j *journal) read(ctx context.Context, cursor string, since, until int64, b
 	return next, gap, until != 0 && !done, ctx.Err()
 }
 
+// seekSlack is how far out of order rows can be, in milliseconds.
 const seekSlack = 10_000
 
 // seekStep is how near a seek gets, in bytes; a var so tests can lower it.
@@ -356,7 +378,7 @@ func (j *journal) rowAfter(f *os.File, off int64) (at, filed int64, ok bool) {
 }
 
 // readDay reads the whole rows of one day from off; done once limit rows went out, or budget or ctx ran out, or at
-// past: a row after until in an inOrder journal, left unread. Elsewhere such a row is skipped.
+// past: the rows after until in an inOrder journal, left unread. Elsewhere, or once the clock jumped, they are skipped.
 func (j *journal) readDay(ctx context.Context, day string, off, since, until int64, budget *int, limit int, at func([]byte) (int64, bool), each func([]byte)) (pos int64, done, past bool) {
 	f, err := os.Open(filepath.Join(j.dir, day+journalExt))
 	if err != nil {
@@ -367,6 +389,7 @@ func (j *journal) readDay(ctx context.Context, day string, off, since, until int
 		return off, false, false
 	}
 	r := bufio.NewReaderSize(f, 64<<10)
+	inOrder, after := j.inOrder && !j.mixed(day), int64(-1)
 	n := 0
 	for n < limit {
 		if *budget == 0 || ctx.Err() != nil {
@@ -374,14 +397,20 @@ func (j *journal) readDay(ctx context.Context, day string, off, since, until int
 		}
 		line, err := r.ReadBytes('\n')
 		if err != nil {
+			if after >= 0 {
+				return after, true, true
+			}
 			// A row still being written is read next time, whole.
 			return off, false, false
 		}
 		row := bytes.TrimSpace(line)
 		t, ok := at(row)
 		if until != 0 && t > until {
-			if j.inOrder {
-				return off, true, true
+			if inOrder && after < 0 {
+				after = off
+			}
+			if inOrder && t > until+seekSlack {
+				return after, true, true
 			}
 			ok = false
 		}

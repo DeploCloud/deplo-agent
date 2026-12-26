@@ -133,3 +133,69 @@ func TestServerLogQuietButKeptIsNoGap(t *testing.T) {
 		t.Errorf("after the ceiling: gap %v, trimmed %v, err %v", res.GetGap(), res.GetTrimmed(), err)
 	}
 }
+
+// A clock that goes an hour ahead and back leaves rows out of order: none of them may hide another.
+func TestServerLogReadsPastAClockThatJumped(t *testing.T) {
+	old := seekStep
+	seekStep = 256
+	t.Cleanup(func() { seekStep = old })
+	noon := time.Now().UTC().Truncate(24 * time.Hour).Add(-12 * time.Hour)
+	at := func(min int) time.Time { return noon.Add(time.Duration(min) * time.Minute) }
+	for name, restart := range map[string]bool{"one run": false, "the agent restarts after the jump": true} {
+		s := &Service{dataBase: t.TempDir()}
+		add := func(ts ...time.Time) {
+			for _, ts := range ts {
+				_ = s.serverLogs().conns.add(ts, connRow{T: ts.UnixMilli()})
+				_ = s.serverLogs().access.add(ts, accessRow{T: ts.UnixMilli()})
+			}
+		}
+		again := func() {
+			for _, j := range []*journal{s.serverLogs().conns, s.serverLogs().access} {
+				j.mark(time.Now())
+				j.flush()
+			}
+			s = &Service{dataBase: s.dataBase}
+		}
+		for m := range 20 {
+			add(at(m))
+		}
+		add(at(80), at(80).Add(time.Second))
+		if restart {
+			again()
+		}
+		for m := 20; m < 120; m++ {
+			add(at(m))
+		}
+		again()
+		for _, w := range [][3]int{{15, 25, 11}, {30, 40, 11}, {79, 81, 5}, {110, 119, 10}} {
+			req := &pb.ReadServerLogRequest{SinceUnixMs: at(w[0]).UnixMilli(), UntilUnixMs: at(w[1]).UnixMilli()}
+			conns, err := s.ReadConnectionLog(t.Context(), req)
+			if err != nil || len(conns.Rows) != w[2] || !conns.WindowEnd {
+				t.Errorf("connections, %s, %v: %d rows, end %v, err %v", name, w, len(conns.GetRows()), conns.GetWindowEnd(), err)
+			}
+			access, err := s.ReadAccessLog(t.Context(), req)
+			if err != nil || len(access.Rows) != w[2] || !access.WindowEnd {
+				t.Errorf("access, %s, %v: %d rows, end %v, err %v", name, w, len(access.GetRows()), access.GetWindowEnd(), err)
+			}
+		}
+	}
+}
+
+// A clock set back by less than seekSlack is no jump, and hides nothing either.
+func TestServerLogReadsPastAClockSetBackALittle(t *testing.T) {
+	s := &Service{dataBase: t.TempDir()}
+	j := s.serverLogs().conns
+	noon := time.Now().UTC().Truncate(24 * time.Hour).Add(-12 * time.Hour)
+	for _, sec := range []int{0, 7, 3, 9, 60, 61} {
+		_ = j.add(noon.Add(time.Duration(sec)*time.Second), connRow{T: noon.UnixMilli() + int64(sec)*1000})
+	}
+	res, err := s.ReadConnectionLog(t.Context(), &pb.ReadServerLogRequest{SinceUnixMs: noon.UnixMilli(), UntilUnixMs: noon.UnixMilli() + 5000})
+	if err != nil || len(res.Rows) != 2 || !res.WindowEnd {
+		t.Fatalf("rows %v, end %v, err %v", res.GetRows(), res.GetWindowEnd(), err)
+	}
+	// What came after until is still there for a read that goes on.
+	res, err = s.ReadConnectionLog(t.Context(), &pb.ReadServerLogRequest{Cursor: res.NextCursor})
+	if err != nil || len(res.Rows) != 5 || res.Rows[0].UnixMs != noon.UnixMilli()+7000 {
+		t.Fatalf("going on: rows %v, err %v", res.GetRows(), err)
+	}
+}
