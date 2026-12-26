@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,6 +13,9 @@ import (
 )
 
 const adoptTimeout = 30 * time.Minute
+
+// adoptMarker is in the named volume for as long as the copy into it is not whole.
+const adoptMarker = ".deplo-adopting"
 
 type dockerRun func(ctx context.Context, timeout time.Duration, args ...string) (dockercli.Result, error)
 
@@ -47,12 +51,21 @@ func adoptVolume(ctx context.Context, run dockerRun, project string, a *pb.Volum
 	if !composeServiceName.MatchString(a.GetService()) || !path.IsAbs(target) || path.Clean(target) != target {
 		return false, fmt.Errorf("adopt volume: unsafe service %q or path %q", a.GetService(), a.GetTarget())
 	}
-	if res, err := run(ctx, volumeExistsTimeout, "volume", "inspect", a.GetVolume()); err == nil && res.Code == 0 {
+	res, err := run(ctx, volumeExistsTimeout, "volume", "inspect", "--format", "{{.Mountpoint}}", a.GetVolume())
+	if err != nil || res.Code < 0 {
+		return false, fmt.Errorf("adopt volume: look for %s: %v %s", a.GetVolume(), err, strings.TrimSpace(res.Stderr))
+	}
+	cut := res.Code == 0 && exists(filepath.Join(strings.TrimSpace(res.Stdout), adoptMarker))
+	if res.Code == 0 && !cut {
 		return false, nil
 	}
 	id, from, running, err := unnamedMount(ctx, run, project, a.GetService(), target)
 	if err != nil || from == "" {
 		return false, err
+	}
+	if cut {
+		// A copy this server was stopped in the middle of: the unnamed volume still has it all.
+		_, _ = run(ctx, time.Minute, "volume", "rm", a.GetVolume())
 	}
 	fail := func(what string, err error, res dockercli.Result) (bool, error) {
 		_, _ = run(ctx, time.Minute, "volume", "rm", a.GetVolume())
@@ -73,8 +86,8 @@ func adoptVolume(ctx context.Context, run dockerRun, project string, a *pb.Volum
 	if res, err := run(ctx, time.Minute, "volume", "create", a.GetVolume()); err != nil || res.Code != 0 {
 		return fail("create", err, res)
 	}
-	res, err := run(ctx, adoptTimeout, "run", "-v", from+":/from:ro", "-v", a.GetVolume()+":/to",
-		volumeHelperImage, "cp", "-a", "/from/.", "/to/")
+	res, err = run(ctx, adoptTimeout, "run", "-v", from+":/from:ro", "-v", a.GetVolume()+":/to",
+		volumeHelperImage, "sh", "-c", "touch /to/"+adoptMarker+" && cp -a /from/. /to/ && sync && rm /to/"+adoptMarker)
 	if err != nil || res.Code != 0 {
 		return fail("copy", err, res)
 	}

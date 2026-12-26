@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ const anonVol = "35ca4ea542cb2dbf1d35f1fbb950d6c394f01218577ad9a983fcb46bcead617
 // fakeAdoptDocker answers the few docker calls adoptVolume makes and records them.
 type fakeAdoptDocker struct {
 	exists  bool
+	at      string
 	mounts  string
 	copyErr bool
 	calls   []string
@@ -27,6 +30,7 @@ func (f *fakeAdoptDocker) run(_ context.Context, _ time.Duration, args ...string
 		if args[1] == "inspect" && !f.exists {
 			return dockercli.Result{Code: 1}, nil
 		}
+		return dockercli.Result{Stdout: f.at + "\n"}, nil
 	case "ps":
 		return dockercli.Result{Stdout: "c1\n"}, nil
 	case "inspect":
@@ -73,6 +77,21 @@ func TestAdoptVolume_leavesAnExistingNamedVolume(t *testing.T) {
 	}
 	if f.did("stop") || f.did("run") {
 		t.Fatalf("touched a stack whose volume is named already: %v", f.calls)
+	}
+}
+
+// A copy the server was stopped in the middle of is no copy: the next deploy makes it again.
+func TestAdoptVolume_carriesAgainAfterACutCopy(t *testing.T) {
+	f := &fakeAdoptDocker{exists: true, at: t.TempDir(), mounts: "false " + anonVol + "=/var/lib/postgresql/data"}
+	if err := os.WriteFile(filepath.Join(f.at, adoptMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	carried, err := adoptVolume(context.Background(), f.run, "deplo-fise", pgAdoption)
+	if err != nil || !carried {
+		t.Fatalf("carried=%v err=%v", carried, err)
+	}
+	if !f.did("volume rm deplo-fise-fise-db-data") || !f.did("run -v "+anonVol) {
+		t.Fatalf("the cut copy was kept: %v", f.calls)
 	}
 }
 
