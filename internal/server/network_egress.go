@@ -81,10 +81,11 @@ func (s *Service) freeEgressOf(ctx context.Context, addr string) error {
 	}
 	defer s.bandwidth().kick()
 	defer s.firewall().kick()
+	ctx = context.WithoutCancel(ctx)
 	for n, on := range empty {
 		_, exists, err := inspectEgress(ctx, n)
 		if err == nil && exists {
-			err = removeNetwork(ctx, n, on)
+			err = removeNetwork(ctx, n, membersOf(ctx, n, on))
 		}
 		if err != nil {
 			return status.Error(codes.Internal, err.Error())
@@ -185,7 +186,8 @@ func (s *Service) SetNetworkEgress(ctx context.Context, req *pb.SetNetworkEgress
 	if cur.addrs == want && (want.IPv6 == "" || cur.ipv6) {
 		return &pb.SetNetworkEgressResponse{}, nil
 	}
-	out, err := recreateNetwork(ctx, name, cur.addrs, want)
+	// Not cut short with the panel's call: halfway, the containers are on no network.
+	out, err := recreateNetwork(context.WithoutCancel(ctx), name, cur.addrs, want)
 	s.bandwidth().kick()
 	s.firewall().kick()
 	if err != nil {
@@ -223,19 +225,8 @@ func recreateNetwork(ctx context.Context, name string, from, to egressAddrs) (*p
 	if err != nil {
 		return nil, err
 	}
-	type member struct {
-		name    string
-		aliases []string
-	}
-	var members []member
-	for _, c := range on {
-		m := member{name: c}
-		r, _ := dockercli.Run(ctx, 10*time.Second, "inspect", "--format",
-			fmt.Sprintf("{{json (index .NetworkSettings.Networks %q).Aliases}}", name), c)
-		_ = json.Unmarshal([]byte(strings.TrimSpace(r.Stdout)), &m.aliases)
-		members = append(members, m)
-	}
-	if err := removeNetwork(ctx, name, on); err != nil {
+	members := membersOf(ctx, name, on)
+	if err := removeNetwork(ctx, name, members); err != nil {
 		return nil, err
 	}
 	created := createNetwork(ctx, name, to)
@@ -245,17 +236,7 @@ func recreateNetwork(ctx context.Context, name string, from, to egressAddrs) (*p
 		}
 	}
 	out := &pb.SetNetworkEgressResponse{Recreated: created == nil}
-	for _, m := range members {
-		args := []string{"network", "connect"}
-		for _, a := range m.aliases {
-			args = append(args, "--alias", a)
-		}
-		if r, err := dockercli.Run(ctx, 30*time.Second, append(args, name, m.name)...); err != nil || r.Code != 0 {
-			out.Failed = append(out.Failed, m.name)
-		} else {
-			out.Reconnected = append(out.Reconnected, m.name)
-		}
-	}
+	out.Reconnected, out.Failed = connectMembers(ctx, name, members)
 	if created != nil {
 		return nil, fmt.Errorf("make %s with its new addresses: %v; it is back as it was", name, created)
 	}
@@ -271,13 +252,46 @@ func containersOn(ctx context.Context, name string) ([]string, error) {
 	return splitLines(res.Stdout), nil
 }
 
-func removeNetwork(ctx context.Context, name string, on []string) error {
+type networkMember struct {
+	name    string
+	aliases []string
+}
+
+func membersOf(ctx context.Context, network string, on []string) []networkMember {
+	var members []networkMember
 	for _, c := range on {
-		if r, err := dockercli.Run(ctx, 30*time.Second, "network", "disconnect", "-f", name, c); err != nil || r.Code != 0 {
-			return fmt.Errorf("take %s off %s: %v %s", c, name, err, r.Stderr)
+		m := networkMember{name: c}
+		r, _ := dockercli.Run(ctx, 10*time.Second, "inspect", "--format",
+			fmt.Sprintf("{{json (index .NetworkSettings.Networks %q).Aliases}}", network), c)
+		_ = json.Unmarshal([]byte(strings.TrimSpace(r.Stdout)), &m.aliases)
+		members = append(members, m)
+	}
+	return members
+}
+
+func connectMembers(ctx context.Context, network string, members []networkMember) (on, failed []string) {
+	for _, m := range members {
+		args := []string{"network", "connect"}
+		for _, a := range m.aliases {
+			args = append(args, "--alias", a)
+		}
+		if r, err := dockercli.Run(ctx, 30*time.Second, append(args, network, m.name)...); err != nil || r.Code != 0 {
+			failed = append(failed, m.name)
+		} else {
+			on = append(on, m.name)
 		}
 	}
+	return on, failed
+}
+
+// removeNetwork leaves the members as they were when the network cannot go: a deploy may have just joined it.
+func removeNetwork(ctx context.Context, name string, members []networkMember) error {
+	for _, m := range members {
+		// One that is gone fails here; one still on it makes the rm fail.
+		_, _ = dockercli.Run(ctx, 30*time.Second, "network", "disconnect", "-f", name, m.name)
+	}
 	if r, err := dockercli.Run(ctx, 30*time.Second, "network", "rm", name); err != nil || r.Code != 0 {
+		connectMembers(ctx, name, members)
 		return fmt.Errorf("remove %s: %v %s", name, err, r.Stderr)
 	}
 	return nil

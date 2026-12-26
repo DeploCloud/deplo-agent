@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -57,6 +60,59 @@ esac`)
 			t.Fatalf("missing or out of order %q in:\n%s", step, log)
 		}
 		at += i
+	}
+}
+
+// A deploy swaps containers meanwhile: one goes before it is taken off, one joins before the network does.
+func TestSetNetworkEgress_aNetworkItCannotRemoveKeepsItsContainers(t *testing.T) {
+	addressHost(t, map[netip.Addr]string{netip.MustParseAddr("203.0.113.21"): "eth0"})
+	argv := dockerOnPath(t, `case "$1 $2" in
+"network inspect") echo '{"com.docker.network.host_ipv4":"203.0.113.20"}|false';;
+"ps -a") printf 'deplo-web\ndeplo-traefik\n';;
+"inspect --format") case "$4" in deplo-web) echo '["web"]';; *) echo 'null';; esac;;
+"network rm") echo "Error: network deplo-env-a has active endpoints" >&2; exit 1;;
+esac`)
+	s := &Service{dataBase: t.TempDir()}
+	if _, err := s.SetNetworkEgress(t.Context(), &pb.SetNetworkEgressRequest{Network: "deplo-env-a", Ipv4: "203.0.113.21"}); err == nil {
+		t.Fatal("a network left as it was passed for changed")
+	}
+	log := strings.Join(argv(), "\n")
+	for _, step := range []string{"network connect --alias web deplo-env-a deplo-web", "network connect deplo-env-a deplo-traefik"} {
+		if !strings.Contains(log, step) {
+			t.Fatalf("missing %q in:\n%s", step, log)
+		}
+	}
+}
+
+func TestSetNetworkEgress_goesOnWithoutAContainerThatIsGone(t *testing.T) {
+	addressHost(t, map[netip.Addr]string{netip.MustParseAddr("203.0.113.21"): "eth0"})
+	dockerOnPath(t, `case "$1 $2" in
+"network inspect") echo '{"com.docker.network.host_ipv4":"203.0.113.20"}|false';;
+"ps -a") printf 'deplo-traefik\ndeplo-old\n';;
+"inspect --format") echo 'null';;
+*) case "$*" in *deplo-old) echo "Error: No such container: deplo-old" >&2; exit 1;; esac;;
+esac`)
+	s := &Service{dataBase: t.TempDir()}
+	got, err := s.SetNetworkEgress(t.Context(), &pb.SetNetworkEgressRequest{Network: "deplo-env-a", Ipv4: "203.0.113.21"})
+	if err != nil || !got.GetRecreated() || !slices.Equal(got.GetReconnected(), []string{"deplo-traefik"}) {
+		t.Fatalf("SetNetworkEgress = %v, %v", got, err)
+	}
+}
+
+func TestSetNetworkEgress_finishesAfterThePanelIsGone(t *testing.T) {
+	addressHost(t, map[netip.Addr]string{netip.MustParseAddr("203.0.113.21"): "eth0"})
+	argv := dockerOnPath(t, `case "$1 $2" in
+"network inspect") echo '{"com.docker.network.host_ipv4":"203.0.113.20"}|false';;
+"ps -a") echo deplo-web;;
+"inspect --format") echo 'null';;
+"network rm") exec sleep 4;;
+esac`)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	s := &Service{dataBase: t.TempDir()}
+	_, err := s.SetNetworkEgress(ctx, &pb.SetNetworkEgressRequest{Network: "deplo-env-a", Ipv4: "203.0.113.21"})
+	if log := strings.Join(argv(), "\n"); err != nil || !strings.Contains(log, "network connect deplo-env-a deplo-web") {
+		t.Fatalf("left halfway: %v\n%s", err, log)
 	}
 }
 
