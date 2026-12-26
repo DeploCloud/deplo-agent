@@ -25,3 +25,5 @@ func proxyFirst(context.Context, string) {}
 func proxyAside(context.Context, string) {}
 
 func copierFirst(string) func() { return func() {} }
+
+func copierRoom(string) func() { return func() {} }

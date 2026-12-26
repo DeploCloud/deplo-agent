@@ -142,3 +142,23 @@ func TestCopierFirst_weighsTheCopierLikeTheAgentWhileItsAppIsPaused(t *testing.T
 		t.Fatalf("after the pause the copier weighs %s in a slice of %s", weight(scope), weight(slice))
 	}
 }
+
+// The pass an App of 300,000 files is paused for read them all from the disk again under the slice's 256 MB (5.4 s).
+func TestCopierRoom_liftsTheMemoryCapAndPutsItBack(t *testing.T) {
+	slice := filepath.Join(t.TempDir(), copySlice)
+	scope := filepath.Join(slice, "docker-cop999.scope")
+	mustWrite(t, filepath.Join(slice, "memory.high"), "268435456\n")
+	mustWrite(t, filepath.Join(scope, "memory.high"), "max\n")
+	read := func(d string) string {
+		b, _ := os.ReadFile(filepath.Join(d, "memory.high"))
+		return strings.TrimSpace(string(b))
+	}
+	back := copierRoom(scope)
+	if read(slice) != "max" {
+		t.Fatalf("the cap stayed at %s", read(slice))
+	}
+	back()
+	if read(slice) != "268435456" || read(scope) != "max" {
+		t.Fatalf("after: %s in a slice of %s", read(scope), read(slice))
+	}
+}

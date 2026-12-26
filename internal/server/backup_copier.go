@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,12 +34,17 @@ type volumeCopier struct {
 	// told is a pass started before the pause, waiting in the copier; cgroup is the copier's, for its CPU weight.
 	told   bool
 	cgroup string
+	// ended is closed once that pass's process is gone; lower gives the copier its memory cap back.
+	ended chan struct{}
+	lower func()
+	// live is how long that pass last took beside the running App.
+	live time.Duration
 }
 
 // startCopier runs one helper that mounts every volume read-only and waits; nil when it cannot, and the copy
 // then runs a helper per volume as before. stage, when set, is mounted for a copy on the same disk.
 func startCopier(ctx context.Context, vols []string, stage string) *volumeCopier {
-	c := &volumeCopier{dirs: map[string]string{}, stage: stage}
+	c := &volumeCopier{dirs: map[string]string{}, stage: stage, lower: func() {}}
 	args := []string{"-d", "--label", copierLabel}
 	for i, v := range vols {
 		if v == "" || validateVolumeName(v) != nil || c.dirs[v] != "" {
@@ -117,37 +123,58 @@ func (c *volumeCopier) copyToStage(ctx context.Context, since time.Time) (int64,
 }
 
 // readyPass starts, before the pause, the pass the App is paused for: no process starts inside the pause then
-// (c49: past the 1 s on a busy one-core member). False when it could not; the pass then runs as before.
-func (c *volumeCopier) readyPass(ctx context.Context) bool {
+// (c49: past the 1 s on a busy one-core member). It catches up with the App first, looking back to since, and is
+// ready once a pass is quick. False when it could not; the pass then runs as before.
+func (c *volumeCopier) readyPass(ctx context.Context, since time.Time) bool {
 	if c == nil || c.stage == "" {
 		return false
 	}
-	argv := []string{"exec", "-d", c.id, "/deplo-agent", "stage-sync", "--wait", "/stage"}
+	c.cgroup, _ = containerCgroup(ctx, c.id)
+	c.lower = copierRoom(c.cgroup)
+	argv := []string{"exec", c.id, "/deplo-agent", "stage-sync", "--wait", "/stage", strconv.FormatInt(since.UnixNano(), 10)}
 	for _, dir := range c.dirs {
 		argv = append(argv, dir, "/stage/"+strings.TrimPrefix(dir, "/v/"))
 	}
-	if res, err := dockercli.Run(ctx, holdStepTimeout, argv...); err != nil || res.Code != 0 {
-		return false
-	}
-	for end := time.Now().Add(holdStepTimeout); time.Now().Before(end) && ctx.Err() == nil; time.Sleep(5 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(c.stage, ".ready")); err == nil {
+	ended := make(chan struct{})
+	c.ended = ended
+	go func() {
+		defer close(ended)
+		_, _ = dockercli.Run(ctx, copierLife, argv...)
+	}()
+	for {
+		if raw, err := os.ReadFile(filepath.Join(c.stage, ".ready")); err == nil {
+			ns, _ := strconv.ParseInt(string(raw), 10, 64)
+			c.live = time.Duration(ns)
 			c.told = true
-			c.cgroup, _ = containerCgroup(ctx, c.id)
 			return true
 		}
+		select {
+		case <-ended:
+			return false
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
-	return false
 }
 
-// tellPass runs the pass readyPass started, at the agent's weight on the CPU: what changed since since. It says
-// the files and bytes it copied and how long the copy itself took.
-func (c *volumeCopier) tellPass(ctx context.Context, since time.Time) (files, bytes int64, took time.Duration, err error) {
+// tellPass runs the pass readyPass started, at the agent's weight on the CPU and the disk. It says the files and
+// bytes it copied and how long the copy itself took.
+func (c *volumeCopier) tellPass(ctx context.Context) (files, bytes int64, took time.Duration, err error) {
 	defer copierFirst(c.cgroup)()
-	if err := renameInto(filepath.Join(c.stage, ".go"), strconv.FormatInt(since.UnixNano(), 10)); err != nil {
+	if err := renameInto(filepath.Join(c.stage, ".go"), "go"); err != nil {
 		return 0, 0, 0, err
 	}
 	for ; ctx.Err() == nil; time.Sleep(2 * time.Millisecond) {
+		gone := false
+		select {
+		case <-c.ended:
+			gone = true
+		default:
+		}
 		raw, rerr := os.ReadFile(filepath.Join(c.stage, ".done"))
+		if rerr != nil && gone {
+			c.clearStage(ctx)
+			return 0, 0, 0, errors.New("the copy stopped before its end")
+		}
 		if rerr != nil {
 			continue
 		}
@@ -194,6 +221,7 @@ func (c *volumeCopier) remove() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), holdStepTimeout)
 	defer cancel()
+	c.lower()
 	c.clearStage(ctx)
 	_, _ = dockercli.Run(ctx, holdStepTimeout, "rm", "-f", c.id)
 	c.id = ""

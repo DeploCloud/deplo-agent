@@ -18,8 +18,13 @@ import (
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
-// holdBudget is the longest a backup keeps its App paused (deplo c44).
-var holdBudget = time.Second
+// holdBudget is the longest a backup keeps its App paused for a whole copy (deplo c44), and holdLongest for the pass
+// over what changed since the copy made while it ran: usually well under a second, but one of many files or of a big
+// database never fits one, and an App whose every backup fails has none.
+var (
+	holdBudget  = time.Second
+	holdLongest = 30 * time.Second
+)
 
 // The panel matches this text word for word to skip, not fail, a live App with no data yet.
 var errNoVolumeFiles = errors.New("the App's data holds no file on this server, so its archive is not a backup")
@@ -72,7 +77,7 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 	// Copied once while the App runs: the pause then lasts only for what changed meanwhile.
 	why := copier.roomToStage(ctx, archiveHere)
 	first, copied := int64(0), false
-	since := time.Now().Add(-2 * time.Second)
+	since := time.Now().Add(-ctimeLag)
 	if running, _ := runningOn(ctx, p.GetVolumeNames(), skip); why == "" && len(running) > 0 {
 		if n, err := copier.copyToStage(ctx, time.Time{}); err != nil {
 			why = "copying the data on the server's own disk failed: " + err.Error()
@@ -81,14 +86,22 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 		}
 	}
 	if copied {
-		copier.readyPass(ctx)
+		copier.readyPass(ctx, since)
 	}
 	hold, herr := s.holdVolumes(ctx, p.GetSlug(), p.GetVolumeNames(), func(text string) { e.log("info", text) }, skip)
 	if herr != nil {
 		return herr
 	}
-	// c44: fise was paused 4.1 s and lab-kit-a 21.5 s for a whole copy. Past holdBudget the App runs again, and the
+	if hold != nil && why == "" && !copied {
+		why = "it started while its data was being copied, so nothing was copied on the server's own disk first"
+	}
+	// c44: fise was paused 4.1 s and lab-kit-a 21.5 s for a whole copy. Past its budget the App runs again, and the
 	// copy made while it was paused is no backup.
+	budget := holdBudget
+	// Twice too slow beside the running App is too slow with it paused: no long pause for nothing.
+	if why == "" && (copier == nil || copier.live < 2*holdLongest) {
+		budget = holdLongest
+	}
 	heldCtx, cancelHeld := context.WithCancel(ctx)
 	defer cancelHeld()
 	var overran atomic.Bool
@@ -96,14 +109,14 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 	if hold != nil {
 		e.holding = true
 		e.log("info", "Paused the app while its data is copied")
-		watchdog = time.AfterFunc(holdBudget-time.Since(hold.start), func() {
+		watchdog = time.AfterFunc(budget-time.Since(hold.start), func() {
 			overran.Store(true)
 			cancelHeld()
 			hold.release()
 		})
 	}
 	overBudget := func() error {
-		msg := fmt.Sprintf("its data could not be copied within %s of pausing it, so it runs again and this backup was not kept", spoken(holdBudget))
+		msg := fmt.Sprintf("its data could not be copied within %s of pausing it, so it runs again and this backup was not kept", spoken(budget))
 		if why != "" {
 			msg += ": " + why
 		}
@@ -118,20 +131,20 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 				watchdog.Stop()
 			}
 			s.endHold(hold, e)
+			if copier != nil {
+				copier.lower()
+			}
 			if copier == nil || !copier.staged {
 				copier.remove()
 			}
 		}
 	}
 	defer end()
-	if hold != nil && why == "" && !copied {
-		why = "it started while its data was being copied, so nothing was copied on the server's own disk first"
-	}
 	if hold != nil && why == "" {
 		copyPaused := func() (int64, error) { return copier.copyToStage(heldCtx, since) }
 		if copier.told {
 			copyPaused = func() (int64, error) {
-				files, n, took, err := copier.tellPass(heldCtx, since)
+				files, n, took, err := copier.tellPass(heldCtx)
 				if err == nil {
 					e.log("info", fmt.Sprintf("Copied what changed while it was paused: %d files (%s) in %s", files, humanBytes(n), took.Round(time.Millisecond)))
 				}
@@ -142,6 +155,9 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 			return overBudget()
 		} else if err != nil {
 			why = "copying the data on the server's own disk failed: " + err.Error()
+			// What is left is a whole copy, which holdBudget bounds.
+			budget = holdBudget
+			watchdog.Reset(budget - time.Since(hold.start))
 		} else {
 			copier.staged = true
 			end()

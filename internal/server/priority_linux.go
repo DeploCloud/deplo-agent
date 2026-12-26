@@ -47,9 +47,20 @@ func proxyWeigh(ctx context.Context, container, weight string) {
 	}
 }
 
-// copierFirst puts a backup's copier, and the copy slice it runs in, level with the agent on the CPU until back:
-// the pass its App is paused for waited past the 1 s pause at a tenth of an App's share (c49).
+// copierFirst puts a backup's copier, and the copy slice it runs in, level with the agent on the CPU and the disk
+// until back: the pass its App is paused for waited past the 1 s pause at a tenth of an App's share (c49).
 func copierFirst(dir string) (back func()) {
+	return raiseCopier(dir, map[string]string{"cpu.weight": proxyWeight, "io.weight": "default " + proxyWeight, "io.prio.class": "no-change"})
+}
+
+// copierRoom lifts the copy slice's memory cap until back: under it the kernel forgot what the copier had just read,
+// and the pass an App of 300,000 files is paused for read them all from the disk again (5.4 s).
+func copierRoom(dir string) (back func()) {
+	return raiseCopier(dir, map[string]string{"memory.high": "max"})
+}
+
+// raiseCopier writes files in the copier's cgroup and in the copy slice it runs in, and back what they held.
+func raiseCopier(dir string, files map[string]string) (back func()) {
 	if dir == "" {
 		return func() {}
 	}
@@ -57,18 +68,19 @@ func copierFirst(dir string) (back func()) {
 	if p := filepath.Dir(dir); filepath.Base(p) == copySlice {
 		dirs = append(dirs, p)
 	}
-	was := make([]string, len(dirs))
-	for i, d := range dirs {
-		b, _ := os.ReadFile(filepath.Join(d, "cpu.weight"))
-		if was[i] = strings.TrimSpace(string(b)); was[i] != "" {
-			_ = os.WriteFile(filepath.Join(d, "cpu.weight"), []byte(proxyWeight), 0o644)
+	was := map[string]string{}
+	for _, d := range dirs {
+		for name, value := range files {
+			path := filepath.Join(d, name)
+			if b, _ := os.ReadFile(path); strings.TrimSpace(string(b)) != "" {
+				was[path] = strings.TrimSpace(string(b))
+				_ = os.WriteFile(path, []byte(value), 0o644)
+			}
 		}
 	}
 	return func() {
-		for i, d := range dirs {
-			if was[i] != "" {
-				_ = os.WriteFile(filepath.Join(d, "cpu.weight"), []byte(was[i]), 0o644)
-			}
+		for path, value := range was {
+			_ = os.WriteFile(path, []byte(value), 0o644)
 		}
 	}
 }

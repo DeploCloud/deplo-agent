@@ -3,11 +3,11 @@ package server
 import (
 	"bytes"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 )
@@ -169,7 +169,7 @@ func TestStageSync_aPassStartedBeforeThePauseCopiesWhenTold(t *testing.T) {
 	}
 	ended := make(chan int, 1)
 	var errb bytes.Buffer
-	go func() { ended <- StageSync([]string{"--wait", ctl, src, dst}, io.Discard, &errb) }()
+	go func() { ended <- StageSync([]string{"--wait", ctl, "1", src, dst}, io.Discard, &errb) }()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(ctl, ".ready")); err == nil {
 			break
@@ -178,9 +178,8 @@ func TestStageSync_aPassStartedBeforeThePauseCopiesWhenTold(t *testing.T) {
 			t.Fatalf("the pass never said it waits: %s", errb.String())
 		}
 	}
-	since := time.Now()
 	writeAt(t, src, "new.txt", "new!")
-	if err := renameInto(filepath.Join(ctl, ".go"), strconv.FormatInt(since.UnixNano(), 10)); err != nil {
+	if err := renameInto(filepath.Join(ctl, ".go"), "go"); err != nil {
 		t.Fatal(err)
 	}
 	if code := <-ended; code != 0 {
@@ -188,8 +187,95 @@ func TestStageSync_aPassStartedBeforeThePauseCopiesWhenTold(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(filepath.Join(ctl, ".done"))
 	var files, n, ns int64
-	if _, err := fmt.Sscan(string(raw), &files, &n, &ns); err != nil || files != 1 || n != 4 || ns <= 0 {
+	if _, err := fmt.Sscan(string(raw), &files, &n, &ns); err != nil || files != 2 || n != 7 || ns <= 0 {
 		t.Fatalf("the pass said %q", raw)
 	}
 	sameCopy(t, src, dst)
+}
+
+// 26 Dec 2026: the pass an App is paused for copied a 3 GB database whole for one changed page (28 s). It writes only
+// the steps that changed, through a grown, a shrunk and a replaced file, and knows folders whose names changed.
+func TestStageSync_passesThatFollowCopyOnlyWhatChangedInsideABigFile(t *testing.T) {
+	src, dst := t.TempDir(), filepath.Join(t.TempDir(), "0")
+	big := bytes.Repeat([]byte("0123456789abcdef"), (bigFile+bigFileStep)/16)
+	writeAt(t, src, "db/app.db", string(big))
+	writeAt(t, src, "db/note", "x")
+	writeAt(t, src, "gone/file", "x")
+	if _, _, err := syncTree(src, dst, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	s := &syncer{seen: map[string]stamp{}, sums: map[string][]uint64{}, seed: maphash.MakeSeed()}
+	pass := func(what string, max int64) {
+		t.Helper()
+		s.files, s.bytes = 0, 0
+		// Everything here changed within ctimeLag, so a pass that trusts what it saw is asked for one instant only.
+		if err := s.tree(src, dst); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		sameCopy(t, src, dst)
+		if s.bytes > max {
+			t.Fatalf("%s: wrote %d bytes, want at most %d", what, s.bytes, max)
+		}
+		s.since = time.Now().Add(-5 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
+	}
+	db := filepath.Join(src, "db/app.db")
+	edit := func(off int64, body string) {
+		t.Helper()
+		f, err := os.OpenFile(db, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteAt([]byte(body), off); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	s.since = time.Now().Add(time.Hour)
+	pass("nothing changed", 0)
+	if s.sums[filepath.Join(src, "db/app.db")] == nil {
+		t.Fatal("a big file the App wrote lately must have its sums ready")
+	}
+	edit(5<<20, "changed page")
+	pass("one page", bigFileStep)
+	edit(int64(len(big)), "appended")
+	pass("grown", bigFileStep)
+	if err := os.Truncate(db, bigFile+10); err != nil {
+		t.Fatal(err)
+	}
+	pass("shrunk", bigFileStep)
+	if err := os.Truncate(db, 10); err != nil {
+		t.Fatal(err)
+	}
+	pass("shrunk to a small file", 10)
+	writeAt(t, src, "db/next", string(bytes.ToUpper(big)))
+	if err := os.Rename(filepath.Join(src, "db/next"), db); err != nil {
+		t.Fatal(err)
+	}
+	pass("replaced", int64(len(big)))
+	_ = os.RemoveAll(filepath.Join(src, "gone"))
+	writeAt(t, src, "db/sub/new", "new")
+	pass("names came and went", 3)
+	pass("nothing changed again", 0)
+}
+
+// A pass that follows trusts what it saw: it never looks at the copy of an entry the volume did not touch.
+func TestStageSync_aPassThatFollowsLeavesUntouchedEntriesAlone(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeAt(t, src, "a/b/old", "old")
+	s := &syncer{seen: map[string]stamp{}, sums: map[string][]uint64{}, seed: maphash.MakeSeed()}
+	if err := s.tree(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	s.since, s.files = time.Now(), 0
+	if err := os.WriteFile(filepath.Join(dst, "a/b/old"), []byte("own"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.tree(src, dst); err != nil || s.files != 0 {
+		t.Fatalf("copied %d files, %v", s.files, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "a/b/old")); string(b) != "own" {
+		t.Fatalf("an untouched entry was copied again: %q", b)
+	}
 }
