@@ -125,8 +125,11 @@ func runningOn(ctx context.Context, vols []string, skip string) ([]string, error
 			continue
 		}
 		res, err := dockercli.Run(ctx, holdStepTimeout, "ps", "-q", "--no-trunc", "--filter", "status=running", "--filter", "volume="+v)
+		if err == nil && res.Code != 0 {
+			err = fmt.Errorf("docker ps exited %d: %s", res.Code, strings.TrimSpace(res.Stderr))
+		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("could not see whether the app runs, so its data was not copied: %w", err)
 		}
 		for _, id := range strings.Fields(res.Stdout) {
 			if skip != "" && strings.HasPrefix(id, skip) {

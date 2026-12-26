@@ -237,6 +237,15 @@ func TestVolumeBackup_noRunningContainerNoHold(t *testing.T) {
 	}
 }
 
+// Docker not saying what runs is not "nothing runs": the live data would be copied without a pause.
+func TestVolumeBackup_failsWhenDockerDoesNotSayWhatRuns(t *testing.T) {
+	dockerOnPath(t, `if [ "$1" = ps ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi`)
+	err, _ := archiveWith(t, &Service{dataBase: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "Cannot connect") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestSweepBackupHolds_resumesWhatARestartLeftPaused(t *testing.T) {
 	argv := dockerOnPath(t, "exit 0")
 	dir := filepath.Join(t.TempDir(), "backup-holds")
