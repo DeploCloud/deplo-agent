@@ -60,7 +60,7 @@ func TestMongoDump_standaloneKeepsThePerDatabaseDump(t *testing.T) {
 }
 
 func TestMongoRestore_replaysTheOplogAndSparesTheUsers(t *testing.T) {
-	got := runMongoScript(t, mongoShell("mongorestore --archive --drop", true), true)
+	got := runMongoScript(t, mongoShell(mongoRestoreOplog, true), true)
 	for _, want := range []string{"--oplogReplay", "--nsExclude=admin.*", "--drop"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("restore missing %s: %q", want, got)
@@ -73,7 +73,7 @@ func TestMongoRestore_replaysTheOplogAndSparesTheUsers(t *testing.T) {
 
 // Every user of the server can read a process's argv: a tool that takes a config file gets the password there.
 func TestMongoTools_thePasswordStaysOffArgv(t *testing.T) {
-	for _, tool := range []string{"mongodump --archive", "mongorestore --archive --drop"} {
+	for _, tool := range []string{"mongodump --archive", mongoRestoreTool, mongoRestoreOplog} {
 		got := runMongoTools(t, mongoShell(tool, true), false, true, "it's s3cret")
 		file, argv, _ := strings.Cut(got, "\n")
 		if strings.Contains(argv, "s3cret") || !strings.Contains(argv, "--config=") {

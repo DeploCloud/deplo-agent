@@ -357,10 +357,18 @@ func TestE2E_ClickhouseBackupRestoreOverwrites(t *testing.T) {
 		t.Skip("clickhouse did not become ready")
 	}
 
-	if r, e := ch("CREATE TABLE appdb.t (id UInt32, name String) ENGINE=MergeTree ORDER BY id"); e != nil || r.Code != 0 {
-		t.Fatalf("create table: %v / %s", e, r.Stderr)
+	for _, q := range []string{
+		"CREATE TABLE appdb.t (id UInt32, name String, at DateTime('UTC') DEFAULT now(), kind Enum8('it''s' = 1) DEFAULT 'it''s') ENGINE=MergeTree ORDER BY id",
+		"CREATE TABLE appdb.seen (n UInt64) ENGINE=MergeTree ORDER BY n",
+		"CREATE MATERIALIZED VIEW appdb.a_seen TO appdb.seen AS SELECT toUInt64(id) AS n FROM appdb.t",
+		"CREATE MATERIALIZED VIEW appdb.own ENGINE=MergeTree ORDER BY n AS SELECT toUInt64(id) AS n FROM appdb.t",
+		"CREATE VIEW appdb.names AS SELECT name FROM appdb.t WHERE kind = 'it''s'",
+	} {
+		if r, e := ch(q); e != nil || r.Code != 0 {
+			t.Fatalf("%s: %v / %s", q, e, r.Stderr)
+		}
 	}
-	if r, e := ch("INSERT INTO appdb.t VALUES (1,'sentinel-A')(2,'two')"); e != nil || r.Code != 0 {
+	if r, e := ch("INSERT INTO appdb.t (id, name) VALUES (1,'sentinel-A')(2,'two')"); e != nil || r.Code != 0 {
 		t.Fatalf("seed: %v / %s", e, r.Stderr)
 	}
 
@@ -384,7 +392,7 @@ func TestE2E_ClickhouseBackupRestoreOverwrites(t *testing.T) {
 		t.Logf("backed up %d bytes", br.GetSizeBytes())
 	}
 
-	if r, e := ch("INSERT INTO appdb.t VALUES (3,'added-after-backup')"); e != nil || r.Code != 0 {
+	if r, e := ch("INSERT INTO appdb.t (id, name) VALUES (3,'added-after-backup')"); e != nil || r.Code != 0 {
 		t.Fatalf("mutate-insert: %v / %s", e, r.Stderr)
 	}
 	if r, e := ch("ALTER TABLE appdb.t UPDATE name='sentinel-B' WHERE id=1 SETTINGS mutations_sync=1"); e != nil || r.Code != 0 {
@@ -406,6 +414,19 @@ func TestE2E_ClickhouseBackupRestoreOverwrites(t *testing.T) {
 	}
 	if !strings.Contains(strings.TrimSpace(r3.Stdout), "0") {
 		t.Fatalf("clickhouse restore should have dropped the post-backup row, count=%q", r3.Stdout)
+	}
+	for _, name := range []string{"seen", "own", "names"} {
+		if r, _ := ch("SELECT count() FROM appdb." + name); strings.TrimSpace(r.Stdout) != "2" {
+			t.Errorf("%s has %q rows after the restore, want 2: %s", name, r.Stdout, r.Stderr)
+		}
+	}
+	if r, _ := ch("INSERT INTO appdb.t (id, name) VALUES (9,'after')"); r.Code != 0 {
+		t.Fatalf("insert after the restore: %s", r.Stderr)
+	}
+	for _, name := range []string{"seen", "own"} {
+		if r, _ := ch("SELECT count() FROM appdb." + name); strings.TrimSpace(r.Stdout) != "3" {
+			t.Errorf("%s does not follow its table after the restore: %q", name, r.Stdout)
+		}
 	}
 	t.Log("clickhouse backup→mutate→restore OVERWRITE verified")
 }

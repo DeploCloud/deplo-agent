@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,13 @@ func execWithSecretEnv(pw, name string, flags ...string) (argv []string, env []s
 }
 
 // A replica set dumps with its oplog (one point in time); a standalone, which a database not yet
-// converted still is, keeps the per-database dump. Restore replays an oplog if the archive has one.
+// converted still is, keeps the per-database dump. mongorestore refuses --oplogReplay on an archive with
+// no oplog, before it touches anything: the restore then runs again without.
+const (
+	mongoRestoreTool  = "mongorestore --archive --drop"
+	mongoRestoreOplog = mongoRestoreTool + " --oplogReplay"
+)
+
 func mongoShell(tool string, withPassword bool) string {
 	auth, pre := ` ${2:+-u "$2" --authenticationDatabase=admin}`, ""
 	if withPassword {
@@ -34,8 +41,8 @@ else legacy=1; fi
 `
 		auth += ` ${cfg:+--config="$cfg"} ${legacy:+-p "$MONGO_PW"}`
 	}
-	if tool == "mongorestore --archive --drop" {
-		return pre + tool + ` --oplogReplay --nsExclude='admin.*' --nsExclude='config.*'` + auth
+	if strings.HasPrefix(tool, "mongorestore") {
+		return pre + tool + ` --nsExclude='admin.*' --nsExclude='config.*'` + auth
 	}
 	// hello answers before any sign-in, so the probe needs no password.
 	probe := `mongosh --quiet --eval 'quit(db.hello().setName?0:3)' >/dev/null 2>&1`
@@ -59,7 +66,7 @@ func mysqlClient(dbType, kind string) string {
 // One consistent snapshot without blocking writers; the binlog position goes in as a comment when the
 // binary log is on (a database without one must still back up). Args: dump tool, client, user, database.
 const mysqlDumpScript = `tool=$1 cli=$2 u=$3 db=$4
-flags="--single-transaction --add-drop-table --routines --events"
+flags="--single-transaction --add-drop-table --routines --events --max-allowed-packet=1G"
 if [ "$($cli -u "$u" -N -B -e 'SELECT @@log_bin' 2>/dev/null)" = 1 ]; then
   if $tool --help 2>/dev/null | grep -q -e --source-data; then flags="$flags --source-data=2"; else flags="$flags --master-data=2"; fi
 fi
@@ -104,11 +111,11 @@ func restoreArgv(d *pb.DatabaseDescriptor) (argv []string, env []string, err err
 		return a, env, nil
 	case "mysql", "mariadb":
 		a, env := execWithSecretEnv(pw, "MYSQL_PWD", "-i")
-		a = append(a, c, mysqlClient(dbType, "shell"), "-u", user)
+		a = append(a, c, mysqlClient(dbType, "shell"), "--max-allowed-packet=1G", "-u", user)
 		return a, env, nil
 	case "mongodb":
 		a, env := execWithSecretEnv(pw, "MONGO_PW", "-i")
-		a = append(a, c, "sh", "-c", mongoShell("mongorestore --archive --drop", pw != ""), "sh", "", user)
+		a = append(a, c, "sh", "-c", mongoShell(mongoRestoreOplog, pw != ""), "sh", "", user)
 		return a, env, nil
 	case "redis":
 		return nil, nil, errRedisRestoreSeparate
@@ -184,15 +191,26 @@ func (s *Service) restoreDatabase(ctx context.Context, d *pb.DatabaseDescriptor,
 	}
 	e.log("info", fmt.Sprintf("Restoring %s database %q into container %q from %s", d.GetDbType(), d.GetDbName(), d.GetContainer(), src.label))
 
-	rd, closeSrc, oerr := src.open(ctx)
-	if oerr != nil {
-		e.result(false, statusMessage(oerr))
-		return
+	run := func() (int, error) {
+		rd, closeSrc, err := src.open(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer closeSrc()
+		return restorePipe(ctx, rd, env, argv...)
 	}
-	defer closeSrc()
-	code, rerr := restorePipe(ctx, rd, env, argv...)
+	code, rerr := run()
+	if rerr != nil && strings.Contains(rerr.Error(), "no oplog file to replay") {
+		withPassword := d.GetPassword() != ""
+		argv[slices.Index(argv, mongoShell(mongoRestoreOplog, withPassword))] = mongoShell(mongoRestoreTool, withPassword)
+		code, rerr = run()
+	}
 	if rerr != nil {
-		e.result(false, "restore: "+rerr.Error())
+		msg := "restore: " + rerr.Error()
+		if strings.Contains(msg, "other objects depend on it") {
+			msg = "nothing was changed: the database holds tables or other objects made after this backup that depend on what it brings back. Remove them, or wipe the database, and restore again. " + msg
+		}
+		e.result(false, msg)
 		return
 	}
 	if code != 0 {
