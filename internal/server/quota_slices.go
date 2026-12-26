@@ -170,7 +170,8 @@ func (s *Service) ApplyTeamQuota(ctx context.Context, req *pb.ApplyTeamQuotaRequ
 
 // setSlices reloads when a file moved, then sets each slice live; a nil entry is a removed workload slice.
 func setSlices(ctx context.Context, reload bool, props map[string]sliceProps) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	// Not cut short with the panel's call: a retry finds the files in place, and never lifts what is left live.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	if reload {
 		if err := systemctl(ctx, "daemon-reload"); err != nil {

@@ -247,3 +247,21 @@ func TestHello_saysTheDiskIsMeasured(t *testing.T) {
 		}
 	}
 }
+
+// The files change first: a call cut short after them left the old limits live, and the next one saw nothing to do.
+func TestApplyTeamQuota_finishesAfterThePanelIsGone(t *testing.T) {
+	quotaHost(t)
+	ctx, gone := context.WithCancel(t.Context())
+	var live int
+	systemctl = func(ctx context.Context, args ...string) error {
+		gone()
+		if ctx.Err() == nil && args[0] == "set-property" {
+			live++
+		}
+		return ctx.Err()
+	}
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	if _, err := s.ApplyTeamQuota(ctx, &pb.ApplyTeamQuotaRequest{TeamId: testTeam, MemoryMb: 512}); err != nil || live != 1 {
+		t.Fatalf("%d slices set live, %v", live, err)
+	}
+}
