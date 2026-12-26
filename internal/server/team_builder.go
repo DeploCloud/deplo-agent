@@ -40,10 +40,8 @@ type teamBuild struct {
 	idle *time.Timer
 }
 
-// holdTeamBuild waits for the team's other build to end: a team builds one App at a time on a server.
-func (s *Service) holdTeamBuild(ctx context.Context, team string, e *emitter) (release func(), ok bool) {
-	tb := &s.builds
-	tb.mu.Lock()
+// team is the team's entry; its caller holds mu.
+func (tb *teamBuilds) team(team string) *teamBuild {
 	if tb.teams == nil {
 		tb.teams = map[string]*teamBuild{}
 	}
@@ -52,6 +50,14 @@ func (s *Service) holdTeamBuild(ctx context.Context, team string, e *emitter) (r
 		b = &teamBuild{sem: make(chan struct{}, 1)}
 		tb.teams[team] = b
 	}
+	return b
+}
+
+// holdTeamBuild waits for the team's other build to end: a team builds one App at a time on a server.
+func (s *Service) holdTeamBuild(ctx context.Context, team string, e *emitter) (release func(), ok bool) {
+	tb := &s.builds
+	tb.mu.Lock()
+	b := tb.team(team)
 	b.refs++
 	if b.idle != nil {
 		b.idle.Stop()
@@ -99,14 +105,19 @@ func (s *Service) stopIdleBuilder(team string, b *teamBuild) {
 	}
 }
 
-// stopTeamBuilders stops what a previous run of the agent left building: nothing would stop it when idle.
-func stopTeamBuilders(ctx context.Context) {
-	res, err := dockercli.Run(ctx, 30*time.Second, "ps", "-q", "--filter", "label="+teamBuilderLabel)
+// stopTeamBuilders stops what a previous run of the agent left building: nothing would stop it when idle. A build
+// that starts meanwhile keeps its builder, or waits for the stop.
+func (s *Service) stopTeamBuilders(ctx context.Context) {
+	res, err := dockercli.Run(ctx, 30*time.Second, "ps", "--filter", "label="+teamBuilderLabel,
+		"--format", `{{.Label "`+teamBuilderLabel+`"}}`)
 	if err != nil || res.Code != 0 {
 		return
 	}
-	if ids := strings.Fields(res.Stdout); len(ids) > 0 {
-		_, _ = dockercli.Run(ctx, time.Minute, append([]string{"stop"}, ids...)...)
+	for _, team := range strings.Fields(res.Stdout) {
+		s.builds.mu.Lock()
+		b := s.builds.team(team)
+		s.builds.mu.Unlock()
+		s.stopIdleBuilder(team, b)
 	}
 }
 

@@ -189,3 +189,25 @@ func TestProcessLimitHit_readsTheTeamsRefusedForks(t *testing.T) {
 		t.Fatal("a team without a quota hit a limit")
 	}
 }
+
+// The agent's start stopped every builder, the one a build that had just started was using too.
+func TestStartQuota_leavesTheBuilderOfABuildThatStarted(t *testing.T) {
+	const other = "team_fedcba9876543210"
+	argv := dockerOnPath(t, `case "$*" in *"--format"*) printf '`+testTeam+`\n`+other+`\n';; ps*) printf '`+testTeam+`\n`+other+`\n';; esac`)
+	s := New(t.TempDir(), t.TempDir(), "/", t.TempDir())
+	release, ok := s.holdTeamBuild(t.Context(), testTeam, &emitter{send: func(*pb.DeployEvent) error { return nil }})
+	if !ok {
+		t.Fatal("no build")
+	}
+	defer release()
+	s.StartQuota(t.Context())
+	var stops []string
+	for _, l := range argv() {
+		if strings.HasPrefix(l, "stop ") {
+			stops = append(stops, l)
+		}
+	}
+	if len(stops) != 1 || stops[0] != "stop "+teamBuilderName(other) {
+		t.Fatalf("stopped %q", stops)
+	}
+}

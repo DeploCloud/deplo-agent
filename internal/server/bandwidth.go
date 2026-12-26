@@ -134,7 +134,7 @@ func (b *bandwidthState) keepApplied(ctx context.Context) {
 
 // StartQuota puts back what a restart lost: the bandwidth rules, and no team builder left running.
 func (s *Service) StartQuota(ctx context.Context) {
-	stopTeamBuilders(ctx)
+	s.stopTeamBuilders(ctx)
 	if b := s.bandwidth(); len(b.teams()) > 0 {
 		if err := b.apply(ctx); err != nil {
 			log.Printf("deplo-agent: bandwidth rules: %v", err)
