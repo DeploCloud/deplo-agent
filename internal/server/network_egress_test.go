@@ -151,3 +151,18 @@ func TestSetNetworkEgress_emptyMakesNoNetwork(t *testing.T) {
 		t.Fatalf("egress kept: %v", s.networkEgress().nets)
 	}
 }
+
+// A container put back without its aliases answers to no name: the App no longer finds its database.
+func TestSetNetworkEgress_unknownAliasesLeaveTheNetworkAlone(t *testing.T) {
+	addressHost(t, map[netip.Addr]string{netip.MustParseAddr("203.0.113.21"): "eth0"})
+	argv := dockerOnPath(t, `case "$1 $2" in
+"network inspect") echo '{"com.docker.network.host_ipv4":"203.0.113.20"}|false';;
+"ps -a") echo deplo-db;;
+"inspect --format") echo "Error response from daemon: context deadline exceeded" >&2; exit 1;;
+esac`)
+	s := &Service{dataBase: t.TempDir()}
+	_, err := s.SetNetworkEgress(t.Context(), &pb.SetNetworkEgressRequest{Network: "deplo-env-a", Ipv4: "203.0.113.21"})
+	if log := strings.Join(argv(), "\n"); err == nil || strings.Contains(log, "network disconnect") {
+		t.Fatalf("%v\n%s", err, log)
+	}
+}

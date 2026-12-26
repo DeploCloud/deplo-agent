@@ -85,7 +85,10 @@ func (s *Service) freeEgressOf(ctx context.Context, addr string) error {
 	for n, on := range empty {
 		_, exists, err := inspectEgress(ctx, n)
 		if err == nil && exists {
-			err = removeNetwork(ctx, n, membersOf(ctx, n, on))
+			var members []networkMember
+			if members, err = membersOf(ctx, n, on); err == nil {
+				err = removeNetwork(ctx, n, members)
+			}
 		}
 		if err != nil {
 			return status.Error(codes.Internal, err.Error())
@@ -225,7 +228,10 @@ func recreateNetwork(ctx context.Context, name string, from, to egressAddrs) (*p
 	if err != nil {
 		return nil, err
 	}
-	members := membersOf(ctx, name, on)
+	members, err := membersOf(ctx, name, on)
+	if err != nil {
+		return nil, err
+	}
 	if err := removeNetwork(ctx, name, members); err != nil {
 		return nil, err
 	}
@@ -257,16 +263,20 @@ type networkMember struct {
 	aliases []string
 }
 
-func membersOf(ctx context.Context, network string, on []string) []networkMember {
+// membersOf fails when Docker does not say a container's aliases: put back without them, nothing reaches it by name.
+func membersOf(ctx context.Context, network string, on []string) ([]networkMember, error) {
 	var members []networkMember
 	for _, c := range on {
 		m := networkMember{name: c}
-		r, _ := dockercli.Run(ctx, 10*time.Second, "inspect", "--format",
+		r, err := dockercli.Run(ctx, 10*time.Second, "inspect", "--format",
 			fmt.Sprintf("{{json (index .NetworkSettings.Networks %q).Aliases}}", network), c)
+		if err != nil || r.Code != 0 && !strings.Contains(strings.ToLower(r.Stderr), "no such") {
+			return nil, fmt.Errorf("read the names %s has on %s: %v %s", c, network, err, strings.TrimSpace(r.Stderr))
+		}
 		_ = json.Unmarshal([]byte(strings.TrimSpace(r.Stdout)), &m.aliases)
 		members = append(members, m)
 	}
-	return members
+	return members, nil
 }
 
 func connectMembers(ctx context.Context, network string, members []networkMember) (on, failed []string) {
