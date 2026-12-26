@@ -139,3 +139,19 @@ esac`)
 		t.Fatalf("the moved tag must go back to its image: %q", got)
 	}
 }
+
+// An image another App builds here during the load is not the archive's.
+func TestLoadImageArchive_leavesAnImageBuiltMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	argv := dockerOnPath(t, `case "$1 $2" in
+"image ls") echo "deplo/old:aaa sha256:1"; cat `+dir+`/new 2>/dev/null ;;
+"image load") cat >/dev/null; printf 'deplo/app:bbb sha256:2\ndeplo/other:ccc sha256:3\n' >`+dir+`/new; echo "Loaded image: deplo/app:bbb" ;;
+esac
+exit 0`)
+	if _, _, err := loadImageArchive(context.Background(), "deplo/app:bbb", func(io.Writer) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(argv(), "\n"); strings.Contains(got, "rmi") {
+		t.Fatalf("removed another App's image:\n%s", got)
+	}
+}

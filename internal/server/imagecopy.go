@@ -10,6 +10,7 @@ import (
 	"hash"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -120,8 +121,9 @@ func loadImageArchive(ctx context.Context, ref string, feed func(w io.Writer) er
 	pr, pw := io.Pipe()
 	tally := &countingHasher{h: sha256.New()}
 	done := make(chan error, 1)
+	said := &cappedBuffer{limit: 1 << 20}
 	go func() {
-		code, perr := dockercli.PipeIn(ctx, imageCopyTimeout, pr, nil, "image", "load")
+		code, perr := dockercli.PipeThrough(ctx, imageCopyTimeout, pr, said, nil, "image", "load")
 		if perr == nil && code != 0 {
 			perr = fmt.Errorf("docker image load exited %d", code)
 		}
@@ -145,6 +147,11 @@ func loadImageArchive(ctx context.Context, ref string, feed func(w io.Writer) er
 		return tally.n, tally.sum(), err
 	}
 	unexpected := unexpectedTags(before, after, ref)
+	// Another App's build may have tagged its image meanwhile. An old-format archive's tags are not named, so there
+	// every new tag counts.
+	if named := loadedTags(said.String()); len(named) > 0 && !said.overflow {
+		unexpected = slices.DeleteFunc(unexpected, func(tag string) bool { return !named[tag] })
+	}
 	if len(unexpected) > 0 {
 		for _, tag := range unexpected {
 			// A tag the archive moved goes back to the image it named; a new one goes.
@@ -160,6 +167,17 @@ func loadImageArchive(ctx context.Context, ref string, feed func(w io.Writer) er
 		return tally.n, tally.sum(), errors.New("the archive loaded but that tag is not present on this host")
 	}
 	return tally.n, tally.sum(), nil
+}
+
+// loadedTags are the tags `docker image load` says it took from the archive.
+func loadedTags(out string) map[string]bool {
+	tags := map[string]bool{}
+	for _, line := range splitLines(out) {
+		if tag, ok := strings.CutPrefix(line, "Loaded image: "); ok {
+			tags[strings.TrimSpace(tag)] = true
+		}
+	}
+	return tags
 }
 
 type writerFunc func(p []byte) (int, error)
