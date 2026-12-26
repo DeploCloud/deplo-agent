@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -316,7 +317,12 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 
 	// From the wipe on, only finishing keeps the data: a dropped panel link must not stop it halfway.
 	ctx = context.WithoutCancel(ctx)
-	snapshot, err := s.unpackProjectArchive(ctx, slug, p.GetVolumeNames(), rd, e)
+	// A backup of ours is as big as its App: only an archive nobody vouches for has a limit, and it was read whole above.
+	budget := int64(maxProjectRestoreBytes)
+	if src.integrityProven {
+		budget = math.MaxInt64
+	}
+	snapshot, err := s.unpackProjectArchive(ctx, slug, p.GetVolumeNames(), &budgetReader{r: rd, budget: budget}, e)
 	if err != nil {
 		e.result(false, err.Error())
 		return
@@ -469,7 +475,7 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 	defer vstreams.closeAll()
 
 	var drops tarDrops
-	tr := tar.NewReader(&budgetReader{r: r, budget: maxProjectRestoreBytes})
+	tr := tar.NewReader(r)
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -518,6 +524,10 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 			}
 		case strings.HasPrefix(name, "files/"):
 			rel := strings.TrimPrefix(name, "files/")
+			if link := hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink; link && !linkStaysInside(rel, hdr.Linkname, hdr.Typeflag == tar.TypeLink) {
+				drops.add(rel, true)
+				continue
+			}
 			if err := extractToDir(filesRoot, rel, hdr, tr); err != nil {
 				return snap, fmt.Errorf("extract files: %w", err)
 			}
@@ -549,7 +559,7 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 		return snap, err
 	}
 	if n := drops.links + drops.special; n > 0 {
-		e.log("warn", fmt.Sprintf("Left out %d links or special files a volume cannot get back: %s", n, strings.Join(drops.names, ", ")))
+		e.log("warn", fmt.Sprintf("Left out %d links or special files that cannot be put back: %s", n, strings.Join(drops.names, ", ")))
 	}
 	return snap, nil
 }
