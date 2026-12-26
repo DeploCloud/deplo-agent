@@ -174,6 +174,9 @@ func (s *Service) SetNetworkEgress(ctx context.Context, req *pb.SetNetworkEgress
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	if !exists {
+		if want == (egressAddrs{}) {
+			return &pb.SetNetworkEgressResponse{}, nil
+		}
 		if err := dockercli.EnsureNetwork(ctx, name, want.createArgs()...); err != nil {
 			return nil, status.Error(codes.Internal, err.Error())
 		}

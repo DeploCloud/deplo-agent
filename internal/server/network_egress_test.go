@@ -78,3 +78,20 @@ func TestSetNetworkEgress_leavesAMatchingNetworkAndRefusesAForeignAddress(t *tes
 		}
 	}
 }
+
+// Taking an address off a network that is not there must not make it: each one uses up a Docker subnet.
+func TestSetNetworkEgress_emptyMakesNoNetwork(t *testing.T) {
+	addressHost(t, map[netip.Addr]string{})
+	argv := dockerOnPath(t, `echo "Error: network deplo-env-x not found" >&2; exit 1`)
+	s := &Service{dataBase: t.TempDir()}
+	s.networkEgress().nets["deplo-env-x"] = egressAddrs{IPv4: "203.0.113.40"}
+	if _, err := s.SetNetworkEgress(t.Context(), &pb.SetNetworkEgressRequest{Network: "deplo-env-x"}); err != nil {
+		t.Fatal(err)
+	}
+	if log := strings.Join(argv(), "\n"); strings.Contains(log, "network create") {
+		t.Fatalf("a network was made:\n%s", log)
+	}
+	if len(s.networkEgress().nets) != 0 {
+		t.Fatalf("egress kept: %v", s.networkEgress().nets)
+	}
+}
