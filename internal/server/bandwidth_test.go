@@ -162,6 +162,25 @@ esac`)
 	}
 }
 
+func TestBandwidth_aDockerThatRestartsLiftsNoCeiling(t *testing.T) {
+	bandwidthHost(t)
+	scripts := fakeNft(t, listedTable)
+	dockerOnPath(t, `case "$1" in network) echo 'deplo-env-a|aaaaaaaaaaaa1234|';; esac`)
+	s := New(t.TempDir(), t.TempDir(), "/", t.TempDir())
+	if _, err := s.ApplyTeamBandwidth(t.Context(), &pb.ApplyTeamBandwidthRequest{TeamId: testTeam, BandwidthMbit: 50,
+		Networks: []string{"deplo-env-a"}}); err != nil {
+		t.Fatal(err)
+	}
+	*scripts = nil
+	dockerOnPath(t, "echo 'Cannot connect to the Docker daemon' >&2; exit 1")
+	if err := s.bandwidth().apply(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(*scripts, ""), "br-aaaaaaaaaaaa") {
+		t.Fatalf("the team has no ceiling: %q", *scripts)
+	}
+}
+
 func TestApplyTeamBandwidth_refusesWhatIsNotATeamNetwork(t *testing.T) {
 	bandwidthHost(t)
 	scripts := fakeNft(t, "")

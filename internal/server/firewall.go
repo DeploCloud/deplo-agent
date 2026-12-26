@@ -97,7 +97,7 @@ func (s *Service) ApplyTeamSmtp(ctx context.Context, req *pb.ApplyTeamSmtpReques
 	}
 	out := &pb.ApplyTeamSmtpResponse{}
 	if req.GetOpen() {
-		bridges, _ := teamBridges(ctx, nets)
+		bridges, _, _ := teamBridges(ctx, nets)
 		for _, n := range nets {
 			if bridges[n] == "" {
 				out.MissingNetworks = append(out.MissingNetworks, n)

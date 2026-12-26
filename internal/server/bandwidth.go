@@ -64,6 +64,9 @@ type bandwidthState struct {
 	path  string
 	rules map[string]bandwidthRule
 	soon  atomic.Bool
+	// bridges and proxy are what Docker last answered.
+	bridges map[string]string
+	proxy   map[string][]netip.Addr
 }
 
 func (s *Service) bandwidth() *bandwidthState {
@@ -177,7 +180,7 @@ func (s *Service) ApplyTeamBandwidth(ctx context.Context, req *pb.ApplyTeamBandw
 	if err := b.apply(ctx); err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
-	bridges, _ := teamBridges(ctx, nets)
+	bridges, _, _ := teamBridges(ctx, nets)
 	out := &pb.ApplyTeamBandwidthResponse{}
 	for _, n := range nets {
 		if bridges[n] == "" {
@@ -238,7 +241,13 @@ func (b *bandwidthState) apply(ctx context.Context) error {
 	for _, r := range b.rules {
 		nets = append(nets, r.Networks...)
 	}
-	bridges, proxy := teamBridges(ctx, nets)
+	bridges, proxy, answered := teamBridges(ctx, nets)
+	if answered {
+		b.bridges, b.proxy = bridges, proxy
+	} else if b.bridges != nil {
+		// Docker restarting is no reason to lift the ceilings.
+		bridges, proxy = b.bridges, b.proxy
+	}
 	var addrs map[string]map[netip.Addr]string
 	if b.countsWorkloads() {
 		addrs = workloadAddrs(ctx)
@@ -322,16 +331,17 @@ func networkBridges(ctx context.Context, nets []string) (map[string]string, bool
 	return bridges, err == nil && (res.Code == 0 || missing)
 }
 
-// teamBridges is the Linux bridge of each network that exists, and the proxy's addresses on them.
-func teamBridges(ctx context.Context, nets []string) (map[string]string, map[string][]netip.Addr) {
-	bridges, _ := networkBridges(ctx, nets)
+// teamBridges is the Linux bridge of each network that exists, and the proxy's addresses on them; false when docker
+// did not answer.
+func teamBridges(ctx context.Context, nets []string) (map[string]string, map[string][]netip.Addr, bool) {
+	bridges, answered := networkBridges(ctx, nets)
 	proxy := map[string][]netip.Addr{}
 	if len(nets) == 0 {
-		return bridges, proxy
+		return bridges, proxy, answered
 	}
 	res, err := dockercli.Run(ctx, 20*time.Second, "inspect", "--format", "{{json .NetworkSettings.Networks}}", traefikContainer)
 	if err != nil || res.Code != 0 {
-		return bridges, proxy
+		return bridges, proxy, answered && err == nil && res.Code > 0
 	}
 	var on map[string]struct{ IPAddress, GlobalIPv6Address string }
 	_ = json.Unmarshal([]byte(strings.TrimSpace(res.Stdout)), &on)
@@ -342,7 +352,7 @@ func teamBridges(ctx context.Context, nets []string) (map[string]string, map[str
 			}
 		}
 	}
-	return bridges, proxy
+	return bridges, proxy, answered
 }
 
 // workloadAddrs is, by network, the App or database behind each address of a running container; a preview is its App's.
