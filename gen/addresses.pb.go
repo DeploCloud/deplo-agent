@@ -345,6 +345,168 @@ func (x *SetNetworkEgressResponse) GetFailed() []string {
 	return nil
 }
 
+type AddressUsersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Address       string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddressUsersRequest) Reset() {
+	*x = AddressUsersRequest{}
+	mi := &file_addresses_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddressUsersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddressUsersRequest) ProtoMessage() {}
+
+func (x *AddressUsersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_addresses_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddressUsersRequest.ProtoReflect.Descriptor instead.
+func (*AddressUsersRequest) Descriptor() ([]byte, []int) {
+	return file_addresses_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *AddressUsersRequest) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+// What is on the address now, from Docker and from the deploys in progress, never from the stack files.
+type AddressUsersResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Containers publishing a port on it that run, or that Docker starts again by itself.
+	Containers []*AddressUser `protobuf:"bytes,1,rep,name=containers,proto3" json:"containers,omitempty"`
+	// Deploys not finished yet whose stack names it.
+	Deploys []*AddressUser `protobuf:"bytes,2,rep,name=deploys,proto3" json:"deploys,omitempty"`
+	// Networks whose traffic leaves from it, or would once they are made again.
+	Networks      []string `protobuf:"bytes,3,rep,name=networks,proto3" json:"networks,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddressUsersResponse) Reset() {
+	*x = AddressUsersResponse{}
+	mi := &file_addresses_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddressUsersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddressUsersResponse) ProtoMessage() {}
+
+func (x *AddressUsersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_addresses_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddressUsersResponse.ProtoReflect.Descriptor instead.
+func (*AddressUsersResponse) Descriptor() ([]byte, []int) {
+	return file_addresses_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *AddressUsersResponse) GetContainers() []*AddressUser {
+	if x != nil {
+		return x.Containers
+	}
+	return nil
+}
+
+func (x *AddressUsersResponse) GetDeploys() []*AddressUser {
+	if x != nil {
+		return x.Deploys
+	}
+	return nil
+}
+
+func (x *AddressUsersResponse) GetNetworks() []string {
+	if x != nil {
+		return x.Networks
+	}
+	return nil
+}
+
+type AddressUser struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The container's name, or the stack's for a deploy.
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// Its deplo.project label: the App or the database. Empty for a container Deplo did not make.
+	Owner         string `protobuf:"bytes,2,opt,name=owner,proto3" json:"owner,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddressUser) Reset() {
+	*x = AddressUser{}
+	mi := &file_addresses_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddressUser) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddressUser) ProtoMessage() {}
+
+func (x *AddressUser) ProtoReflect() protoreflect.Message {
+	mi := &file_addresses_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddressUser.ProtoReflect.Descriptor instead.
+func (*AddressUser) Descriptor() ([]byte, []int) {
+	return file_addresses_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *AddressUser) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AddressUser) GetOwner() string {
+	if x != nil {
+		return x.Owner
+	}
+	return ""
+}
+
 var File_addresses_proto protoreflect.FileDescriptor
 
 var file_addresses_proto_rawDesc = []byte{
@@ -379,10 +541,27 @@ var file_addresses_proto_rawDesc = []byte{
 	0x63, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x65, 0x64, 0x18, 0x02, 0x20, 0x03, 0x28, 0x09, 0x52,
 	0x0b, 0x72, 0x65, 0x63, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x65, 0x64, 0x12, 0x16, 0x0a, 0x06,
 	0x66, 0x61, 0x69, 0x6c, 0x65, 0x64, 0x18, 0x03, 0x20, 0x03, 0x28, 0x09, 0x52, 0x06, 0x66, 0x61,
-	0x69, 0x6c, 0x65, 0x64, 0x42, 0x2f, 0x5a, 0x2d, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63,
-	0x6f, 0x6d, 0x2f, 0x44, 0x65, 0x70, 0x6c, 0x6f, 0x43, 0x6c, 0x6f, 0x75, 0x64, 0x2f, 0x64, 0x65,
-	0x70, 0x6c, 0x6f, 0x2d, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2f, 0x67, 0x65, 0x6e, 0x3b, 0x61, 0x67,
-	0x65, 0x6e, 0x74, 0x70, 0x62, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
+	0x69, 0x6c, 0x65, 0x64, 0x22, 0x2f, 0x0a, 0x13, 0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x55,
+	0x73, 0x65, 0x72, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x12, 0x18, 0x0a, 0x07, 0x61,
+	0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x07, 0x61, 0x64,
+	0x64, 0x72, 0x65, 0x73, 0x73, 0x22, 0xa6, 0x01, 0x0a, 0x14, 0x41, 0x64, 0x64, 0x72, 0x65, 0x73,
+	0x73, 0x55, 0x73, 0x65, 0x72, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x3b,
+	0x0a, 0x0a, 0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x73, 0x18, 0x01, 0x20, 0x03,
+	0x28, 0x0b, 0x32, 0x1b, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74,
+	0x2e, 0x76, 0x31, 0x2e, 0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x55, 0x73, 0x65, 0x72, 0x52,
+	0x0a, 0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x73, 0x12, 0x35, 0x0a, 0x07, 0x64,
+	0x65, 0x70, 0x6c, 0x6f, 0x79, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x1b, 0x2e, 0x64,
+	0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x64,
+	0x64, 0x72, 0x65, 0x73, 0x73, 0x55, 0x73, 0x65, 0x72, 0x52, 0x07, 0x64, 0x65, 0x70, 0x6c, 0x6f,
+	0x79, 0x73, 0x12, 0x1a, 0x0a, 0x08, 0x6e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x73, 0x18, 0x03,
+	0x20, 0x03, 0x28, 0x09, 0x52, 0x08, 0x6e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x73, 0x22, 0x37,
+	0x0a, 0x0b, 0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x55, 0x73, 0x65, 0x72, 0x12, 0x12, 0x0a,
+	0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e, 0x61, 0x6d,
+	0x65, 0x12, 0x14, 0x0a, 0x05, 0x6f, 0x77, 0x6e, 0x65, 0x72, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x05, 0x6f, 0x77, 0x6e, 0x65, 0x72, 0x42, 0x2f, 0x5a, 0x2d, 0x67, 0x69, 0x74, 0x68, 0x75,
+	0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x44, 0x65, 0x70, 0x6c, 0x6f, 0x43, 0x6c, 0x6f, 0x75, 0x64,
+	0x2f, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2d, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2f, 0x67, 0x65, 0x6e,
+	0x3b, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x70, 0x62, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (
@@ -397,7 +576,7 @@ func file_addresses_proto_rawDescGZIP() []byte {
 	return file_addresses_proto_rawDescData
 }
 
-var file_addresses_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_addresses_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_addresses_proto_goTypes = []any{
 	(*BindAddressRequest)(nil),       // 0: deplo.agent.v1.BindAddressRequest
 	(*BindAddressResponse)(nil),      // 1: deplo.agent.v1.BindAddressResponse
@@ -405,13 +584,18 @@ var file_addresses_proto_goTypes = []any{
 	(*UnbindAddressResponse)(nil),    // 3: deplo.agent.v1.UnbindAddressResponse
 	(*SetNetworkEgressRequest)(nil),  // 4: deplo.agent.v1.SetNetworkEgressRequest
 	(*SetNetworkEgressResponse)(nil), // 5: deplo.agent.v1.SetNetworkEgressResponse
+	(*AddressUsersRequest)(nil),      // 6: deplo.agent.v1.AddressUsersRequest
+	(*AddressUsersResponse)(nil),     // 7: deplo.agent.v1.AddressUsersResponse
+	(*AddressUser)(nil),              // 8: deplo.agent.v1.AddressUser
 }
 var file_addresses_proto_depIdxs = []int32{
-	0, // [0:0] is the sub-list for method output_type
-	0, // [0:0] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	8, // 0: deplo.agent.v1.AddressUsersResponse.containers:type_name -> deplo.agent.v1.AddressUser
+	8, // 1: deplo.agent.v1.AddressUsersResponse.deploys:type_name -> deplo.agent.v1.AddressUser
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_addresses_proto_init() }
@@ -425,7 +609,7 @@ func file_addresses_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_addresses_proto_rawDesc,
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

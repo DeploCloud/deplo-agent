@@ -45,3 +45,24 @@ message SetNetworkEgressResponse {
   repeated string reconnected = 2;
   repeated string failed = 3;
 }
+
+message AddressUsersRequest {
+  string address = 1;
+}
+
+// What is on the address now, from Docker and from the deploys in progress, never from the stack files.
+message AddressUsersResponse {
+  // Containers publishing a port on it that run, or that Docker starts again by itself.
+  repeated AddressUser containers = 1;
+  // Deploys not finished yet whose stack names it.
+  repeated AddressUser deploys = 2;
+  // Networks whose traffic leaves from it, or would once they are made again.
+  repeated string networks = 3;
+}
+
+message AddressUser {
+  // The container's name, or the stack's for a deploy.
+  string name = 1;
+  // Its deplo.project label: the App or the database. Empty for a container Deplo did not make.
+  string owner = 2;
+}

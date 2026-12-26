@@ -142,6 +142,8 @@ var Capabilities = []string{
 	"backup-store.sealed",
 	// CancelDeploy: a stopped deploy never goes live.
 	"deploy.cancel",
+	// AddressUsers: who is on an address, read from Docker.
+	"address.users",
 }
 
 // AgentVersion is the version this agent reports over Hello.
@@ -335,7 +337,7 @@ func (s *Service) Deploy(req *pb.DeployRequest, stream pb.Agent_DeployServer) er
 	}
 	deployCtx, cancel := context.WithCancel(context.Background())
 	f := newInflight(cancel)
-	f.slug = req.GetSlug()
+	f.of(req)
 	s.deploys[id] = f
 	s.mu.Unlock()
 
@@ -382,7 +384,7 @@ func (s *Service) DeployStream(stream pb.Agent_DeployStreamServer) error {
 	}
 	deployCtx, cancel := context.WithCancel(context.Background())
 	f := newInflight(cancel)
-	f.slug = req.GetSlug()
+	f.of(req)
 	s.deploys[id] = f
 	s.mu.Unlock()
 

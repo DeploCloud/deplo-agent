@@ -105,6 +105,7 @@ const (
 	Agent_RemoveTeamBandwidth_FullMethodName = "/deplo.agent.v1.Agent/RemoveTeamBandwidth"
 	Agent_BindAddress_FullMethodName         = "/deplo.agent.v1.Agent/BindAddress"
 	Agent_UnbindAddress_FullMethodName       = "/deplo.agent.v1.Agent/UnbindAddress"
+	Agent_AddressUsers_FullMethodName        = "/deplo.agent.v1.Agent/AddressUsers"
 	Agent_SetNetworkEgress_FullMethodName    = "/deplo.agent.v1.Agent/SetNetworkEgress"
 	Agent_ApplyHostFirewall_FullMethodName   = "/deplo.agent.v1.Agent/ApplyHostFirewall"
 	Agent_ApplyTeamSmtp_FullMethodName       = "/deplo.agent.v1.Agent/ApplyTeamSmtp"
@@ -358,6 +359,8 @@ type AgentClient interface {
 	// Puts an address on the host's interface, kept across a reboot. Advertised as `ip.bind`.
 	BindAddress(ctx context.Context, in *BindAddressRequest, opts ...grpc.CallOption) (*BindAddressResponse, error)
 	UnbindAddress(ctx context.Context, in *UnbindAddressRequest, opts ...grpc.CallOption) (*UnbindAddressResponse, error)
+	// Who is on one of this server's addresses now. Advertised as `address.users`.
+	AddressUsers(ctx context.Context, in *AddressUsersRequest, opts ...grpc.CallOption) (*AddressUsersResponse, error)
 	// The address a tenant network's traffic leaves from; a change makes the network again. Advertised as
 	// `network.egress-ip`.
 	SetNetworkEgress(ctx context.Context, in *SetNetworkEgressRequest, opts ...grpc.CallOption) (*SetNetworkEgressResponse, error)
@@ -1351,6 +1354,16 @@ func (c *agentClient) UnbindAddress(ctx context.Context, in *UnbindAddressReques
 	return out, nil
 }
 
+func (c *agentClient) AddressUsers(ctx context.Context, in *AddressUsersRequest, opts ...grpc.CallOption) (*AddressUsersResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AddressUsersResponse)
+	err := c.cc.Invoke(ctx, Agent_AddressUsers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *agentClient) SetNetworkEgress(ctx context.Context, in *SetNetworkEgressRequest, opts ...grpc.CallOption) (*SetNetworkEgressResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SetNetworkEgressResponse)
@@ -1665,6 +1678,8 @@ type AgentServer interface {
 	// Puts an address on the host's interface, kept across a reboot. Advertised as `ip.bind`.
 	BindAddress(context.Context, *BindAddressRequest) (*BindAddressResponse, error)
 	UnbindAddress(context.Context, *UnbindAddressRequest) (*UnbindAddressResponse, error)
+	// Who is on one of this server's addresses now. Advertised as `address.users`.
+	AddressUsers(context.Context, *AddressUsersRequest) (*AddressUsersResponse, error)
 	// The address a tenant network's traffic leaves from; a change makes the network again. Advertised as
 	// `network.egress-ip`.
 	SetNetworkEgress(context.Context, *SetNetworkEgressRequest) (*SetNetworkEgressResponse, error)
@@ -1935,6 +1950,9 @@ func (UnimplementedAgentServer) BindAddress(context.Context, *BindAddressRequest
 }
 func (UnimplementedAgentServer) UnbindAddress(context.Context, *UnbindAddressRequest) (*UnbindAddressResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UnbindAddress not implemented")
+}
+func (UnimplementedAgentServer) AddressUsers(context.Context, *AddressUsersRequest) (*AddressUsersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AddressUsers not implemented")
 }
 func (UnimplementedAgentServer) SetNetworkEgress(context.Context, *SetNetworkEgressRequest) (*SetNetworkEgressResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetNetworkEgress not implemented")
@@ -3293,6 +3311,24 @@ func _Agent_UnbindAddress_Handler(srv interface{}, ctx context.Context, dec func
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Agent_AddressUsers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AddressUsersRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServer).AddressUsers(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Agent_AddressUsers_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServer).AddressUsers(ctx, req.(*AddressUsersRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Agent_SetNetworkEgress_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(SetNetworkEgressRequest)
 	if err := dec(in); err != nil {
@@ -3673,6 +3709,10 @@ var Agent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UnbindAddress",
 			Handler:    _Agent_UnbindAddress_Handler,
+		},
+		{
+			MethodName: "AddressUsers",
+			Handler:    _Agent_AddressUsers_Handler,
 		},
 		{
 			MethodName: "SetNetworkEgress",

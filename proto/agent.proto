@@ -358,6 +358,8 @@ service Agent {
   // Puts an address on the host's interface, kept across a reboot. Advertised as `ip.bind`.
   rpc BindAddress(BindAddressRequest) returns (BindAddressResponse);
   rpc UnbindAddress(UnbindAddressRequest) returns (UnbindAddressResponse);
+  // Who is on one of this server's addresses now. Advertised as `address.users`.
+  rpc AddressUsers(AddressUsersRequest) returns (AddressUsersResponse);
   // The address a tenant network's traffic leaves from; a change makes the network again. Advertised as
   // `network.egress-ip`.
   rpc SetNetworkEgress(SetNetworkEgressRequest) returns (SetNetworkEgressResponse);

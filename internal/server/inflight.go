@@ -21,6 +21,9 @@ type inflight struct {
 	startedAt time.Time
 	// slug is the stack this deploy brings up, so a fence can end it.
 	slug string
+	// project and stacks say what it brings up, for AddressUsers.
+	project string
+	stacks  []string
 
 	mu       sync.Mutex
 	cond     *sync.Cond
@@ -42,6 +45,13 @@ func newInflight(cancel context.CancelFunc) *inflight {
 	f := &inflight{startedAt: time.Now(), cancel: cancel, noteIdx: -1}
 	f.cond = sync.NewCond(&f.mu)
 	return f
+}
+
+func (f *inflight) of(req *pb.DeployRequest) {
+	f.slug, f.project = req.GetSlug(), req.GetProjectId()
+	if !req.GetBuildOnly() {
+		f.stacks = []string{req.GetComposeYaml(), req.GetStandInComposeYaml()}
+	}
 }
 
 func (f *inflight) append(ev *pb.DeployEvent) *pb.DeployEvent {

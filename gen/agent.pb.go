@@ -45,7 +45,7 @@ var file_agent_proto_rawDesc = []byte{
 	0x6f, 0x1a, 0x11, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x5f, 0x6c, 0x6f, 0x67, 0x73, 0x2e, 0x70,
 	0x72, 0x6f, 0x74, 0x6f, 0x1a, 0x0b, 0x73, 0x74, 0x61, 0x63, 0x6b, 0x2e, 0x70, 0x72, 0x6f, 0x74,
 	0x6f, 0x1a, 0x0d, 0x76, 0x6f, 0x6c, 0x75, 0x6d, 0x65, 0x73, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f,
-	0x32, 0x91, 0x3c, 0x0a, 0x05, 0x41, 0x67, 0x65, 0x6e, 0x74, 0x12, 0x44, 0x0a, 0x05, 0x48, 0x65,
+	0x32, 0xec, 0x3c, 0x0a, 0x05, 0x41, 0x67, 0x65, 0x6e, 0x74, 0x12, 0x44, 0x0a, 0x05, 0x48, 0x65,
 	0x6c, 0x6c, 0x6f, 0x12, 0x1c, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e,
 	0x74, 0x2e, 0x76, 0x31, 0x2e, 0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73,
 	0x74, 0x1a, 0x1d, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e,
@@ -482,54 +482,60 @@ var file_agent_proto_rawDesc = []byte{
 	0x2e, 0x55, 0x6e, 0x62, 0x69, 0x6e, 0x64, 0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x52, 0x65,
 	0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x25, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67,
 	0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x55, 0x6e, 0x62, 0x69, 0x6e, 0x64, 0x41, 0x64, 0x64,
-	0x72, 0x65, 0x73, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x65, 0x0a, 0x10,
-	0x53, 0x65, 0x74, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x45, 0x67, 0x72, 0x65, 0x73, 0x73,
-	0x12, 0x27, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76,
-	0x31, 0x2e, 0x53, 0x65, 0x74, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x45, 0x67, 0x72, 0x65,
-	0x73, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x28, 0x2e, 0x64, 0x65, 0x70, 0x6c,
-	0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x53, 0x65, 0x74, 0x4e, 0x65,
-	0x74, 0x77, 0x6f, 0x72, 0x6b, 0x45, 0x67, 0x72, 0x65, 0x73, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f,
-	0x6e, 0x73, 0x65, 0x12, 0x68, 0x0a, 0x11, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x48, 0x6f, 0x73, 0x74,
-	0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x12, 0x28, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f,
-	0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x48,
-	0x6f, 0x73, 0x74, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x52, 0x65, 0x71, 0x75, 0x65,
-	0x73, 0x74, 0x1a, 0x29, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74,
-	0x2e, 0x76, 0x31, 0x2e, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x48, 0x6f, 0x73, 0x74, 0x46, 0x69, 0x72,
-	0x65, 0x77, 0x61, 0x6c, 0x6c, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x5c, 0x0a,
-	0x0d, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x54, 0x65, 0x61, 0x6d, 0x53, 0x6d, 0x74, 0x70, 0x12, 0x24,
-	0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e,
-	0x41, 0x70, 0x70, 0x6c, 0x79, 0x54, 0x65, 0x61, 0x6d, 0x53, 0x6d, 0x74, 0x70, 0x52, 0x65, 0x71,
-	0x75, 0x65, 0x73, 0x74, 0x1a, 0x25, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65,
-	0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x54, 0x65, 0x61, 0x6d, 0x53,
-	0x6d, 0x74, 0x70, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x5f, 0x0a, 0x0e, 0x41,
-	0x75, 0x64, 0x69, 0x74, 0x48, 0x6f, 0x73, 0x74, 0x52, 0x65, 0x61, 0x63, 0x68, 0x12, 0x25, 0x2e,
+	0x72, 0x65, 0x73, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x59, 0x0a, 0x0c,
+	0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x55, 0x73, 0x65, 0x72, 0x73, 0x12, 0x23, 0x2e, 0x64,
+	0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x64,
+	0x64, 0x72, 0x65, 0x73, 0x73, 0x55, 0x73, 0x65, 0x72, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73,
+	0x74, 0x1a, 0x24, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e,
+	0x76, 0x31, 0x2e, 0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x55, 0x73, 0x65, 0x72, 0x73, 0x52,
+	0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x65, 0x0a, 0x10, 0x53, 0x65, 0x74, 0x4e, 0x65,
+	0x74, 0x77, 0x6f, 0x72, 0x6b, 0x45, 0x67, 0x72, 0x65, 0x73, 0x73, 0x12, 0x27, 0x2e, 0x64, 0x65,
+	0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x53, 0x65, 0x74,
+	0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b, 0x45, 0x67, 0x72, 0x65, 0x73, 0x73, 0x52, 0x65, 0x71,
+	0x75, 0x65, 0x73, 0x74, 0x1a, 0x28, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65,
+	0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x53, 0x65, 0x74, 0x4e, 0x65, 0x74, 0x77, 0x6f, 0x72, 0x6b,
+	0x45, 0x67, 0x72, 0x65, 0x73, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x68,
+	0x0a, 0x11, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x48, 0x6f, 0x73, 0x74, 0x46, 0x69, 0x72, 0x65, 0x77,
+	0x61, 0x6c, 0x6c, 0x12, 0x28, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e,
+	0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x48, 0x6f, 0x73, 0x74, 0x46, 0x69,
+	0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x29, 0x2e,
 	0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41,
-	0x75, 0x64, 0x69, 0x74, 0x48, 0x6f, 0x73, 0x74, 0x52, 0x65, 0x61, 0x63, 0x68, 0x52, 0x65, 0x71,
-	0x75, 0x65, 0x73, 0x74, 0x1a, 0x26, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65,
-	0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x75, 0x64, 0x69, 0x74, 0x48, 0x6f, 0x73, 0x74, 0x52,
-	0x65, 0x61, 0x63, 0x68, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x62, 0x0a, 0x0f,
-	0x41, 0x70, 0x70, 0x6c, 0x79, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x4c, 0x6f, 0x67, 0x73, 0x12,
+	0x70, 0x70, 0x6c, 0x79, 0x48, 0x6f, 0x73, 0x74, 0x46, 0x69, 0x72, 0x65, 0x77, 0x61, 0x6c, 0x6c,
+	0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x5c, 0x0a, 0x0d, 0x41, 0x70, 0x70, 0x6c,
+	0x79, 0x54, 0x65, 0x61, 0x6d, 0x53, 0x6d, 0x74, 0x70, 0x12, 0x24, 0x2e, 0x64, 0x65, 0x70, 0x6c,
+	0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x70, 0x70, 0x6c, 0x79,
+	0x54, 0x65, 0x61, 0x6d, 0x53, 0x6d, 0x74, 0x70, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a,
+	0x25, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31,
+	0x2e, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x54, 0x65, 0x61, 0x6d, 0x53, 0x6d, 0x74, 0x70, 0x52, 0x65,
+	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x5f, 0x0a, 0x0e, 0x41, 0x75, 0x64, 0x69, 0x74, 0x48,
+	0x6f, 0x73, 0x74, 0x52, 0x65, 0x61, 0x63, 0x68, 0x12, 0x25, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f,
+	0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x75, 0x64, 0x69, 0x74, 0x48,
+	0x6f, 0x73, 0x74, 0x52, 0x65, 0x61, 0x63, 0x68, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a,
 	0x26, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31,
-	0x2e, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x4c, 0x6f, 0x67, 0x73,
-	0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x27, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e,
-	0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x53, 0x65,
-	0x72, 0x76, 0x65, 0x72, 0x4c, 0x6f, 0x67, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65,
-	0x12, 0x64, 0x0a, 0x11, 0x52, 0x65, 0x61, 0x64, 0x43, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69,
-	0x6f, 0x6e, 0x4c, 0x6f, 0x67, 0x12, 0x24, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67,
-	0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x61, 0x64, 0x53, 0x65, 0x72, 0x76, 0x65,
-	0x72, 0x4c, 0x6f, 0x67, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x29, 0x2e, 0x64, 0x65,
-	0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x61,
-	0x64, 0x43, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x4c, 0x6f, 0x67, 0x52, 0x65,
-	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x5c, 0x0a, 0x0d, 0x52, 0x65, 0x61, 0x64, 0x41, 0x63,
-	0x63, 0x65, 0x73, 0x73, 0x4c, 0x6f, 0x67, 0x12, 0x24, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e,
-	0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x61, 0x64, 0x53, 0x65, 0x72,
-	0x76, 0x65, 0x72, 0x4c, 0x6f, 0x67, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x25, 0x2e,
-	0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x52,
-	0x65, 0x61, 0x64, 0x41, 0x63, 0x63, 0x65, 0x73, 0x73, 0x4c, 0x6f, 0x67, 0x52, 0x65, 0x73, 0x70,
-	0x6f, 0x6e, 0x73, 0x65, 0x42, 0x2f, 0x5a, 0x2d, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63,
-	0x6f, 0x6d, 0x2f, 0x44, 0x65, 0x70, 0x6c, 0x6f, 0x43, 0x6c, 0x6f, 0x75, 0x64, 0x2f, 0x64, 0x65,
-	0x70, 0x6c, 0x6f, 0x2d, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2f, 0x67, 0x65, 0x6e, 0x3b, 0x61, 0x67,
-	0x65, 0x6e, 0x74, 0x70, 0x62, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
+	0x2e, 0x41, 0x75, 0x64, 0x69, 0x74, 0x48, 0x6f, 0x73, 0x74, 0x52, 0x65, 0x61, 0x63, 0x68, 0x52,
+	0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x62, 0x0a, 0x0f, 0x41, 0x70, 0x70, 0x6c, 0x79,
+	0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x4c, 0x6f, 0x67, 0x73, 0x12, 0x26, 0x2e, 0x64, 0x65, 0x70,
+	0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x41, 0x70, 0x70, 0x6c,
+	0x79, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x4c, 0x6f, 0x67, 0x73, 0x52, 0x65, 0x71, 0x75, 0x65,
+	0x73, 0x74, 0x1a, 0x27, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74,
+	0x2e, 0x76, 0x31, 0x2e, 0x41, 0x70, 0x70, 0x6c, 0x79, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x4c,
+	0x6f, 0x67, 0x73, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x64, 0x0a, 0x11, 0x52,
+	0x65, 0x61, 0x64, 0x43, 0x6f, 0x6e, 0x6e, 0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x4c, 0x6f, 0x67,
+	0x12, 0x24, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76,
+	0x31, 0x2e, 0x52, 0x65, 0x61, 0x64, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x4c, 0x6f, 0x67, 0x52,
+	0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x29, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61,
+	0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x61, 0x64, 0x43, 0x6f, 0x6e, 0x6e,
+	0x65, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x4c, 0x6f, 0x67, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73,
+	0x65, 0x12, 0x5c, 0x0a, 0x0d, 0x52, 0x65, 0x61, 0x64, 0x41, 0x63, 0x63, 0x65, 0x73, 0x73, 0x4c,
+	0x6f, 0x67, 0x12, 0x24, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74,
+	0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x61, 0x64, 0x53, 0x65, 0x72, 0x76, 0x65, 0x72, 0x4c, 0x6f,
+	0x67, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x25, 0x2e, 0x64, 0x65, 0x70, 0x6c, 0x6f,
+	0x2e, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x2e, 0x76, 0x31, 0x2e, 0x52, 0x65, 0x61, 0x64, 0x41, 0x63,
+	0x63, 0x65, 0x73, 0x73, 0x4c, 0x6f, 0x67, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x42,
+	0x2f, 0x5a, 0x2d, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x44, 0x65,
+	0x70, 0x6c, 0x6f, 0x43, 0x6c, 0x6f, 0x75, 0x64, 0x2f, 0x64, 0x65, 0x70, 0x6c, 0x6f, 0x2d, 0x61,
+	0x67, 0x65, 0x6e, 0x74, 0x2f, 0x67, 0x65, 0x6e, 0x3b, 0x61, 0x67, 0x65, 0x6e, 0x74, 0x70, 0x62,
+	0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var file_agent_proto_goTypes = []any{
@@ -610,72 +616,74 @@ var file_agent_proto_goTypes = []any{
 	(*RemoveTeamBandwidthRequest)(nil),  // 74: deplo.agent.v1.RemoveTeamBandwidthRequest
 	(*BindAddressRequest)(nil),          // 75: deplo.agent.v1.BindAddressRequest
 	(*UnbindAddressRequest)(nil),        // 76: deplo.agent.v1.UnbindAddressRequest
-	(*SetNetworkEgressRequest)(nil),     // 77: deplo.agent.v1.SetNetworkEgressRequest
-	(*ApplyHostFirewallRequest)(nil),    // 78: deplo.agent.v1.ApplyHostFirewallRequest
-	(*ApplyTeamSmtpRequest)(nil),        // 79: deplo.agent.v1.ApplyTeamSmtpRequest
-	(*AuditHostReachRequest)(nil),       // 80: deplo.agent.v1.AuditHostReachRequest
-	(*ApplyServerLogsRequest)(nil),      // 81: deplo.agent.v1.ApplyServerLogsRequest
-	(*ReadServerLogRequest)(nil),        // 82: deplo.agent.v1.ReadServerLogRequest
-	(*HelloResponse)(nil),               // 83: deplo.agent.v1.HelloResponse
-	(*HostMetrics)(nil),                 // 84: deplo.agent.v1.HostMetrics
-	(*ContainerStatsResponse)(nil),      // 85: deplo.agent.v1.ContainerStatsResponse
-	(*MetricsSample)(nil),               // 86: deplo.agent.v1.MetricsSample
-	(*DeployEvent)(nil),                 // 87: deplo.agent.v1.DeployEvent
-	(*CancelDeployResponse)(nil),        // 88: deplo.agent.v1.CancelDeployResponse
-	(*StackResult)(nil),                 // 89: deplo.agent.v1.StackResult
-	(*VolumeUsageResponse)(nil),         // 90: deplo.agent.v1.VolumeUsageResponse
-	(*StoreResult)(nil),                 // 91: deplo.agent.v1.StoreResult
-	(*ReadStackResponse)(nil),           // 92: deplo.agent.v1.ReadStackResponse
-	(*InspectResponse)(nil),             // 93: deplo.agent.v1.InspectResponse
-	(*CheckPortResponse)(nil),           // 94: deplo.agent.v1.CheckPortResponse
-	(*ProbeHttpResponse)(nil),           // 95: deplo.agent.v1.ProbeHttpResponse
-	(*DockerCleanupResponse)(nil),       // 96: deplo.agent.v1.DockerCleanupResponse
-	(*SelfUpdateResponse)(nil),          // 97: deplo.agent.v1.SelfUpdateResponse
-	(*SelfUninstallResponse)(nil),       // 98: deplo.agent.v1.SelfUninstallResponse
-	(*BackupEvent)(nil),                 // 99: deplo.agent.v1.BackupEvent
-	(*RestoreEvent)(nil),                // 100: deplo.agent.v1.RestoreEvent
-	(*S3CheckResponse)(nil),             // 101: deplo.agent.v1.S3CheckResponse
-	(*S3DeleteResponse)(nil),            // 102: deplo.agent.v1.S3DeleteResponse
-	(*LogChunk)(nil),                    // 103: deplo.agent.v1.LogChunk
-	(*AttachOutput)(nil),                // 104: deplo.agent.v1.AttachOutput
-	(*ListInstancesResponse)(nil),       // 105: deplo.agent.v1.ListInstancesResponse
-	(*ExecResponse)(nil),                // 106: deplo.agent.v1.ExecResponse
-	(*ShellLabelResponse)(nil),          // 107: deplo.agent.v1.ShellLabelResponse
-	(*StartJobResponse)(nil),            // 108: deplo.agent.v1.StartJobResponse
-	(*PollJobResponse)(nil),             // 109: deplo.agent.v1.PollJobResponse
-	(*KillJobResponse)(nil),             // 110: deplo.agent.v1.KillJobResponse
-	(*ListFilesResponse)(nil),           // 111: deplo.agent.v1.ListFilesResponse
-	(*ReadFileResponse)(nil),            // 112: deplo.agent.v1.ReadFileResponse
-	(*FileEntryResult)(nil),             // 113: deplo.agent.v1.FileEntryResult
-	(*DeleteFileResult)(nil),            // 114: deplo.agent.v1.DeleteFileResult
-	(*FilesExistResponse)(nil),          // 115: deplo.agent.v1.FilesExistResponse
-	(*TunnelStatus)(nil),                // 116: deplo.agent.v1.TunnelStatus
-	(*RenewalCSRResponse)(nil),          // 117: deplo.agent.v1.RenewalCSRResponse
-	(*HostInfoResponse)(nil),            // 118: deplo.agent.v1.HostInfoResponse
-	(*TraefikConfigResponse)(nil),       // 119: deplo.agent.v1.TraefikConfigResponse
-	(*RestartControlPlaneResponse)(nil), // 120: deplo.agent.v1.RestartControlPlaneResponse
-	(*UpdateControlPlaneResponse)(nil),  // 121: deplo.agent.v1.UpdateControlPlaneResponse
-	(*ListWorkloadImagesResponse)(nil),  // 122: deplo.agent.v1.ListWorkloadImagesResponse
-	(*InventoryImageResponse)(nil),      // 123: deplo.agent.v1.InventoryImageResponse
-	(*InventoryCandidateResponse)(nil),  // 124: deplo.agent.v1.InventoryCandidateResponse
-	(*StopListeningResponse)(nil),       // 125: deplo.agent.v1.StopListeningResponse
-	(*CaptureScreenshotResponse)(nil),   // 126: deplo.agent.v1.CaptureScreenshotResponse
-	(*ProveAddressesResponse)(nil),      // 127: deplo.agent.v1.ProveAddressesResponse
-	(*ClaimServerResponse)(nil),         // 128: deplo.agent.v1.ClaimServerResponse
-	(*ApplyTeamQuotaResponse)(nil),      // 129: deplo.agent.v1.ApplyTeamQuotaResponse
-	(*RemoveTeamQuotaResponse)(nil),     // 130: deplo.agent.v1.RemoveTeamQuotaResponse
-	(*TeamUsageResponse)(nil),           // 131: deplo.agent.v1.TeamUsageResponse
-	(*ApplyTeamBandwidthResponse)(nil),  // 132: deplo.agent.v1.ApplyTeamBandwidthResponse
-	(*RemoveTeamBandwidthResponse)(nil), // 133: deplo.agent.v1.RemoveTeamBandwidthResponse
-	(*BindAddressResponse)(nil),         // 134: deplo.agent.v1.BindAddressResponse
-	(*UnbindAddressResponse)(nil),       // 135: deplo.agent.v1.UnbindAddressResponse
-	(*SetNetworkEgressResponse)(nil),    // 136: deplo.agent.v1.SetNetworkEgressResponse
-	(*ApplyHostFirewallResponse)(nil),   // 137: deplo.agent.v1.ApplyHostFirewallResponse
-	(*ApplyTeamSmtpResponse)(nil),       // 138: deplo.agent.v1.ApplyTeamSmtpResponse
-	(*AuditHostReachResponse)(nil),      // 139: deplo.agent.v1.AuditHostReachResponse
-	(*ApplyServerLogsResponse)(nil),     // 140: deplo.agent.v1.ApplyServerLogsResponse
-	(*ReadConnectionLogResponse)(nil),   // 141: deplo.agent.v1.ReadConnectionLogResponse
-	(*ReadAccessLogResponse)(nil),       // 142: deplo.agent.v1.ReadAccessLogResponse
+	(*AddressUsersRequest)(nil),         // 77: deplo.agent.v1.AddressUsersRequest
+	(*SetNetworkEgressRequest)(nil),     // 78: deplo.agent.v1.SetNetworkEgressRequest
+	(*ApplyHostFirewallRequest)(nil),    // 79: deplo.agent.v1.ApplyHostFirewallRequest
+	(*ApplyTeamSmtpRequest)(nil),        // 80: deplo.agent.v1.ApplyTeamSmtpRequest
+	(*AuditHostReachRequest)(nil),       // 81: deplo.agent.v1.AuditHostReachRequest
+	(*ApplyServerLogsRequest)(nil),      // 82: deplo.agent.v1.ApplyServerLogsRequest
+	(*ReadServerLogRequest)(nil),        // 83: deplo.agent.v1.ReadServerLogRequest
+	(*HelloResponse)(nil),               // 84: deplo.agent.v1.HelloResponse
+	(*HostMetrics)(nil),                 // 85: deplo.agent.v1.HostMetrics
+	(*ContainerStatsResponse)(nil),      // 86: deplo.agent.v1.ContainerStatsResponse
+	(*MetricsSample)(nil),               // 87: deplo.agent.v1.MetricsSample
+	(*DeployEvent)(nil),                 // 88: deplo.agent.v1.DeployEvent
+	(*CancelDeployResponse)(nil),        // 89: deplo.agent.v1.CancelDeployResponse
+	(*StackResult)(nil),                 // 90: deplo.agent.v1.StackResult
+	(*VolumeUsageResponse)(nil),         // 91: deplo.agent.v1.VolumeUsageResponse
+	(*StoreResult)(nil),                 // 92: deplo.agent.v1.StoreResult
+	(*ReadStackResponse)(nil),           // 93: deplo.agent.v1.ReadStackResponse
+	(*InspectResponse)(nil),             // 94: deplo.agent.v1.InspectResponse
+	(*CheckPortResponse)(nil),           // 95: deplo.agent.v1.CheckPortResponse
+	(*ProbeHttpResponse)(nil),           // 96: deplo.agent.v1.ProbeHttpResponse
+	(*DockerCleanupResponse)(nil),       // 97: deplo.agent.v1.DockerCleanupResponse
+	(*SelfUpdateResponse)(nil),          // 98: deplo.agent.v1.SelfUpdateResponse
+	(*SelfUninstallResponse)(nil),       // 99: deplo.agent.v1.SelfUninstallResponse
+	(*BackupEvent)(nil),                 // 100: deplo.agent.v1.BackupEvent
+	(*RestoreEvent)(nil),                // 101: deplo.agent.v1.RestoreEvent
+	(*S3CheckResponse)(nil),             // 102: deplo.agent.v1.S3CheckResponse
+	(*S3DeleteResponse)(nil),            // 103: deplo.agent.v1.S3DeleteResponse
+	(*LogChunk)(nil),                    // 104: deplo.agent.v1.LogChunk
+	(*AttachOutput)(nil),                // 105: deplo.agent.v1.AttachOutput
+	(*ListInstancesResponse)(nil),       // 106: deplo.agent.v1.ListInstancesResponse
+	(*ExecResponse)(nil),                // 107: deplo.agent.v1.ExecResponse
+	(*ShellLabelResponse)(nil),          // 108: deplo.agent.v1.ShellLabelResponse
+	(*StartJobResponse)(nil),            // 109: deplo.agent.v1.StartJobResponse
+	(*PollJobResponse)(nil),             // 110: deplo.agent.v1.PollJobResponse
+	(*KillJobResponse)(nil),             // 111: deplo.agent.v1.KillJobResponse
+	(*ListFilesResponse)(nil),           // 112: deplo.agent.v1.ListFilesResponse
+	(*ReadFileResponse)(nil),            // 113: deplo.agent.v1.ReadFileResponse
+	(*FileEntryResult)(nil),             // 114: deplo.agent.v1.FileEntryResult
+	(*DeleteFileResult)(nil),            // 115: deplo.agent.v1.DeleteFileResult
+	(*FilesExistResponse)(nil),          // 116: deplo.agent.v1.FilesExistResponse
+	(*TunnelStatus)(nil),                // 117: deplo.agent.v1.TunnelStatus
+	(*RenewalCSRResponse)(nil),          // 118: deplo.agent.v1.RenewalCSRResponse
+	(*HostInfoResponse)(nil),            // 119: deplo.agent.v1.HostInfoResponse
+	(*TraefikConfigResponse)(nil),       // 120: deplo.agent.v1.TraefikConfigResponse
+	(*RestartControlPlaneResponse)(nil), // 121: deplo.agent.v1.RestartControlPlaneResponse
+	(*UpdateControlPlaneResponse)(nil),  // 122: deplo.agent.v1.UpdateControlPlaneResponse
+	(*ListWorkloadImagesResponse)(nil),  // 123: deplo.agent.v1.ListWorkloadImagesResponse
+	(*InventoryImageResponse)(nil),      // 124: deplo.agent.v1.InventoryImageResponse
+	(*InventoryCandidateResponse)(nil),  // 125: deplo.agent.v1.InventoryCandidateResponse
+	(*StopListeningResponse)(nil),       // 126: deplo.agent.v1.StopListeningResponse
+	(*CaptureScreenshotResponse)(nil),   // 127: deplo.agent.v1.CaptureScreenshotResponse
+	(*ProveAddressesResponse)(nil),      // 128: deplo.agent.v1.ProveAddressesResponse
+	(*ClaimServerResponse)(nil),         // 129: deplo.agent.v1.ClaimServerResponse
+	(*ApplyTeamQuotaResponse)(nil),      // 130: deplo.agent.v1.ApplyTeamQuotaResponse
+	(*RemoveTeamQuotaResponse)(nil),     // 131: deplo.agent.v1.RemoveTeamQuotaResponse
+	(*TeamUsageResponse)(nil),           // 132: deplo.agent.v1.TeamUsageResponse
+	(*ApplyTeamBandwidthResponse)(nil),  // 133: deplo.agent.v1.ApplyTeamBandwidthResponse
+	(*RemoveTeamBandwidthResponse)(nil), // 134: deplo.agent.v1.RemoveTeamBandwidthResponse
+	(*BindAddressResponse)(nil),         // 135: deplo.agent.v1.BindAddressResponse
+	(*UnbindAddressResponse)(nil),       // 136: deplo.agent.v1.UnbindAddressResponse
+	(*AddressUsersResponse)(nil),        // 137: deplo.agent.v1.AddressUsersResponse
+	(*SetNetworkEgressResponse)(nil),    // 138: deplo.agent.v1.SetNetworkEgressResponse
+	(*ApplyHostFirewallResponse)(nil),   // 139: deplo.agent.v1.ApplyHostFirewallResponse
+	(*ApplyTeamSmtpResponse)(nil),       // 140: deplo.agent.v1.ApplyTeamSmtpResponse
+	(*AuditHostReachResponse)(nil),      // 141: deplo.agent.v1.AuditHostReachResponse
+	(*ApplyServerLogsResponse)(nil),     // 142: deplo.agent.v1.ApplyServerLogsResponse
+	(*ReadConnectionLogResponse)(nil),   // 143: deplo.agent.v1.ReadConnectionLogResponse
+	(*ReadAccessLogResponse)(nil),       // 144: deplo.agent.v1.ReadAccessLogResponse
 }
 var file_agent_proto_depIdxs = []int32{
 	0,   // 0: deplo.agent.v1.Agent.Hello:input_type -> deplo.agent.v1.HelloRequest
@@ -761,105 +769,107 @@ var file_agent_proto_depIdxs = []int32{
 	74,  // 80: deplo.agent.v1.Agent.RemoveTeamBandwidth:input_type -> deplo.agent.v1.RemoveTeamBandwidthRequest
 	75,  // 81: deplo.agent.v1.Agent.BindAddress:input_type -> deplo.agent.v1.BindAddressRequest
 	76,  // 82: deplo.agent.v1.Agent.UnbindAddress:input_type -> deplo.agent.v1.UnbindAddressRequest
-	77,  // 83: deplo.agent.v1.Agent.SetNetworkEgress:input_type -> deplo.agent.v1.SetNetworkEgressRequest
-	78,  // 84: deplo.agent.v1.Agent.ApplyHostFirewall:input_type -> deplo.agent.v1.ApplyHostFirewallRequest
-	79,  // 85: deplo.agent.v1.Agent.ApplyTeamSmtp:input_type -> deplo.agent.v1.ApplyTeamSmtpRequest
-	80,  // 86: deplo.agent.v1.Agent.AuditHostReach:input_type -> deplo.agent.v1.AuditHostReachRequest
-	81,  // 87: deplo.agent.v1.Agent.ApplyServerLogs:input_type -> deplo.agent.v1.ApplyServerLogsRequest
-	82,  // 88: deplo.agent.v1.Agent.ReadConnectionLog:input_type -> deplo.agent.v1.ReadServerLogRequest
-	82,  // 89: deplo.agent.v1.Agent.ReadAccessLog:input_type -> deplo.agent.v1.ReadServerLogRequest
-	83,  // 90: deplo.agent.v1.Agent.Hello:output_type -> deplo.agent.v1.HelloResponse
-	84,  // 91: deplo.agent.v1.Agent.Metrics:output_type -> deplo.agent.v1.HostMetrics
-	85,  // 92: deplo.agent.v1.Agent.ContainerStats:output_type -> deplo.agent.v1.ContainerStatsResponse
-	86,  // 93: deplo.agent.v1.Agent.StreamMetrics:output_type -> deplo.agent.v1.MetricsSample
-	87,  // 94: deplo.agent.v1.Agent.Deploy:output_type -> deplo.agent.v1.DeployEvent
-	87,  // 95: deplo.agent.v1.Agent.ReattachDeploy:output_type -> deplo.agent.v1.DeployEvent
-	87,  // 96: deplo.agent.v1.Agent.DeployStream:output_type -> deplo.agent.v1.DeployEvent
-	88,  // 97: deplo.agent.v1.Agent.CancelDeploy:output_type -> deplo.agent.v1.CancelDeployResponse
-	89,  // 98: deplo.agent.v1.Agent.StopStack:output_type -> deplo.agent.v1.StackResult
-	89,  // 99: deplo.agent.v1.Agent.StartStack:output_type -> deplo.agent.v1.StackResult
-	89,  // 100: deplo.agent.v1.Agent.DestroyStack:output_type -> deplo.agent.v1.StackResult
-	89,  // 101: deplo.agent.v1.Agent.Reroute:output_type -> deplo.agent.v1.StackResult
-	11,  // 102: deplo.agent.v1.Agent.ExportVolume:output_type -> deplo.agent.v1.VolumeChunk
-	89,  // 103: deplo.agent.v1.Agent.ImportVolume:output_type -> deplo.agent.v1.StackResult
-	90,  // 104: deplo.agent.v1.Agent.VolumeUsage:output_type -> deplo.agent.v1.VolumeUsageResponse
-	14,  // 105: deplo.agent.v1.Agent.ExportFiles:output_type -> deplo.agent.v1.FilesChunk
-	89,  // 106: deplo.agent.v1.Agent.ImportFiles:output_type -> deplo.agent.v1.StackResult
-	11,  // 107: deplo.agent.v1.Agent.ExportHostPath:output_type -> deplo.agent.v1.VolumeChunk
-	89,  // 108: deplo.agent.v1.Agent.ImportHostPath:output_type -> deplo.agent.v1.StackResult
-	18,  // 109: deplo.agent.v1.Agent.ExportImage:output_type -> deplo.agent.v1.ImageChunk
-	91,  // 110: deplo.agent.v1.Agent.ImportImage:output_type -> deplo.agent.v1.StoreResult
-	92,  // 111: deplo.agent.v1.Agent.ReadStack:output_type -> deplo.agent.v1.ReadStackResponse
-	93,  // 112: deplo.agent.v1.Agent.Inspect:output_type -> deplo.agent.v1.InspectResponse
-	94,  // 113: deplo.agent.v1.Agent.CheckPort:output_type -> deplo.agent.v1.CheckPortResponse
-	95,  // 114: deplo.agent.v1.Agent.ProbeHttp:output_type -> deplo.agent.v1.ProbeHttpResponse
-	96,  // 115: deplo.agent.v1.Agent.DockerCleanup:output_type -> deplo.agent.v1.DockerCleanupResponse
-	97,  // 116: deplo.agent.v1.Agent.SelfUpdate:output_type -> deplo.agent.v1.SelfUpdateResponse
-	98,  // 117: deplo.agent.v1.Agent.SelfUninstall:output_type -> deplo.agent.v1.SelfUninstallResponse
-	99,  // 118: deplo.agent.v1.Agent.Backup:output_type -> deplo.agent.v1.BackupEvent
-	100, // 119: deplo.agent.v1.Agent.Restore:output_type -> deplo.agent.v1.RestoreEvent
-	101, // 120: deplo.agent.v1.Agent.S3Check:output_type -> deplo.agent.v1.S3CheckResponse
-	102, // 121: deplo.agent.v1.Agent.S3Delete:output_type -> deplo.agent.v1.S3DeleteResponse
-	30,  // 122: deplo.agent.v1.Agent.ReadStoreFile:output_type -> deplo.agent.v1.StoreChunk
-	91,  // 123: deplo.agent.v1.Agent.WriteStoreFile:output_type -> deplo.agent.v1.StoreResult
-	100, // 124: deplo.agent.v1.Agent.RestoreFrom:output_type -> deplo.agent.v1.RestoreEvent
-	103, // 125: deplo.agent.v1.Agent.FollowLogs:output_type -> deplo.agent.v1.LogChunk
-	104, // 126: deplo.agent.v1.Agent.Attach:output_type -> deplo.agent.v1.AttachOutput
-	105, // 127: deplo.agent.v1.Agent.ListInstances:output_type -> deplo.agent.v1.ListInstancesResponse
-	106, // 128: deplo.agent.v1.Agent.Exec:output_type -> deplo.agent.v1.ExecResponse
-	107, // 129: deplo.agent.v1.Agent.ShellLabel:output_type -> deplo.agent.v1.ShellLabelResponse
-	108, // 130: deplo.agent.v1.Agent.StartJob:output_type -> deplo.agent.v1.StartJobResponse
-	109, // 131: deplo.agent.v1.Agent.PollJob:output_type -> deplo.agent.v1.PollJobResponse
-	110, // 132: deplo.agent.v1.Agent.KillJob:output_type -> deplo.agent.v1.KillJobResponse
-	111, // 133: deplo.agent.v1.Agent.ListFiles:output_type -> deplo.agent.v1.ListFilesResponse
-	112, // 134: deplo.agent.v1.Agent.ReadFile:output_type -> deplo.agent.v1.ReadFileResponse
-	113, // 135: deplo.agent.v1.Agent.WriteFile:output_type -> deplo.agent.v1.FileEntryResult
-	113, // 136: deplo.agent.v1.Agent.UploadFile:output_type -> deplo.agent.v1.FileEntryResult
-	113, // 137: deplo.agent.v1.Agent.CreateDir:output_type -> deplo.agent.v1.FileEntryResult
-	114, // 138: deplo.agent.v1.Agent.DeleteFile:output_type -> deplo.agent.v1.DeleteFileResult
-	113, // 139: deplo.agent.v1.Agent.RenameFile:output_type -> deplo.agent.v1.FileEntryResult
-	115, // 140: deplo.agent.v1.Agent.FilesExist:output_type -> deplo.agent.v1.FilesExistResponse
-	87,  // 141: deplo.agent.v1.Agent.StartDev:output_type -> deplo.agent.v1.DeployEvent
-	89,  // 142: deplo.agent.v1.Agent.StopDev:output_type -> deplo.agent.v1.StackResult
-	87,  // 143: deplo.agent.v1.Agent.ResetDevWorkspace:output_type -> deplo.agent.v1.DeployEvent
-	89,  // 144: deplo.agent.v1.Agent.TeardownDev:output_type -> deplo.agent.v1.StackResult
-	89,  // 145: deplo.agent.v1.Agent.EnsureGateway:output_type -> deplo.agent.v1.StackResult
-	89,  // 146: deplo.agent.v1.Agent.ProvisionSshUser:output_type -> deplo.agent.v1.StackResult
-	89,  // 147: deplo.agent.v1.Agent.DeprovisionSshUser:output_type -> deplo.agent.v1.StackResult
-	116, // 148: deplo.agent.v1.Agent.StartTunnel:output_type -> deplo.agent.v1.TunnelStatus
-	116, // 149: deplo.agent.v1.Agent.GetTunnel:output_type -> deplo.agent.v1.TunnelStatus
-	89,  // 150: deplo.agent.v1.Agent.StopTunnel:output_type -> deplo.agent.v1.StackResult
-	117, // 151: deplo.agent.v1.Agent.RenewalCSR:output_type -> deplo.agent.v1.RenewalCSRResponse
-	89,  // 152: deplo.agent.v1.Agent.InstallRenewedCert:output_type -> deplo.agent.v1.StackResult
-	118, // 153: deplo.agent.v1.Agent.HostInfo:output_type -> deplo.agent.v1.HostInfoResponse
-	118, // 154: deplo.agent.v1.Agent.SetTimezone:output_type -> deplo.agent.v1.HostInfoResponse
-	119, // 155: deplo.agent.v1.Agent.TraefikConfig:output_type -> deplo.agent.v1.TraefikConfigResponse
-	120, // 156: deplo.agent.v1.Agent.RestartControlPlane:output_type -> deplo.agent.v1.RestartControlPlaneResponse
-	121, // 157: deplo.agent.v1.Agent.UpdateControlPlane:output_type -> deplo.agent.v1.UpdateControlPlaneResponse
-	122, // 158: deplo.agent.v1.Agent.ListWorkloadImages:output_type -> deplo.agent.v1.ListWorkloadImagesResponse
-	123, // 159: deplo.agent.v1.Agent.InventoryImage:output_type -> deplo.agent.v1.InventoryImageResponse
-	124, // 160: deplo.agent.v1.Agent.InventoryCandidate:output_type -> deplo.agent.v1.InventoryCandidateResponse
-	65,  // 161: deplo.agent.v1.Agent.SetLinkAddresses:output_type -> deplo.agent.v1.LinkAddresses
-	125, // 162: deplo.agent.v1.Agent.StopListening:output_type -> deplo.agent.v1.StopListeningResponse
-	126, // 163: deplo.agent.v1.Agent.CaptureScreenshot:output_type -> deplo.agent.v1.CaptureScreenshotResponse
-	127, // 164: deplo.agent.v1.Agent.ProveAddresses:output_type -> deplo.agent.v1.ProveAddressesResponse
-	128, // 165: deplo.agent.v1.Agent.ClaimServer:output_type -> deplo.agent.v1.ClaimServerResponse
-	129, // 166: deplo.agent.v1.Agent.ApplyTeamQuota:output_type -> deplo.agent.v1.ApplyTeamQuotaResponse
-	130, // 167: deplo.agent.v1.Agent.RemoveTeamQuota:output_type -> deplo.agent.v1.RemoveTeamQuotaResponse
-	131, // 168: deplo.agent.v1.Agent.TeamUsage:output_type -> deplo.agent.v1.TeamUsageResponse
-	132, // 169: deplo.agent.v1.Agent.ApplyTeamBandwidth:output_type -> deplo.agent.v1.ApplyTeamBandwidthResponse
-	133, // 170: deplo.agent.v1.Agent.RemoveTeamBandwidth:output_type -> deplo.agent.v1.RemoveTeamBandwidthResponse
-	134, // 171: deplo.agent.v1.Agent.BindAddress:output_type -> deplo.agent.v1.BindAddressResponse
-	135, // 172: deplo.agent.v1.Agent.UnbindAddress:output_type -> deplo.agent.v1.UnbindAddressResponse
-	136, // 173: deplo.agent.v1.Agent.SetNetworkEgress:output_type -> deplo.agent.v1.SetNetworkEgressResponse
-	137, // 174: deplo.agent.v1.Agent.ApplyHostFirewall:output_type -> deplo.agent.v1.ApplyHostFirewallResponse
-	138, // 175: deplo.agent.v1.Agent.ApplyTeamSmtp:output_type -> deplo.agent.v1.ApplyTeamSmtpResponse
-	139, // 176: deplo.agent.v1.Agent.AuditHostReach:output_type -> deplo.agent.v1.AuditHostReachResponse
-	140, // 177: deplo.agent.v1.Agent.ApplyServerLogs:output_type -> deplo.agent.v1.ApplyServerLogsResponse
-	141, // 178: deplo.agent.v1.Agent.ReadConnectionLog:output_type -> deplo.agent.v1.ReadConnectionLogResponse
-	142, // 179: deplo.agent.v1.Agent.ReadAccessLog:output_type -> deplo.agent.v1.ReadAccessLogResponse
-	90,  // [90:180] is the sub-list for method output_type
-	0,   // [0:90] is the sub-list for method input_type
+	77,  // 83: deplo.agent.v1.Agent.AddressUsers:input_type -> deplo.agent.v1.AddressUsersRequest
+	78,  // 84: deplo.agent.v1.Agent.SetNetworkEgress:input_type -> deplo.agent.v1.SetNetworkEgressRequest
+	79,  // 85: deplo.agent.v1.Agent.ApplyHostFirewall:input_type -> deplo.agent.v1.ApplyHostFirewallRequest
+	80,  // 86: deplo.agent.v1.Agent.ApplyTeamSmtp:input_type -> deplo.agent.v1.ApplyTeamSmtpRequest
+	81,  // 87: deplo.agent.v1.Agent.AuditHostReach:input_type -> deplo.agent.v1.AuditHostReachRequest
+	82,  // 88: deplo.agent.v1.Agent.ApplyServerLogs:input_type -> deplo.agent.v1.ApplyServerLogsRequest
+	83,  // 89: deplo.agent.v1.Agent.ReadConnectionLog:input_type -> deplo.agent.v1.ReadServerLogRequest
+	83,  // 90: deplo.agent.v1.Agent.ReadAccessLog:input_type -> deplo.agent.v1.ReadServerLogRequest
+	84,  // 91: deplo.agent.v1.Agent.Hello:output_type -> deplo.agent.v1.HelloResponse
+	85,  // 92: deplo.agent.v1.Agent.Metrics:output_type -> deplo.agent.v1.HostMetrics
+	86,  // 93: deplo.agent.v1.Agent.ContainerStats:output_type -> deplo.agent.v1.ContainerStatsResponse
+	87,  // 94: deplo.agent.v1.Agent.StreamMetrics:output_type -> deplo.agent.v1.MetricsSample
+	88,  // 95: deplo.agent.v1.Agent.Deploy:output_type -> deplo.agent.v1.DeployEvent
+	88,  // 96: deplo.agent.v1.Agent.ReattachDeploy:output_type -> deplo.agent.v1.DeployEvent
+	88,  // 97: deplo.agent.v1.Agent.DeployStream:output_type -> deplo.agent.v1.DeployEvent
+	89,  // 98: deplo.agent.v1.Agent.CancelDeploy:output_type -> deplo.agent.v1.CancelDeployResponse
+	90,  // 99: deplo.agent.v1.Agent.StopStack:output_type -> deplo.agent.v1.StackResult
+	90,  // 100: deplo.agent.v1.Agent.StartStack:output_type -> deplo.agent.v1.StackResult
+	90,  // 101: deplo.agent.v1.Agent.DestroyStack:output_type -> deplo.agent.v1.StackResult
+	90,  // 102: deplo.agent.v1.Agent.Reroute:output_type -> deplo.agent.v1.StackResult
+	11,  // 103: deplo.agent.v1.Agent.ExportVolume:output_type -> deplo.agent.v1.VolumeChunk
+	90,  // 104: deplo.agent.v1.Agent.ImportVolume:output_type -> deplo.agent.v1.StackResult
+	91,  // 105: deplo.agent.v1.Agent.VolumeUsage:output_type -> deplo.agent.v1.VolumeUsageResponse
+	14,  // 106: deplo.agent.v1.Agent.ExportFiles:output_type -> deplo.agent.v1.FilesChunk
+	90,  // 107: deplo.agent.v1.Agent.ImportFiles:output_type -> deplo.agent.v1.StackResult
+	11,  // 108: deplo.agent.v1.Agent.ExportHostPath:output_type -> deplo.agent.v1.VolumeChunk
+	90,  // 109: deplo.agent.v1.Agent.ImportHostPath:output_type -> deplo.agent.v1.StackResult
+	18,  // 110: deplo.agent.v1.Agent.ExportImage:output_type -> deplo.agent.v1.ImageChunk
+	92,  // 111: deplo.agent.v1.Agent.ImportImage:output_type -> deplo.agent.v1.StoreResult
+	93,  // 112: deplo.agent.v1.Agent.ReadStack:output_type -> deplo.agent.v1.ReadStackResponse
+	94,  // 113: deplo.agent.v1.Agent.Inspect:output_type -> deplo.agent.v1.InspectResponse
+	95,  // 114: deplo.agent.v1.Agent.CheckPort:output_type -> deplo.agent.v1.CheckPortResponse
+	96,  // 115: deplo.agent.v1.Agent.ProbeHttp:output_type -> deplo.agent.v1.ProbeHttpResponse
+	97,  // 116: deplo.agent.v1.Agent.DockerCleanup:output_type -> deplo.agent.v1.DockerCleanupResponse
+	98,  // 117: deplo.agent.v1.Agent.SelfUpdate:output_type -> deplo.agent.v1.SelfUpdateResponse
+	99,  // 118: deplo.agent.v1.Agent.SelfUninstall:output_type -> deplo.agent.v1.SelfUninstallResponse
+	100, // 119: deplo.agent.v1.Agent.Backup:output_type -> deplo.agent.v1.BackupEvent
+	101, // 120: deplo.agent.v1.Agent.Restore:output_type -> deplo.agent.v1.RestoreEvent
+	102, // 121: deplo.agent.v1.Agent.S3Check:output_type -> deplo.agent.v1.S3CheckResponse
+	103, // 122: deplo.agent.v1.Agent.S3Delete:output_type -> deplo.agent.v1.S3DeleteResponse
+	30,  // 123: deplo.agent.v1.Agent.ReadStoreFile:output_type -> deplo.agent.v1.StoreChunk
+	92,  // 124: deplo.agent.v1.Agent.WriteStoreFile:output_type -> deplo.agent.v1.StoreResult
+	101, // 125: deplo.agent.v1.Agent.RestoreFrom:output_type -> deplo.agent.v1.RestoreEvent
+	104, // 126: deplo.agent.v1.Agent.FollowLogs:output_type -> deplo.agent.v1.LogChunk
+	105, // 127: deplo.agent.v1.Agent.Attach:output_type -> deplo.agent.v1.AttachOutput
+	106, // 128: deplo.agent.v1.Agent.ListInstances:output_type -> deplo.agent.v1.ListInstancesResponse
+	107, // 129: deplo.agent.v1.Agent.Exec:output_type -> deplo.agent.v1.ExecResponse
+	108, // 130: deplo.agent.v1.Agent.ShellLabel:output_type -> deplo.agent.v1.ShellLabelResponse
+	109, // 131: deplo.agent.v1.Agent.StartJob:output_type -> deplo.agent.v1.StartJobResponse
+	110, // 132: deplo.agent.v1.Agent.PollJob:output_type -> deplo.agent.v1.PollJobResponse
+	111, // 133: deplo.agent.v1.Agent.KillJob:output_type -> deplo.agent.v1.KillJobResponse
+	112, // 134: deplo.agent.v1.Agent.ListFiles:output_type -> deplo.agent.v1.ListFilesResponse
+	113, // 135: deplo.agent.v1.Agent.ReadFile:output_type -> deplo.agent.v1.ReadFileResponse
+	114, // 136: deplo.agent.v1.Agent.WriteFile:output_type -> deplo.agent.v1.FileEntryResult
+	114, // 137: deplo.agent.v1.Agent.UploadFile:output_type -> deplo.agent.v1.FileEntryResult
+	114, // 138: deplo.agent.v1.Agent.CreateDir:output_type -> deplo.agent.v1.FileEntryResult
+	115, // 139: deplo.agent.v1.Agent.DeleteFile:output_type -> deplo.agent.v1.DeleteFileResult
+	114, // 140: deplo.agent.v1.Agent.RenameFile:output_type -> deplo.agent.v1.FileEntryResult
+	116, // 141: deplo.agent.v1.Agent.FilesExist:output_type -> deplo.agent.v1.FilesExistResponse
+	88,  // 142: deplo.agent.v1.Agent.StartDev:output_type -> deplo.agent.v1.DeployEvent
+	90,  // 143: deplo.agent.v1.Agent.StopDev:output_type -> deplo.agent.v1.StackResult
+	88,  // 144: deplo.agent.v1.Agent.ResetDevWorkspace:output_type -> deplo.agent.v1.DeployEvent
+	90,  // 145: deplo.agent.v1.Agent.TeardownDev:output_type -> deplo.agent.v1.StackResult
+	90,  // 146: deplo.agent.v1.Agent.EnsureGateway:output_type -> deplo.agent.v1.StackResult
+	90,  // 147: deplo.agent.v1.Agent.ProvisionSshUser:output_type -> deplo.agent.v1.StackResult
+	90,  // 148: deplo.agent.v1.Agent.DeprovisionSshUser:output_type -> deplo.agent.v1.StackResult
+	117, // 149: deplo.agent.v1.Agent.StartTunnel:output_type -> deplo.agent.v1.TunnelStatus
+	117, // 150: deplo.agent.v1.Agent.GetTunnel:output_type -> deplo.agent.v1.TunnelStatus
+	90,  // 151: deplo.agent.v1.Agent.StopTunnel:output_type -> deplo.agent.v1.StackResult
+	118, // 152: deplo.agent.v1.Agent.RenewalCSR:output_type -> deplo.agent.v1.RenewalCSRResponse
+	90,  // 153: deplo.agent.v1.Agent.InstallRenewedCert:output_type -> deplo.agent.v1.StackResult
+	119, // 154: deplo.agent.v1.Agent.HostInfo:output_type -> deplo.agent.v1.HostInfoResponse
+	119, // 155: deplo.agent.v1.Agent.SetTimezone:output_type -> deplo.agent.v1.HostInfoResponse
+	120, // 156: deplo.agent.v1.Agent.TraefikConfig:output_type -> deplo.agent.v1.TraefikConfigResponse
+	121, // 157: deplo.agent.v1.Agent.RestartControlPlane:output_type -> deplo.agent.v1.RestartControlPlaneResponse
+	122, // 158: deplo.agent.v1.Agent.UpdateControlPlane:output_type -> deplo.agent.v1.UpdateControlPlaneResponse
+	123, // 159: deplo.agent.v1.Agent.ListWorkloadImages:output_type -> deplo.agent.v1.ListWorkloadImagesResponse
+	124, // 160: deplo.agent.v1.Agent.InventoryImage:output_type -> deplo.agent.v1.InventoryImageResponse
+	125, // 161: deplo.agent.v1.Agent.InventoryCandidate:output_type -> deplo.agent.v1.InventoryCandidateResponse
+	65,  // 162: deplo.agent.v1.Agent.SetLinkAddresses:output_type -> deplo.agent.v1.LinkAddresses
+	126, // 163: deplo.agent.v1.Agent.StopListening:output_type -> deplo.agent.v1.StopListeningResponse
+	127, // 164: deplo.agent.v1.Agent.CaptureScreenshot:output_type -> deplo.agent.v1.CaptureScreenshotResponse
+	128, // 165: deplo.agent.v1.Agent.ProveAddresses:output_type -> deplo.agent.v1.ProveAddressesResponse
+	129, // 166: deplo.agent.v1.Agent.ClaimServer:output_type -> deplo.agent.v1.ClaimServerResponse
+	130, // 167: deplo.agent.v1.Agent.ApplyTeamQuota:output_type -> deplo.agent.v1.ApplyTeamQuotaResponse
+	131, // 168: deplo.agent.v1.Agent.RemoveTeamQuota:output_type -> deplo.agent.v1.RemoveTeamQuotaResponse
+	132, // 169: deplo.agent.v1.Agent.TeamUsage:output_type -> deplo.agent.v1.TeamUsageResponse
+	133, // 170: deplo.agent.v1.Agent.ApplyTeamBandwidth:output_type -> deplo.agent.v1.ApplyTeamBandwidthResponse
+	134, // 171: deplo.agent.v1.Agent.RemoveTeamBandwidth:output_type -> deplo.agent.v1.RemoveTeamBandwidthResponse
+	135, // 172: deplo.agent.v1.Agent.BindAddress:output_type -> deplo.agent.v1.BindAddressResponse
+	136, // 173: deplo.agent.v1.Agent.UnbindAddress:output_type -> deplo.agent.v1.UnbindAddressResponse
+	137, // 174: deplo.agent.v1.Agent.AddressUsers:output_type -> deplo.agent.v1.AddressUsersResponse
+	138, // 175: deplo.agent.v1.Agent.SetNetworkEgress:output_type -> deplo.agent.v1.SetNetworkEgressResponse
+	139, // 176: deplo.agent.v1.Agent.ApplyHostFirewall:output_type -> deplo.agent.v1.ApplyHostFirewallResponse
+	140, // 177: deplo.agent.v1.Agent.ApplyTeamSmtp:output_type -> deplo.agent.v1.ApplyTeamSmtpResponse
+	141, // 178: deplo.agent.v1.Agent.AuditHostReach:output_type -> deplo.agent.v1.AuditHostReachResponse
+	142, // 179: deplo.agent.v1.Agent.ApplyServerLogs:output_type -> deplo.agent.v1.ApplyServerLogsResponse
+	143, // 180: deplo.agent.v1.Agent.ReadConnectionLog:output_type -> deplo.agent.v1.ReadConnectionLogResponse
+	144, // 181: deplo.agent.v1.Agent.ReadAccessLog:output_type -> deplo.agent.v1.ReadAccessLogResponse
+	91,  // [91:182] is the sub-list for method output_type
+	0,   // [0:91] is the sub-list for method input_type
 	0,   // [0:0] is the sub-list for extension type_name
 	0,   // [0:0] is the sub-list for extension extendee
 	0,   // [0:0] is the sub-list for field type_name
