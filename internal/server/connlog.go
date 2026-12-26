@@ -311,6 +311,9 @@ var loadConnIndex = func(ctx context.Context) ([]subnet, map[netip.Addr]ctrInfo)
 				labels[f[0]] = f[1:]
 			}
 		}
+		if len(labels) == 0 {
+			return nil, nil
+		}
 		for ip, c := range byIP {
 			f, ok := labels[c.id]
 			info := ctrInfo{id: c.id, name: c.name}

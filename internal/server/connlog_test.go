@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -215,4 +218,78 @@ func TestE2E_watchNetworksHearsDocker(t *testing.T) {
 			t.Fatal("Docker's change was not heard")
 		}
 	}
+}
+
+// A read Docker answers by half is no read: every container would lose its App.
+func TestLoadConnIndex_isNothingWhenDockerFailsHalfway(t *testing.T) {
+	bin := t.TempDir()
+	mode := filepath.Join(bin, "mode")
+	script := `#!/bin/sh
+case "$1 $2" in
+"network ls") echo n1 ;;
+"network inspect") echo '{"Name":"deplo-team-a","IPAM":{"Config":[{"Subnet":"172.20.0.0/16"}]},"Containers":{"c1":{"Name":"web","IPv4Address":"172.20.0.2/16"}}}' ;;
+*) [ "$(cat ` + mode + `)" = up ] || exit 1; echo 'c1|app|web|true|' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	mustWrite(t, mode, "up")
+	subnets, byIP := loadConnIndex(t.Context())
+	want := ctrInfo{id: "c1", name: "web", app: "app", slug: "web"}
+	if len(subnets) != 1 || byIP[netip.MustParseAddr("172.20.0.2")] != want {
+		t.Fatalf("read %v, %+v", subnets, byIP)
+	}
+	mustWrite(t, mode, "down")
+	if subnets, byIP := loadConnIndex(t.Context()); subnets != nil {
+		t.Fatalf("half an answer was taken: %v, %+v", subnets, byIP)
+	}
+}
+
+func TestKeepConnections_countsWhatDockerNeverNamed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wasLoad, wasHost, wasWatch := loadConnIndex, connHostAddrs, watchNetworks
+		t.Cleanup(func() { loadConnIndex, connHostAddrs, watchNetworks = wasLoad, wasHost, wasWatch })
+		ip := netip.MustParseAddr
+		var up atomic.Bool
+		connHostAddrs = func() map[netip.Addr]bool { return nil }
+		loadConnIndex = func(context.Context) ([]subnet, map[netip.Addr]ctrInfo) {
+			if !up.Load() {
+				return nil, nil
+			}
+			return []subnet{{netip.MustParsePrefix("172.20.0.0/16"), "deplo-team-a"}},
+				map[netip.Addr]ctrInfo{ip("172.20.0.2"): {id: "a", app: "a", team: "a"}}
+		}
+		watchNetworks = func(context.Context, chan<- netChange) {}
+		l := (&Service{dataBase: t.TempDir()}).serverLogs()
+		flows := make(chan seenFlow, 16)
+		done := make(chan struct{})
+		go func() { defer close(done); l.keepConnections(t.Context(), flows) }()
+		send := func() {
+			flows <- seenFlow{conntrack.Flow{Proto: 6, Src: ip("172.20.0.2"), Dst: ip("198.51.100.7"), DstPort: 25}, time.Now()}
+			time.Sleep(20 * time.Second)
+		}
+		state := func() [2]int {
+			got, _, _ := readAll(l.conns, "", 0, 10)
+			return [2]int{len(got), int(l.conns.refused())}
+		}
+		send()
+		if got := state(); got != [2]int{0, 1} {
+			t.Fatalf("Docker never answered: %v rows and lost, want one lost", got)
+		}
+		up.Store(true)
+		send()
+		up.Store(false)
+		time.Sleep(time.Minute)
+		send()
+		if got := state(); got != [2]int{2, 1} {
+			t.Fatalf("Docker stopped answering after a read: %v rows and lost, want 2 and 1", got)
+		}
+		if l.conns.unkept(time.Now().Add(-30*time.Second).UnixMilli(), time.Now().UnixMilli()) {
+			t.Fatal("not marked as kept")
+		}
+		close(flows)
+		<-done
+	})
 }
