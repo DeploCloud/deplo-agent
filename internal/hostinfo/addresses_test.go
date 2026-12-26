@@ -50,3 +50,37 @@ func TestContainerIface_skipsBridgesAndVeths(t *testing.T) {
 		}
 	}
 }
+
+func TestOutgoingFirst_putsTheUsualAddressAheadOfItsFamily(t *testing.T) {
+	all := publicOf([]net.Addr{
+		cidr(t, "203.0.113.10/24"),
+		cidr(t, "2001:db8:1::10/64"),
+		cidr(t, "203.0.113.11/24"),
+		cidr(t, "203.0.113.12/24"),
+		cidr(t, "2001:db8:1::11/64"),
+	})
+	for _, c := range []struct {
+		name string
+		out  []string
+		want []string
+	}{
+		{"both", []string{"203.0.113.12", "2001:db8:1::11"},
+			[]string{"203.0.113.12", "203.0.113.10", "2001:db8:1::11", "2001:db8:1::10", "203.0.113.11"}},
+		{"already first", []string{"203.0.113.10", "2001:db8:1::10"}, all},
+		{"behind NAT or no way out", []string{"10.0.0.5", ""}, all},
+	} {
+		if got := outgoingFirst(all, c.out...); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestOutgoing_isAnAddressOfThisHost(t *testing.T) {
+	out := outgoing("udp4", "127.0.0.1:53")
+	if out != "127.0.0.1" {
+		t.Fatalf("outgoing = %q", out)
+	}
+	if out := outgoing("udp4", "not an address"); out != "" {
+		t.Fatalf("outgoing = %q, want none", out)
+	}
+}
