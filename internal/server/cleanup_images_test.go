@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -12,34 +13,35 @@ import (
 )
 
 // The dangling-images scope prunes untagged layers.
-func TestDockerCleanup_danglingImagesArgv_neverAll(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		minAgeHours int32
-		want        string
-	}{
-		{"with an age filter", 168, "image prune --force --filter until=168h"},
-		{"without one", 0, "image prune --force"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newFixture(t)
-			h.install(t)
-			if _, err := newService(t).DockerCleanup(context.Background(), &pb.DockerCleanupRequest{
-				Scopes:      []pb.CleanupScope{pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES},
-				MinAgeHours: tc.minAgeHours,
-			}); err != nil {
-				t.Fatalf("DockerCleanup: %v", err)
-			}
-			got := h.argv()
-			if len(got) != 1 || got[0] != tc.want {
-				t.Fatalf("argv = %q, want [%q]", got, tc.want)
-			}
-			for _, a := range got {
-				if strings.Contains(a, " -a") || strings.Contains(a, "--all") {
-					t.Fatalf("image prune must never be -a/--all, got %q", a)
-				}
-			}
-		})
+// `docker image prune` breaks the pulls running beside it, so a dangling image goes by itself.
+func TestDockerCleanup_danglingImages_oneByOne(t *testing.T) {
+	now, old := time.Now().Format(time.RFC3339Nano), time.Now().Add(-30*24*time.Hour).Format(time.RFC3339Nano)
+	digest := "shop@sha256:" + strings.Repeat("e", 64)
+	h := newFixture(t)
+	h.danglingImages = []string{"idle", "young", "inuse", "bydigest", "justpulled"}
+	h.imageRows = map[string]string{
+		"idle":       "sha256:idle|||" + old + "|500000000||||",
+		"young":      "sha256:young|||" + now + "|1||||",
+		"inuse":      "sha256:aaa|||" + old + "|1||||",
+		"bydigest":   "sha256:bydigest|||" + old + "|700|||0001-01-01T00:00:00Z||" + digest + ",",
+		"justpulled": "sha256:justpulled|||" + old + "|1|||" + now + "||",
+	}
+	h.install(t)
+
+	resp, err := newService(t).DockerCleanup(context.Background(), &pb.DockerCleanupRequest{
+		Scopes:      []pb.CleanupScope{pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES},
+		MinAgeHours: 24,
+	})
+	if err != nil {
+		t.Fatalf("DockerCleanup: %v", err)
+	}
+	want := []string{"rmi sha256:idle", "rmi " + digest}
+	if got := h.argv(); !slices.Equal(got, want) {
+		t.Fatalf("argv = %q, want %q", got, want)
+	}
+	r := resultFor(t, resp, pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES)
+	if r.GetItemsRemoved() != 2 || r.GetReclaimedBytes() != 500000700 {
+		t.Errorf("result = %d items, %d bytes", r.GetItemsRemoved(), r.GetReclaimedBytes())
 	}
 }
 
@@ -266,30 +268,6 @@ func TestDockerCleanup_unusedAppImages_keepPerSlugFloorsAtOne(t *testing.T) {
 		if !containsString(got, w) {
 			t.Fatalf("argv = %q, missing %q", got, w)
 		}
-	}
-}
-
-// items_removed for dangling images is a post-prune OBSERVATION, not our pre-flight guess: an image whose timestamp we cannot parse is never a CANDIDATE of ours (olderThan refuses it), but once docker's own filter removes it the diff counts it anyway.
-func TestDockerCleanup_danglingCount_isPostPruneDiff(t *testing.T) {
-	h := newFixture(t)
-	h.danglingImages = []string{"ddd1111", "xxx2222"}
-	h.imageRows["xxx2222"] = "sha256:xxx|<no value>|<no value>|not-a-timestamp|700000000"
-	h.install(t)
-
-	resp, err := newService(t).DockerCleanup(context.Background(), &pb.DockerCleanupRequest{
-		Scopes:      []pb.CleanupScope{pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES},
-		MinAgeHours: 168,
-	})
-	if err != nil {
-		t.Fatalf("DockerCleanup: %v", err)
-	}
-	r := resultFor(t, resp, pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES)
-	if r.GetItemsRemoved() != 2 {
-		t.Errorf("items_removed = %d, want 2 (the post-prune diff, not the 1-candidate guess)",
-			r.GetItemsRemoved())
-	}
-	if r.GetReclaimedBytes() != 1500000000 {
-		t.Errorf("reclaimed_bytes = %d, want docker's own total", r.GetReclaimedBytes())
 	}
 }
 

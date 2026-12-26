@@ -10,25 +10,21 @@ import (
 	"testing"
 )
 
-// The prune scopes must PRUNE even when their own enumeration finds no candidate: the enumeration is the preview, docker's own `until=` filter is the decision.
+// The build cache must be PRUNED even when the enumeration finds no candidate: the enumeration is the preview, docker's own `until=` filter is the decision.
 func TestDockerCleanup_pruneScopes_runEvenWithZeroCandidates(t *testing.T) {
 	h := newFixture(t)
 	h.buildCacheJSON = `[]`
-	h.danglingImages = nil
 	h.install(t)
 
 	resp, err := newService(t).DockerCleanup(context.Background(), &pb.DockerCleanupRequest{
-		Scopes: []pb.CleanupScope{
-			pb.CleanupScope_CLEANUP_SCOPE_BUILD_CACHE,
-			pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES,
-		},
+		Scopes:      []pb.CleanupScope{pb.CleanupScope_CLEANUP_SCOPE_BUILD_CACHE},
 		MinAgeHours: 24,
 	})
 	if err != nil {
 		t.Fatalf("DockerCleanup: %v", err)
 	}
 	got := h.argv()
-	want := []string{"builder prune --force --filter until=168h", "image prune --force --filter until=24h"}
+	want := []string{"builder prune --force --filter until=168h"}
 	for _, w := range want {
 		if !containsString(got, w) {
 			t.Fatalf("argv = %q, missing %q - zero own-candidates must not skip the prune", got, w)
@@ -45,11 +41,6 @@ func TestDockerCleanup_pruneScopes_runEvenWithZeroCandidates(t *testing.T) {
 		t.Errorf("build cache items = %d (%v), want the 2 record ids from docker's output",
 			bc.GetItemsRemoved(), bc.GetItems())
 	}
-	di := resultFor(t, resp, pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES)
-	if di.GetItemsRemoved() != 0 || len(di.GetItems()) != 0 {
-		t.Errorf("dangling items = %d (%v), want 0 - the post-prune diff saw nothing disappear",
-			di.GetItemsRemoved(), di.GetItems())
-	}
 }
 
 // When docker's printed total is 0B, NOTHING was freed - the enumerated candidates were not removed, and reporting them (count, list, bytes) would be the phantom the history used to carry.
@@ -64,10 +55,7 @@ func TestDockerCleanup_pruneScopes_zeroTotalZeroesTheLine(t *testing.T) {
 	}
 
 	resp, err := newService(t).DockerCleanup(context.Background(), &pb.DockerCleanupRequest{
-		Scopes: []pb.CleanupScope{
-			pb.CleanupScope_CLEANUP_SCOPE_BUILD_CACHE,
-			pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES,
-		},
+		Scopes:      []pb.CleanupScope{pb.CleanupScope_CLEANUP_SCOPE_BUILD_CACHE},
 		MinAgeHours: 168,
 	})
 	if err != nil {
@@ -76,10 +64,9 @@ func TestDockerCleanup_pruneScopes_zeroTotalZeroesTheLine(t *testing.T) {
 	got := h.argv()
 	for _, w := range []string{
 		"builder prune --force --filter until=168h",
-		"image prune --force --filter until=168h",
 	} {
 		if !containsString(got, w) {
-			t.Fatalf("argv = %q, missing %q - both prunes must be attempted", got, w)
+			t.Fatalf("argv = %q, missing %q - the prune must be attempted", got, w)
 		}
 	}
 	for _, r := range resp.GetResults() {
@@ -130,7 +117,7 @@ func TestDockerCleanup_dryRun_removesNothing(t *testing.T) {
 
 // THE FENCE.
 func TestDockerCleanup_neverEmitsAForbiddenPrune(t *testing.T) {
-	forbidden := []string{"system prune", "container prune", "volume prune", "network prune"}
+	forbidden := []string{"system prune", "image prune", "container prune", "volume prune", "network prune"}
 
 	for _, dryRun := range []bool{false, true} {
 		for _, minAge := range []int32{0, 1, 168} {
@@ -175,6 +162,7 @@ func TestDockerCleanup_skipsIndexScopesWhenIndexFails(t *testing.T) {
 		t.Error("a skipped scope must fail the sweep without stopping other scopes")
 	}
 	for _, scope := range []pb.CleanupScope{
+		pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES,
 		pb.CleanupScope_CLEANUP_SCOPE_ORPHAN_BUILDKIT_CACHE,
 		pb.CleanupScope_CLEANUP_SCOPE_UNUSED_APP_IMAGES,
 	} {
@@ -187,7 +175,7 @@ func TestDockerCleanup_skipsIndexScopesWhenIndexFails(t *testing.T) {
 		}
 	}
 	got := h.argv()
-	want := []string{"builder prune --force --all", "image prune --force"}
+	want := []string{"builder prune --force --all"}
 	if len(got) != len(want) {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}

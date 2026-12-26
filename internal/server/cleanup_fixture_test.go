@@ -115,11 +115,6 @@ func (h *hostFixture) install(t *testing.T) {
 				return okResult(out), nil
 			}
 			return okResult("pu0aq3k0be2nxyf87qw0jbh08\nvhcz1lchp7f0nrnu29jj0oy1n\n\nTotal:\t1.5GB\n"), nil
-		case args[0] == "image" && args[1] == "prune":
-			h.mu.Lock()
-			h.danglingImages = nil
-			h.mu.Unlock()
-			return okResult("Deleted Images:\ndeleted: sha256:ddd\ndeleted: sha256:ddd-layer\n\nTotal reclaimed space: 1.5GB\n"), nil
 		}
 		return okResult("Total reclaimed space: 1.5GB\n"), nil
 	}

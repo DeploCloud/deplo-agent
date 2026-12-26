@@ -4,91 +4,60 @@ import (
 	"context"
 	"errors"
 	pb "github.com/DeploCloud/deplo-agent/gen"
-	"log"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 )
 
-func cleanDanglingImages(ctx context.Context, p cleanupParams) *pb.CleanupScopeResult {
+// cleanDanglingImages removes each image by itself: `docker image prune` breaks every pull running beside it,
+// with "lease does not exist" (seen on Docker 29.10 with the containerd store).
+func cleanDanglingImages(ctx context.Context, p cleanupParams, idx *containerIndex) *pb.CleanupScopeResult {
 	r := &pb.CleanupScopeResult{Scope: pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES}
 
-	var estimate int64
-	rawBefore := -1
-	enumFailure := func() string {
-		res, err := dockerQuery(ctx, cleanupQueryTimeout, "image", "ls", "--filter", "dangling=true", "--quiet")
-		if err != nil {
-			return err.Error()
-		}
-		if res.Code != 0 {
-			return dockerErr("image ls", res)
-		}
-		before := uniqueLines(res.Stdout)
-		rawBefore = len(before)
-		images, err := inspectImages(ctx, before)
-		if err != nil {
-			return err.Error()
-		}
-		for _, im := range images {
-			if !olderThan(im.created, p.cutoff) {
-				continue
-			}
-			estimate += im.size
-			addItem(r, im.id)
-			r.ItemsRemoved++
-		}
-		return ""
-	}()
-
-	if p.dryRun {
-		if enumFailure != "" {
-			r.Error = enumFailure
-		}
-		r.ReclaimedBytes = estimate
-		return r
-	}
-	if enumFailure != "" {
-		log.Printf("deplo-agent: dangling-image enumeration failed (%s); pruning anyway", enumFailure)
-	}
-
-	args := []string{"image", "prune", "--force"}
-	if p.minAgeHours > 0 {
-		args = append(args, "--filter", "until="+strconv.Itoa(p.minAgeHours)+"h")
-	}
-	cctx, cancel := context.WithTimeout(ctx, cleanupImagePruneTimeout)
-	defer cancel()
-	pres, err := removeObject(cctx, args...)
+	res, err := dockerQuery(ctx, cleanupQueryTimeout, "image", "ls", "--filter", "dangling=true", "--quiet")
 	if err != nil {
 		return failedScope(r, err.Error())
 	}
-	if pres.Code != 0 {
-		return failedScope(r, dockerErr("image prune", pres))
+	if res.Code != 0 {
+		return failedScope(r, dockerErr("image ls", res))
 	}
-	total, totalKnown := parsePrunedTotal(pres.Stdout)
-	if totalKnown && total == 0 {
-		r.ReclaimedBytes = 0
-		r.ItemsRemoved = 0
-		r.Items = nil
-		return r
+	images, err := inspectImages(ctx, uniqueLines(res.Stdout))
+	if err != nil {
+		return failedScope(r, err.Error())
 	}
-	if totalKnown {
-		r.ReclaimedBytes = total
-	} else {
-		r.ReclaimedBytes = estimate
-	}
-	if rawBefore >= 0 {
-		if res, err := dockerQuery(ctx, cleanupQueryTimeout, "image", "ls", "--filter", "dangling=true", "--quiet"); err == nil && res.Code == 0 {
-			removed := rawBefore - len(uniqueLines(res.Stdout))
-			if removed < 0 {
-				removed = 0
+
+	var failures scopeFailures
+	for _, im := range images {
+		if idx.images[im.id] || !olderThan(im.created, p.cutoff) {
+			continue
+		}
+		// Pulled by digest it has no tag, and its container may be about to start.
+		if im.lastTag != "" && !olderThan(im.lastTag, p.cutoff) {
+			continue
+		}
+		if !p.dryRun {
+			refs := im.digests
+			if len(refs) == 0 {
+				refs = []string{im.id}
 			}
-			r.ItemsRemoved = int32(removed)
-			if removed == 0 {
-				r.Items = nil
+			cctx, cancel := context.WithTimeout(ctx, cleanupRemoveTimeout)
+			rres, rerr := removeObject(cctx, append([]string{"rmi"}, refs...)...)
+			cancel()
+			if rerr != nil {
+				failures.add(im.id, rerr.Error())
+				continue
+			}
+			if rres.Code != 0 {
+				failures.add(im.id, dockerErr("rmi", rres))
+				continue
 			}
 		}
+		r.ReclaimedBytes += im.size
+		addItem(r, im.id)
+		r.ItemsRemoved++
 	}
+	r.Error = failures.summary()
 	return r
 }
 func cleanUnusedAppImages(ctx context.Context, p cleanupParams, idx *containerIndex) *pb.CleanupScopeResult {

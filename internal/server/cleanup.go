@@ -16,7 +16,6 @@ const (
 	cleanupTimeout             = 30 * time.Minute
 	cleanupQueryTimeout        = 60 * time.Second
 	cleanupBuilderPruneTimeout = 10 * time.Minute
-	cleanupImagePruneTimeout   = 5 * time.Minute
 	cleanupRemoveTimeout       = 30 * time.Second
 
 	cleanupMaxItems = 200
@@ -134,7 +133,12 @@ func (s *Service) DockerCleanup(ctx context.Context, req *pb.DockerCleanupReques
 		case pb.CleanupScope_CLEANUP_SCOPE_BUILD_CACHE:
 			r = cleanBuildCache(ctx, params)
 		case pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES:
-			r = cleanDanglingImages(ctx, params)
+			index, err := requireIndex()
+			if err != nil {
+				r = skippedScope(scope, err)
+			} else {
+				r = cleanDanglingImages(ctx, params, index)
+			}
 		case pb.CleanupScope_CLEANUP_SCOPE_ORPHAN_BUILDKIT_CACHE:
 			index, err := requireIndex()
 			if err != nil {
