@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"os/exec"
 	"strconv"
@@ -15,8 +16,9 @@ import (
 // What the host allows of addresses, firewall and logs, asked again at most once a minute.
 var hostProbe struct {
 	sync.Mutex
-	caps []string
-	at   time.Time
+	caps   []string
+	at     time.Time
+	docker string // the last version it answered
 }
 
 // hostCapabilities: each one only where its tool or kernel interface answers, so one missing never hides another.
@@ -27,7 +29,12 @@ func (s *Service) hostCapabilities(ctx context.Context, dockerVersion string) []
 	if time.Since(p.at) < time.Minute {
 		return p.caps
 	}
-	p.at = time.Now()
+	// A Docker restarting, or a Hello given up on, says nothing of what the host can do.
+	p.docker = cmp.Or(dockerVersion, p.docker)
+	ctx = context.WithoutCancel(ctx)
+	if p.docker != "" {
+		p.at = time.Now()
+	}
 	p.caps = []string{"host.audit"}
 	for _, c := range []struct {
 		name string
@@ -35,13 +42,13 @@ func (s *Service) hostCapabilities(ctx context.Context, dockerVersion string) []
 	}{
 		{"ip.bind", func() bool { _, err := exec.LookPath("ip"); return err == nil }},
 		// host_ipv6 came with Docker 28.
-		{"network.egress-ip", func() bool { return dockerMajor(dockerVersion) >= 28 }},
+		{"network.egress-ip", func() bool { return dockerMajor(p.docker) >= 28 }},
 		{"egress.smtp-block", func() bool { _, err := runNft(ctx, renderSMTPBlock(nil), "-c"); return err == nil }},
 		{"host.guard", func() bool { _, err := runNft(ctx, renderHostGuard(), "-c"); return err == nil }},
 		{"egress.log", conntrackOpens},
 		{"proxy.access-log", func() bool { return s.traefikDir() != "" }},
 		// A hosting profile refuses a server without it (hosting-install).
-		{"host.userns-remap", func() bool { _, _, ok := usernsRoot(ctx); return ok }},
+		{"host.userns-remap", func() bool { return p.docker != "" && usernsRemapped(ctx) }},
 	} {
 		if c.ok() {
 			p.caps = append(p.caps, c.name)
