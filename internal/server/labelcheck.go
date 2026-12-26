@@ -32,6 +32,9 @@ func assertOwned(ctx context.Context, container, projectID string) error {
 	if err != nil {
 		return status.Errorf(codes.Unavailable, "inspect %s: %v", container, err)
 	}
+	if res.Code != 0 && !strings.Contains(strings.ToLower(res.Stderr), "no such") {
+		return status.Error(codes.Unavailable, dockerErr("inspect", res))
+	}
 	if res.Code != 0 {
 		return status.Errorf(codes.NotFound, "no such container %q", container)
 	}

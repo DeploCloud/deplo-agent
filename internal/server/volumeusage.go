@@ -37,6 +37,10 @@ func (s *Service) VolumeUsage(
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "docker is not reachable on this host: %v", err)
 	}
+	// A name left out means "no such volume", and a move then leaves its data behind.
+	if res.Code != 0 && !strings.Contains(strings.ToLower(res.Stderr), "no such volume") {
+		return nil, status.Error(codes.Unavailable, dockerErr("volume inspect", res))
+	}
 
 	out := &pb.VolumeUsageResponse{}
 	for _, line := range strings.Split(res.Stdout, "\n") {

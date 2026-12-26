@@ -88,6 +88,10 @@ func listProjectContainers(ctx context.Context, projectID string) ([]containerRo
 	if err != nil {
 		return nil, err
 	}
+	// An empty list means nothing is left here: the panel forgets what it was taking down.
+	if res.Code != 0 {
+		return nil, status.Error(codes.Unavailable, dockerErr("ps", res))
+	}
 	rows := []containerRow{}
 	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
 		line = strings.TrimSpace(line)

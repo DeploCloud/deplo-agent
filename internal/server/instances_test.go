@@ -1,6 +1,14 @@
 package server
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+)
 
 // The exposed flag drives which container the console and the log viewer default to.
 func TestIsExposed(t *testing.T) {
@@ -105,5 +113,24 @@ func TestTrimTrailingReplicaIndex(t *testing.T) {
 		if got := trimTrailingReplicaIndex(in); got != want {
 			t.Errorf("trimTrailingReplicaIndex(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// While Docker is down nothing is "gone": the panel would forget an App it was deleting, or call one not running.
+func TestDockerDown_isNotAnEmptyServer(t *testing.T) {
+	dockerOnPath(t, "echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1")
+	s := newTestService(t)
+	if res, err := s.ListInstances(context.Background(), &pb.ListInstancesRequest{ProjectId: "prj_a", Slug: "shop"}); err == nil {
+		t.Errorf("the server answers it holds %d containers", len(res.GetInstances()))
+	}
+	if res, err := s.VolumeUsage(context.Background(), &pb.VolumeUsageRequest{VolumeNames: []string{"deplo-shop_data"}}); err == nil {
+		t.Errorf("the server answers it holds %d volumes", len(res.GetVolumes()))
+	}
+	if err := assertOwned(context.Background(), "deplo-shop", "prj_a"); status.Code(err) != codes.Unavailable {
+		t.Errorf("the container is reported as %v", err)
+	}
+	dockerOnPath(t, "echo 'error: no such object: deplo-shop' >&2; exit 1")
+	if err := assertOwned(context.Background(), "deplo-shop", "prj_a"); status.Code(err) != codes.NotFound {
+		t.Errorf("a container that is gone is reported as %v", err)
 	}
 }
