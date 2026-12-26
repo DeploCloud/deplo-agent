@@ -122,3 +122,31 @@ sleep 60`)
 		t.Fatal("the command outlived the call that ran it")
 	}
 }
+
+// On a busy server the probe times out: a cron job was told its container has no shell, a command ran without one.
+func TestShellProbe_noAnswerIsNotNoShell(t *testing.T) {
+	was := shellProbeWait
+	shellProbeWait = 200 * time.Millisecond
+	t.Cleanup(func() { shellProbeWait = was })
+	dockerOnPath(t, `case "$*" in inspect*) echo prj_a ;; *" sh -c :"*) sleep 5 ;;
+*) echo 'exec: "bash": executable file not found in $PATH' >&2; exit 126 ;; esac`)
+	s := newTestService(t)
+	if res, err := s.Exec(context.Background(), &pb.ExecRequest{ProjectId: "prj_a", Container: "deplo-slow", Command: "echo $HOME"}); err == nil {
+		t.Fatalf("the command ran with no shell: %+v", res)
+	}
+	for _, shell := range []string{"", "sh"} {
+		job, err := s.StartJob(context.Background(), &pb.StartJobRequest{
+			ProjectId: "prj_a", Container: "deplo-slow", Shell: shell, Command: "date"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p *pb.PollJobResponse
+		waitWithin(t, 10*time.Second, "the job to end", func() bool {
+			p, _ = s.PollJob(context.Background(), &pb.PollJobRequest{JobId: job.GetJobId()})
+			return !p.GetRunning()
+		})
+		if !strings.Contains(p.GetStderr(), "did not answer") {
+			t.Fatalf("shell %q: the job says %q", shell, p.GetStderr())
+		}
+	}
+}

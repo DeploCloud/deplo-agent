@@ -2,10 +2,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -38,6 +42,8 @@ var shellCandidates = []shellCandidate{
 }
 
 const shellTTL = 5 * time.Minute
+
+var shellProbeWait = 5 * time.Second
 
 // execOutputTailBytes bounds what a container can make the agent buffer per stream on one Exec.
 const execOutputTailBytes = 1 << 20
@@ -77,27 +83,30 @@ func evictShellCacheLocked(now time.Time) {
 	}
 }
 
-func resolveShellPlan(ctx context.Context, name, image string) shellPlan {
+var errNoShellAnswer = errors.New("the container did not answer in time, so nothing was run: try again")
+
+// resolveShellPlan errors when the container did not answer, which is not the same as having no shell.
+func resolveShellPlan(ctx context.Context, name, image string) (shellPlan, error) {
 	shellCacheMu.Lock()
 	hit, ok := shellCache[name]
 	shellCacheMu.Unlock()
 	if ok && hit.image == image && time.Since(hit.at) < shellTTL {
-		return hit.plan
+		return hit.plan, nil
 	}
 
 	plan := shellPlan{run: nil}
 	for _, c := range shellCandidates {
 		args := append([]string{"exec", name}, c.probe...)
-		res, err := dockercli.RunTail(ctx, 5*time.Second, execOutputTailBytes, args...)
-		if err != nil {
-			return shellPlan{run: nil}
+		res, err := dockercli.RunTail(ctx, shellProbeWait, execOutputTailBytes, args...)
+		if err != nil || res.Code < 0 {
+			return shellPlan{run: nil}, errNoShellAnswer
 		}
 		if res.Code == 0 {
 			plan = shellPlan{run: c.run}
 			break
 		}
 		if isDockerLevelStderr(res.Stderr) {
-			return shellPlan{run: nil}
+			return shellPlan{run: nil}, nil
 		}
 	}
 	shellCacheMu.Lock()
@@ -107,11 +116,11 @@ func resolveShellPlan(ctx context.Context, name, image string) shellPlan {
 	}
 	shellCache[name] = shellCacheEntry{plan: plan, image: image, at: now}
 	shellCacheMu.Unlock()
-	return plan
+	return plan, nil
 }
 
 func shellLabelFor(ctx context.Context, name, image string) string {
-	plan := resolveShellPlan(ctx, name, image)
+	plan, _ := resolveShellPlan(ctx, name, image)
 	if plan.raw() {
 		return "raw exec (no shell)"
 	}
@@ -166,7 +175,10 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 		return &pb.ExecResponse{Code: 0, RawMode: false}, nil
 	}
 
-	plan := resolveShellPlan(ctx, name, req.GetImage())
+	plan, err := resolveShellPlan(ctx, name, req.GetImage())
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
 	if !plan.raw() {
 		res, err := runExec(ctx, append(append([]string{name}, plan.run...), command)...)
 		if err != nil {

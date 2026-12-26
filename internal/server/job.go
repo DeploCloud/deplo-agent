@@ -132,23 +132,34 @@ func (s *Service) runJob(ctx context.Context, id string, req *pb.StartJobRequest
 	}
 
 	var prefix []string
+	noAnswer := func(err error) { s.finishJob(j, -1, false, "", err.Error()) }
 	switch req.GetShell() {
 	case "bash":
-		if !hasShell(ctx, container, "bash") {
+		if has, err := hasShell(ctx, container, "bash"); err != nil {
+			noAnswer(err)
+			return
+		} else if !has {
 			s.finishJob(j, -1, false, "",
 				"This container has no bash. Switch the job to sh.")
 			return
 		}
 		prefix = []string{"bash", "-c"}
 	case "sh":
-		if !hasShell(ctx, container, "sh") {
+		if has, err := hasShell(ctx, container, "sh"); err != nil {
+			noAnswer(err)
+			return
+		} else if !has {
 			s.finishJob(j, -1, false, "",
 				"This container has no shell, so it cannot run a cron job.")
 			return
 		}
 		prefix = []string{"sh", "-c"}
 	default:
-		plan := resolveShellPlan(ctx, container, req.GetImage())
+		plan, err := resolveShellPlan(ctx, container, req.GetImage())
+		if err != nil {
+			noAnswer(err)
+			return
+		}
 		if plan.raw() {
 			s.finishJob(j, -1, false, "",
 				"This container has no shell, so it cannot run a cron job.")
@@ -251,9 +262,12 @@ func (s *Service) finishJob(j *job, code int32, timedOut bool, extraOut, extraEr
 	j.done = true
 }
 
-func hasShell(ctx context.Context, container, shell string) bool {
-	res, err := dockercli.RunTail(ctx, 5*time.Second, execOutputTailBytes, "exec", container, shell, "-c", ":")
-	return err == nil && res.Code == 0
+func hasShell(ctx context.Context, container, shell string) (bool, error) {
+	res, err := dockercli.RunTail(ctx, shellProbeWait, execOutputTailBytes, "exec", container, shell, "-c", ":")
+	if err != nil || res.Code < 0 {
+		return false, errNoShellAnswer
+	}
+	return res.Code == 0, nil
 }
 
 // PollJob reports a job's state.
