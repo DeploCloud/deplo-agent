@@ -136,25 +136,36 @@ func (s *Service) runAccessLog(ctx context.Context) {
 func (s *Service) ingestAccessLog(ctx context.Context, pos *accessPos) {
 	j := s.serverLogs().access
 	path := filepath.Join(s.accessLogDir(), accessLogFile)
-	size, _, err := readAccessFrom(path, pos, j)
-	if err != nil {
-		return
-	}
-	j.mark(time.Now())
-	if size == 0 || (size < accessRotateBytes && time.Since(pos.RotatedAt) < accessRotateAge) {
-		return
-	}
 	old := path + ".1"
-	if os.Rename(path, old) != nil {
+	// An old file still there is a rotation not finished: the proxy may be writing it.
+	if _, err := os.Stat(old); err != nil {
+		size, _, err := readAccessFrom(path, pos, j)
+		if err != nil {
+			return
+		}
+		j.mark(time.Now())
+		if size == 0 || (size < accessRotateBytes && time.Since(pos.RotatedAt) < accessRotateAge) || os.Rename(path, old) != nil {
+			return
+		}
+	} else if _, _, err := readAccessFrom(old, pos, j); err != nil {
+		return
+	} else {
+		j.mark(time.Now())
+	}
+	// The proxy reopens its file on USR1; until it was told it writes the old one, which stays.
+	res, err := dockercli.Run(ctx, 15*time.Second, "kill", "--signal", "USR1", traefikContainer)
+	if err != nil || res.Code != 0 {
 		return
 	}
-	// The proxy reopens its file on USR1; what it wrote meanwhile went to the old one, read below.
-	_, _ = dockercli.Run(ctx, 15*time.Second, "kill", "--signal", "USR1", traefikContainer)
 	sleepCtx(ctx, 2*time.Second)
-	_, _, _ = readAccessFrom(old, pos, j)
+	if ctx.Err() != nil {
+		return
+	}
+	if _, _, err := readAccessFrom(old, pos, j); err != nil {
+		return
+	}
 	_ = os.Remove(old)
 	*pos = accessPos{RotatedAt: time.Now()}
-	j.flush()
 }
 
 // readAccessFrom adds the whole lines of path past pos, starting again at 0 on a new file.
