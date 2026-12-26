@@ -24,9 +24,7 @@ message VolumeChunk {
     // overwrites rather than merges into whatever the freshly-provisioned stack
     // initialised).
     bool wipe_first = 2;
-    // Set: the stream is a set-aside copy of this volume, written into volume_name, a new dated copy
-    // (`<aside_of>-aside-<UTC time>`) made with its labels. Hello capability `volumes.newest-wins`.
-    string aside_of = 3;
+    reserved 3;
   }
   oneof frame {
     Header header = 1;
@@ -39,17 +37,14 @@ message VolumeChunk {
 message VolumeUsageRequest {
   // FULL Docker named volumes, validated like ExportVolumeRequest.volume_name.
   repeated string volume_names = 1;
-  // Also every dated copy a returning cluster member set aside of these volumes.
-  repeated string set_aside_of = 2;
+  reserved 2;
 }
 
 message VolumeUsage {
   string volume_name = 1;
   // On-disk bytes (allocated blocks, so a sparse file counts what it occupies).
   int64 bytes = 2;
-  // Set on a set-aside copy: the volume it is a copy of, and when it was made.
-  string set_aside_of = 3;
-  int64 set_aside_at_ms = 4;
+  reserved 3, 4;
   // On-disk bytes of its biggest file: a copy that rebuilds it holds it twice meanwhile.
   int64 largest_file_bytes = 5;
 }
@@ -58,21 +53,6 @@ message VolumeUsageResponse {
   // One entry per volume that EXISTS; an absent name is simply omitted, never
   // reported as zero - "no such volume" is not "an empty volume".
   repeated VolumeUsage volumes = 1;
-}
-
-message RemoveSetAsideRequest {
-  string volume_name = 1;
-}
-
-message SetAsideRequest {
-  // The stack whose volumes they are; it is locked while they are copied.
-  string slug = 1;
-  repeated string volume_names = 2;
-}
-
-message SetAsideResponse {
-  // One per volume copied aside, with set_aside_of and set_aside_at_ms set.
-  repeated VolumeUsage copies = 1;
 }
 
 message ExportFilesRequest {

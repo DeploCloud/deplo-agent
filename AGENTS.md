@@ -21,8 +21,7 @@ control plane never touches a Docker socket; everything host-coupled arrives her
   4003 means another machine uses this identity, noted as `identity-in-use` for `install-agent.sh`.
 - `internal/capture/` - the deployment screenshot browser (see below).
 - `proto/` - the wire contract, owned here: `agent.proto` holds the Agent service, one file per domain
-  holds its messages, all in one package. Its cluster RPCs live on the `cluster` branch; here they answer
-  Unimplemented.
+  holds its messages, all in one package.
 - `gen/` - generated. Never hand-edit; `make proto` owns it.
 
 ## Comments

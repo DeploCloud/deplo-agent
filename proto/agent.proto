@@ -8,11 +8,6 @@ import "addresses.proto";
 import "backups.proto";
 import "capture.proto";
 import "cleanup.proto";
-import "cluster.proto";
-import "cluster_dns.proto";
-import "cluster_forwarders.proto";
-import "cluster_network.proto";
-import "cluster_replicas.proto";
 import "console.proto";
 import "cron.proto";
 import "deploy.proto";
@@ -92,14 +87,6 @@ service Agent {
   // volume-naming scheme stays control-plane-side, as for backup and move).
   rpc VolumeUsage(VolumeUsageRequest) returns (VolumeUsageResponse);
 
-  // Removes one dated copy a returning cluster member set aside (VolumeUsage set_aside_of lists them).
-  // Refuses any volume that is not such a copy. Hello capability `volumes.set-aside`.
-  rpc RemoveSetAside(RemoveSetAsideRequest) returns (StackResult);
-
-  // Copies each named volume of a stack aside under a dated name, as a returning member does, before a copy that
-  // arrives writes over it or its stack goes. An absent volume is skipped. Hello capability `volumes.newest-wins`.
-  rpc SetAside(SetAsideRequest) returns (SetAsideResponse);
-
   // Copy a service's host-side FILES DIR (<stack_dir>/files/<slug>) across hosts, for a
   // server move - the sibling of ExportVolume/ImportVolume for the one piece of a
   // service's state that is NOT a Docker volume.
@@ -158,123 +145,6 @@ service Agent {
   // binary, and the state dir under --agent-dir (mTLS materials included). The sibling
   // of SelfUpdate, and the ONLY RPC that ends the agent's own life.
   rpc SelfUninstall(SelfUninstallRequest) returns (SelfUninstallResponse);
-
-  // ---- CLUSTER HOST (Hello capability "cluster.host"): this agent installs, supervises
-  // and removes the deplo-cluster binary and forwards the control plane's calls to it, so
-  // the control plane never dials a leader (ADR-0043). ----
-
-  // Install the pinned deplo-cluster binary (checksum verified, forward-only) and run it as
-  // the cluster leader, or as the relay too. Calling it again with a newer version updates it.
-  rpc InstallCluster(InstallClusterRequest) returns (InstallClusterResponse);
-
-  // Stop the supervised leader and delete its binary and state. Idempotent.
-  rpc RemoveCluster(RemoveClusterRequest) returns (RemoveClusterResponse);
-
-  // What this host runs: installed or not, running or not, which version.
-  rpc ClusterStatus(ClusterStatusRequest) returns (ClusterStatusResponse);
-
-  // Forward one call to the leader process on this host and return its answer verbatim.
-  // The agent does not read the payload; an unreachable leader is UNAVAILABLE.
-  rpc ClusterCall(ClusterCallRequest) returns (ClusterCallResponse);
-
-  // ---- CLUSTER MEMBER (Hello capability "cluster"): this agent is a party of a cluster
-  // (ADR-0044). It dials every relay it knows and holds one connection to each; it never
-  // accepts an incoming one. ----
-
-  // Make this agent a cluster member (or stop being one) and name the relays to dial besides
-  // Deplo's own. A saved choice survives a restart; the relay set follows the panel's address.
-  rpc SetClusterMember(SetClusterMemberRequest) returns (SetClusterMemberResponse);
-
-  // ---- CLUSTER WATCH (#195, Hello capability "cluster.host"): the control plane's long-lived
-  // view of the leader on this host. ----
-
-  // Stream the leader's events after `since`, one JSON line each, until the caller cancels. The
-  // first line is the leader's hello (newest sequence, whether the buffer dropped events). The
-  // agent does not read the lines. A leader that is not running is UNAVAILABLE.
-  rpc ClusterWatch(ClusterWatchRequest) returns (stream ClusterWatchLine);
-
-  // ---- CLUSTER IMAGES (Hello capability "cluster.images"): copy a built image to another
-  // member of the same cluster over the relay, as ciphertext (ADR-0044). ----
-
-  // Send a locally built image to one member, which keeps the App's last releases and prunes
-  // older ones. A member that already holds the ref answers without a transfer.
-  rpc CopyClusterImage(CopyClusterImageRequest) returns (CopyClusterImageResponse);
-
-  // Tell this member to accept one image from one member, once, within the copy's time limit.
-  // An image stream that matches no such entry is refused.
-  rpc ExpectClusterImage(ExpectClusterImageRequest) returns (ExpectClusterImageResponse);
-
-  // The registry images this member keeps ready to take over its cluster's workloads (capability
-  // "cluster.failover.images"): it pulls the missing ones one at a time while a tenth of its disk stays
-  // free, and cleanup spares every one listed. Each call replaces the list.
-  rpc HoldFailoverImages(HoldFailoverImagesRequest) returns (HoldFailoverImagesResponse);
-
-  // Tell this member to keep one backup from one member in its store, once, within the copy's time
-  // limit (capability "backup-store.member"). A backup stream that matches no such entry is refused.
-  rpc ExpectClusterBackup(ExpectClusterBackupRequest) returns (ExpectClusterBackupResponse);
-
-  // Tell this member that one member reads one backup from its store, once, within the copy's time
-  // limit (capability "backup-store.fetch"). A read that matches no such entry gets no byte.
-  rpc ExpectClusterFetch(ExpectClusterFetchRequest) returns (ExpectClusterFetchResponse);
-
-  // Tell this member to take one volume from one member, once, within the copy's time limit
-  // (capability "volume-copy.member"). A volume stream that matches no such entry is refused.
-  rpc ExpectClusterVolume(ExpectClusterVolumeRequest) returns (ExpectClusterVolumeResponse);
-
-  // Copy one of this host's volumes into the same volume on another member, over the cluster's
-  // private network, which was told to expect it. path "none": no path joins them, nothing was read.
-  rpc SendClusterVolume(SendClusterVolumeRequest) returns (SendClusterVolumeResponse);
-
-  // ---- CLUSTER NAME FORWARDERS (#200, Hello capability "cluster.forwarders"; a compose service's
-  // names, and every port of a name, need "cluster.forwarders.services") ----
-
-  // Hand this member the names it holds on its Environments' networks and the streams it accepts
-  // for its own workloads. The full set each time; one not listed is removed. Never sent to a
-  // member that is not in a cluster.
-  rpc SetClusterForwarders(SetClusterForwardersRequest) returns (SetClusterForwardersResponse);
-
-  // The certificates this server's proxy holds for some hostnames (ADR-0048, Hello capability
-  // "cluster.answers.certificates"): its ACME store's and those a failover installed as files. One whose
-  // digest Deplo already holds comes back without its key.
-  rpc ReadProxyCertificates(ReadProxyCertificatesRequest) returns (ReadProxyCertificatesResponse);
-
-  // ---- REPLICATION OF APP DATA (Hello capability "cluster.replicas") ----
-
-  // Hand this member the cluster's replicated Apps. The member running one sends its Volumes and
-  // Files to every other member as they change; each keeps a copy, which a failover restore marked
-  // from_replica puts in place. The full set each time; one not listed loses its copy here.
-  rpc SetClusterReplicas(SetClusterReplicasRequest) returns (SetClusterReplicasResponse);
-
-  // How each copy on this member stands.
-  rpc ClusterReplicaStatus(ClusterReplicaStatusRequest) returns (ClusterReplicaStatusResponse);
-
-  // A move onto this member (Hello capability "cluster.replicas.move"): the copy here takes the last
-  // changes from the member the App left, once it stopped there, and becomes the App's data.
-  rpc PromoteClusterReplica(PromoteClusterReplicaRequest) returns (PromoteClusterReplicaResponse);
-
-  // ---- THE CLUSTER'S NETWORK (ADR-0047, Hello capability "cluster.network") ----
-
-  // Put this server on a cluster's private network with every other server of the cluster, or take
-  // it off with no peers. The full set each time; it answers with its key and how each peer is reached.
-  rpc SetClusterNetwork(SetClusterNetworkRequest) returns (SetClusterNetworkResponse);
-
-  // ---- KEY ROTATIONS (ADR-0050, Hello capability "cluster.rotation") ----
-
-  // Hand this server the key rotations of its cluster's servers: a peer its tables name by `from` may
-  // now present `to`, and is still that peer. Deplo hands them before a rotated key is installed, so
-  // a server off when it is promoted still reaches it. The full set each time; none forgets them.
-  rpc SetClusterRotations(SetClusterRotationsRequest) returns (SetClusterRotationsResponse);
-
-  // ---- THE CLUSTER'S DNS ZONE (ADR-0049, Hello capability "dns.zone") ----
-
-  // Hand this member the DNS zones delegated to its cluster. It answers for them on port 53 from an
-  // unprivileged process, naming the members it hears over the private network. The full set each
-  // time; no zones stops it answering for the cluster. Kept on disk, so it answers with Deplo down.
-  rpc SetClusterZone(SetClusterZoneRequest) returns (SetClusterZoneResponse);
-
-  // Hand this server the location table its name server places visitors with (ADR-0049 phase 2), as
-  // Deplo's release carries it; gated on Hello "dns.geo". Kept on disk; no server fetches one itself.
-  rpc SetGeoTable(SetGeoTableRequest) returns (SetGeoTableResponse);
 
   // ---- BACKUPS: dump/restore a database or project to/from a DESTINATION, plus the
   // affordances the control plane needs (connectivity check + object delete).

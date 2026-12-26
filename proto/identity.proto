@@ -101,10 +101,7 @@ message ProveAddressesResponse {
 }
 
 message ClaimServerRequest {
-  // Every cluster this Deplo has, on any server.
-  repeated string cluster_ids = 1;
-  // Whether this Deplo runs a cluster leader or relay on this server.
-  bool cluster_host = 2;
+  reserved 1, 2;
 }
 
 message ClaimServerResponse {

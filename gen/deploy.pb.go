@@ -179,8 +179,7 @@ type DeployRequest struct {
 	// Advertised as `volumes.adopt`.
 	AdoptVolumes []*VolumeAdoption `protobuf:"bytes,31,rep,name=adopt_volumes,json=adoptVolumes,proto3" json:"adopt_volumes,omitempty"`
 	// A stack built from its source: only update the app's working copy at this
-	// source (git or upload), build and start nothing. Keeps a cluster member's
-	// checkout in step for a failover. Hello `deploy.compose.checkout`.
+	// source (git or upload), build and start nothing. Hello `deploy.compose.checkout`.
 	CheckoutOnly bool `protobuf:"varint,32,opt,name=checkout_only,json=checkoutOnly,proto3" json:"checkout_only,omitempty"`
 	// The App's team has a quota: its build runs in the team's builder, inside the team's slice.
 	// Hello `quota.team-slice`.

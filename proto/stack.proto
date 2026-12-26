@@ -20,9 +20,7 @@ message StackRef {
   // -v` finds. Every entry must start with `deplo-` (the agent refuses the rest), so
   // this can only ever reclaim volumes Deplo itself creates.
   repeated string reclaim_volumes = 3;
-  // DestroyStack only: the set-aside copies of those volumes and of the stack's Files
-  // go too, for an App that is deleted (capability `teardown.set-aside`).
-  bool drop_set_aside = 5;
+  reserved 5;
   // StopStack only: stop just these compose services instead of the whole stack. Empty
   // stops everything, which is what every caller before the restart-loop guard meant.
   // Field 4 is ADDITIVE (contract stays V1); gated on the `stack.stop-services` capability.
