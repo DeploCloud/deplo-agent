@@ -17,6 +17,7 @@ import (
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
+	"github.com/DeploCloud/deplo-agent/internal/room"
 )
 
 var deniedHostRoots = []string{
@@ -255,7 +256,7 @@ func (s *Service) ImportHostPath(stream pb.Agent_ImportHostPathServer) error {
 	}
 
 	var recvErr, wipeErr error
-	var received int64
+	var received, looked int64
 	digest := sha256.New()
 	wiped := false
 	for {
@@ -274,6 +275,13 @@ func (s *Service) ImportHostPath(stream pb.Agent_ImportHostPathServer) error {
 					break
 				}
 				wiped = true
+			}
+			if received == 0 || received-looked >= room.Step/4 {
+				looked = received
+				if err := room.CheckDir(place.mount); err != nil {
+					recvErr = err
+					break
+				}
 			}
 			received += int64(len(data))
 			digest.Write(data)
