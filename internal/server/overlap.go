@@ -34,7 +34,7 @@ func (s *Service) startStandIn(ctx context.Context, req *pb.DeployRequest, live 
 	slug := req.GetSlug()
 	// The last deploy's stand-in may still be on its way out, and it is taken down with this file.
 	unlock := s.lockStack(slug)
-	err := os.WriteFile(s.stackPath(slug+standInSuffix), []byte(req.GetStandInComposeYaml()), 0o600)
+	err := writeFileAtomic(s.stackPath(slug+standInSuffix), []byte(req.GetStandInComposeYaml()), 0o600)
 	unlock()
 	if err != nil {
 		e.log("warn", "Could not keep the app online during this deploy ("+err.Error()+"), so it goes offline briefly.")

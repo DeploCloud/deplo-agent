@@ -82,12 +82,8 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, standIn b
 
 func (s *Service) writeStackFiles(req *pb.DeployRequest, e *emitter) (envFile, projectDir string, ok bool) {
 	stackFile := s.stackPath(req.GetSlug())
-	if err := os.WriteFile(stackFile, []byte(req.GetComposeYaml()), 0o600); err != nil {
+	if err := writeFileAtomic(stackFile, []byte(req.GetComposeYaml()), 0o600); err != nil {
 		e.result(false, "write stack file: "+err.Error(), "")
-		return "", "", false
-	}
-	if err := os.Chmod(stackFile, 0o600); err != nil {
-		e.result(false, "secure stack file: "+err.Error(), "")
 		return "", "", false
 	}
 	if !isStack(req) {

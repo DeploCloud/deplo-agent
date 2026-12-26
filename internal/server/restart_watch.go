@@ -165,7 +165,7 @@ func (w *restartWatcher) release(slug string, rule *pb.RestartRule, deployed boo
 	}
 	w.states[slug] = st
 	if raw, err := protojson.Marshal(rule); err == nil {
-		_ = os.WriteFile(w.path(slug), raw, 0o600)
+		_ = writeFileAtomic(w.path(slug), raw, 0o600)
 	}
 }
 

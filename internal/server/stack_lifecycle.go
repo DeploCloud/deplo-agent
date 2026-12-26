@@ -250,10 +250,7 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	}
 
 	stackFile := s.stackPath(slug)
-	if err := os.Chmod(stackFile, 0o600); err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
-	if err := os.WriteFile(stackFile, []byte(req.GetComposeYaml()), 0o600); err != nil {
+	if err := writeFileAtomic(stackFile, []byte(req.GetComposeYaml()), 0o600); err != nil {
 		return &pb.StackResult{Ok: false, Error: "write stack file: " + err.Error()}, nil
 	}
 
