@@ -28,7 +28,17 @@ func PublicAddresses() []string {
 			addrs = append(addrs, a...)
 		}
 	}
-	return outgoingFirst(publicOf(addrs), outgoing("udp4", "1.1.1.1:53"), outgoing("udp6", "[2606:4700:4700::1111]:53"))
+	return outgoingFirst(publicOf(addrs), OutgoingAddresses()...)
+}
+
+// OutgoingAddresses is the address this host leaves from towards the internet, one per family with a way out.
+func OutgoingAddresses() []string {
+	return reachable(outgoing("udp4", "1.1.1.1:53"), outgoing("udp6", "[2606:4700:4700::1111]:53"))
+}
+
+// reachable drops the families with no way out, and deplo-clat's.
+func reachable(out ...string) []string {
+	return slices.DeleteFunc(out, func(a string) bool { return a == "" || ietf.Contains(net.ParseIP(a)) })
 }
 
 // outgoing is the address the kernel would leave from towards to. A UDP dial only picks the route: nothing is sent.

@@ -55,6 +55,9 @@ message HelloResponse {
   string disk_quota = 11;
   // Why this server has no disk per team, e.g. "docker" (one data-root for every team).
   string disk_quota_reason = 12;
+  // The address this host leaves from towards the internet, one per family, private ones included: behind NAT it is
+  // in no other field. Empty from an agent older than this field, or with no way out.
+  repeated string outgoing_addresses = 13;
 }
 
 // The panel addresses an agent links to: a primary and, while the panel keeps one, its fallback.

@@ -3,6 +3,7 @@ package hostinfo
 import (
 	"net"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -82,5 +83,16 @@ func TestOutgoing_isAnAddressOfThisHost(t *testing.T) {
 	}
 	if out := outgoing("udp4", "not an address"); out != "" {
 		t.Fatalf("outgoing = %q, want none", out)
+	}
+}
+
+func TestReachable_keepsAPrivateWayOut(t *testing.T) {
+	for _, c := range []struct{ in, want []string }{
+		{[]string{"10.0.0.5", "2001:db8:1::10"}, []string{"10.0.0.5", "2001:db8:1::10"}},
+		{[]string{"192.0.0.1", ""}, []string{}},
+	} {
+		if got := reachable(slices.Clone(c.in)...); !slices.Equal(got, c.want) {
+			t.Errorf("reachable(%v) = %v, want %v", c.in, got, c.want)
+		}
 	}
 }

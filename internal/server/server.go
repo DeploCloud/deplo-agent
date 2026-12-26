@@ -275,18 +275,19 @@ func (s *Service) Hello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloRes
 	disk, why := diskQuota()
 	caps := append(slices.Clip(Capabilities), quotaCapabilities(ctx)...)
 	return &pb.HelloResponse{
-		ContractVersion: pb.ContractVersion_CONTRACT_VERSION_V1,
-		AgentVersion:    AgentVersion,
-		DockerAvailable: available,
-		DockerVersion:   version,
-		Capabilities:    append(caps, s.hostCapabilities(ctx, version)...),
-		DiskQuota:       disk,
-		DiskQuotaReason: why,
-		TraefikRunning:  <-proxy && available,
-		HostArch:        runtime.GOARCH,
-		PublicAddresses: hostinfo.PublicAddresses(),
-		LinkAddresses:   s.savedLinkAddresses(),
-		Listening:       s.port.Listening(),
+		ContractVersion:   pb.ContractVersion_CONTRACT_VERSION_V1,
+		AgentVersion:      AgentVersion,
+		DockerAvailable:   available,
+		DockerVersion:     version,
+		Capabilities:      append(caps, s.hostCapabilities(ctx, version)...),
+		DiskQuota:         disk,
+		DiskQuotaReason:   why,
+		TraefikRunning:    <-proxy && available,
+		HostArch:          runtime.GOARCH,
+		PublicAddresses:   hostinfo.PublicAddresses(),
+		OutgoingAddresses: hostinfo.OutgoingAddresses(),
+		LinkAddresses:     s.savedLinkAddresses(),
+		Listening:         s.port.Listening(),
 	}, nil
 }
 
