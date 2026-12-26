@@ -288,8 +288,13 @@ func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Up to 8 GB of an uploaded source, left by an agent that was killed.
+	spool := filepath.Join(tmp, "deplo-context-123.tar")
+	if err := os.WriteFile(spool, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	past := time.Now().Add(-3 * time.Hour)
-	for _, d := range []string{stale, dockercfg, other} {
+	for _, d := range []string{stale, dockercfg, other, spool} {
 		if err := os.Chtimes(d, past, past); err != nil {
 			t.Fatal(err)
 		}
@@ -308,6 +313,9 @@ func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 	}
 	if _, err := os.Stat(dockercfg); !os.IsNotExist(err) {
 		t.Fatalf("stale registry-auth dir should be gone, stat err=%v", err)
+	}
+	if _, err := os.Stat(spool); !os.IsNotExist(err) {
+		t.Fatalf("a stale build context should be gone, stat err=%v", err)
 	}
 	for _, d := range []string{live, other} {
 		if _, err := os.Stat(d); err != nil {

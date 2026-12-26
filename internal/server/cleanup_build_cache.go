@@ -66,7 +66,8 @@ const staleBuildDirAfter = 2 * time.Hour
 // Never evict cache a build running right now may still be reaching for.
 const buildCacheCeilingMinAge = time.Hour
 
-var staleBuildDirPrefixes = []string{"deplo-git-", "deplo-build-", "deplo-dockercfg-"}
+var staleBuildDirPrefixes = []string{"deplo-git-", "deplo-build-", "deplo-dockercfg-", "deplo-context-",
+	"deplo-self-", "deplo-railpack-warm-"}
 
 func isStaleBuildDir(name string) bool {
 	for _, prefix := range staleBuildDirPrefixes {
@@ -87,7 +88,7 @@ func sweepStaleBuildDirs(p cleanupParams, r *pb.CleanupScopeResult) {
 	cutoff := time.Now().Add(-staleBuildDirAfter)
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() || !isStaleBuildDir(name) {
+		if !isStaleBuildDir(name) {
 			continue
 		}
 		info, err := e.Info()
