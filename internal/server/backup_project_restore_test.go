@@ -119,6 +119,35 @@ func TestRestoreProject_finishesWhenTheCallerLeavesAfterTheWipe(t *testing.T) {
 	}
 }
 
+// A volume the App got after the backup is in no archive: wiping it would lose the only copy.
+func TestRestoreProject_leavesAVolumeTheBackupDoesNotHold(t *testing.T) {
+	was := missingVolumes
+	missingVolumes = func(context.Context, []string) []string { return nil }
+	t.Cleanup(func() { missingVolumes = was })
+	argv := dockerOnPath(t, `case "$*" in *"tar -C /v -xf -"*) cat >/dev/null ;; esac`)
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	ev := &restoreEvents{}
+
+	s.restoreProject(t.Context(), &pb.ProjectDescriptor{Slug: "restore-test", VolumeNames: []string{"app_data", "app_new"}},
+		spooledSource(t, projectArchive(t, map[string]string{"volumes/app_data/a.txt": "vol"})), ev.emitter())
+
+	if ev.result == nil || !ev.result.GetOk() {
+		t.Fatalf("result %v, want the restore to finish", ev.result)
+	}
+	wiped := ""
+	for _, call := range argv() {
+		if strings.Contains(call, "rm -rf") {
+			wiped += call + "\n"
+		}
+	}
+	if !strings.Contains(wiped, "app_data:/v") || strings.Contains(wiped, "app_new:/v") {
+		t.Errorf("wiped:\n%s", wiped)
+	}
+	if logs := strings.Join(ev.logs, "\n"); !strings.Contains(logs, "Left volume app_new as it is") {
+		t.Errorf("logs:\n%s", logs)
+	}
+}
+
 func TestBudgetReaderStopsPastTheBudget(t *testing.T) {
 	r := &budgetReader{r: strings.NewReader("0123456789"), budget: 4}
 	if _, err := r.Read(make([]byte, 10)); err == nil || !strings.Contains(err.Error(), "restore limit") {

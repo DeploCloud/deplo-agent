@@ -457,15 +457,6 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 		}
 	}
 
-	for _, vol := range volumeNames {
-		if vol == "" {
-			continue
-		}
-		e.log("info", "Wiping volume "+vol)
-		if err := wipeVolume(ctx, vol); err != nil {
-			return snap, fmt.Errorf("wipe volume %q: %w", vol, err)
-		}
-	}
 	filesRoot := s.filesRoot(slug)
 	if err := os.RemoveAll(filesRoot); err != nil {
 		return snap, fmt.Errorf("wipe files dir: %w", err)
@@ -474,6 +465,7 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 	vstreams := newVolumeStreams(ctx, volumeNames)
 	defer vstreams.closeAll()
 
+	wiped := map[string]bool{}
 	var drops tarDrops
 	tr := tar.NewReader(r)
 	for {
@@ -498,6 +490,14 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 			}
 			if hasDotDot(inner) {
 				return snap, fmt.Errorf("archive volume entry %q contains a path traversal", inner)
+			}
+			// Only what the backup holds: a volume the App got since has its only copy here.
+			if !wiped[vol] {
+				e.log("info", "Wiping volume "+vol)
+				if err := wipeVolume(ctx, vol); err != nil {
+					return snap, fmt.Errorf("wipe volume %q: %w", vol, err)
+				}
+				wiped[vol] = true
 			}
 			switch hdr.Typeflag {
 			case tar.TypeReg, tar.TypeDir:
@@ -557,6 +557,11 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 
 	if err := vstreams.finish(e); err != nil {
 		return snap, err
+	}
+	for _, vol := range volumeNames {
+		if vol != "" && !wiped[vol] {
+			e.log("info", "Left volume "+vol+" as it is: this backup does not hold it")
+		}
 	}
 	if n := drops.links + drops.special; n > 0 {
 		e.log("warn", fmt.Sprintf("Left out %d links or special files that cannot be put back: %s", n, strings.Join(drops.names, ", ")))
