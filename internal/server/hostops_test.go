@@ -108,6 +108,27 @@ func TestTraefikConfigRestoresThePreviousConfigWhenBringUpFails(t *testing.T) {
 	}
 }
 
+// An agent killed between the backup and the new file found no Traefik here, and never managed it again.
+func TestTraefikConfig_neverLeavesTheHostWithoutItsFile(t *testing.T) {
+	const original = "services:\n  traefik:\n    image: traefik:v3.7\n"
+	svc, path := serviceWithTraefik(t, original)
+	was := writeFileAtomic
+	t.Cleanup(func() { writeFileAtomic = was })
+	var during string
+	writeFileAtomic = func(p string, data []byte, perm os.FileMode) error {
+		during = readFileOrEmpty(path)
+		return was(p, data, perm)
+	}
+	svc.traefikApply = func(context.Context, string, bool) error { return nil }
+	res, err := svc.TraefikConfig(context.Background(), &pb.TraefikConfigRequest{ComposeYaml: "services: {traefik: {image: new}}\n"})
+	if err != nil || !res.GetOk() || during != original {
+		t.Fatalf("%v %q: while the new file is written the host holds %q", err, res.GetError(), during)
+	}
+	if got := readFileOrEmpty(path + ".bak"); got != original {
+		t.Fatalf("the backup holds %q", got)
+	}
+}
+
 // The previous file came back up outside the start lock and without the store merge: it could cross another start.
 func TestTraefikConfig_bringsThePreviousFileBackAsAnyStart(t *testing.T) {
 	svc, _ := serviceWithTraefik(t, "services:\n  traefik:\n    image: traefik:v3.7\n")

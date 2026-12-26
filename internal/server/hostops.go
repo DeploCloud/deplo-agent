@@ -181,20 +181,19 @@ func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigReques
 		if strings.TrimSpace(yaml) == "" {
 			return &pb.TraefikConfigResponse{Ok: false, Error: "no Traefik configuration was sent"}, nil
 		}
-		if err := os.Rename(path, path+".bak"); err != nil {
+		_ = os.Remove(path + ".bak")
+		if err := os.Link(path, path+".bak"); err != nil {
 			return &pb.TraefikConfigResponse{
 				Ok:    false,
 				Error: fmt.Sprintf("could not back up the current Traefik config: %v", err),
 			}, nil
 		}
-		if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
-			_ = os.Rename(path+".bak", path)
+		if err := writeFileAtomic(path, []byte(yaml), 0o600); err != nil {
 			return &pb.TraefikConfigResponse{
 				Ok:    false,
 				Error: fmt.Sprintf("could not write the Traefik config: %v", err),
 			}, nil
 		}
-		_ = os.Chmod(path, 0o600)
 		_ = os.Chmod(path+".bak", 0o600)
 	}
 
