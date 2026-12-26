@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -564,14 +565,14 @@ func (s *Service) writeBytes(slug, p string, data []byte) (*pb.FileEntryResult, 
 	if err := mkdirOwned(r, path.Dir(rel)); err != nil {
 		return nil, status.Errorf(codes.Internal, "mkdir: %v", err)
 	}
-	f, err := openRegular(r, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, err := openRegular(r, rel, os.O_WRONLY|os.O_CREATE, 0o644)
 	if errors.Is(err, errNotRegular) {
 		return nil, status.Error(codes.InvalidArgument, "only a regular file can be written there")
 	}
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "write %s: %v", rel, err)
 	}
-	if _, err := f.Write(data); err != nil {
+	if err := refill(f, bytes.NewReader(data), int64(len(data))); err != nil {
 		f.Close()
 		return nil, status.Errorf(codes.Internal, "write %s: %v", rel, err)
 	}
@@ -731,6 +732,25 @@ func openRegular(r *os.Root, name string, flag int, perm os.FileMode) (*os.File,
 		return nil, errNotRegular
 	}
 	return f, nil
+}
+
+// refill replaces what f holds, keeping its inode: a running service may bind this one file. The room is taken
+// first, so a full disk refuses the write with the old content still there.
+func refill(f *os.File, r io.Reader, size int64) error {
+	for size > 0 {
+		err := unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_KEEP_SIZE, 0, size)
+		if err == nil || err == unix.EOPNOTSUPP || err == unix.ENOSYS {
+			break
+		}
+		if err != unix.EINTR {
+			return err
+		}
+	}
+	n, err := io.Copy(f, r)
+	if err != nil {
+		return err
+	}
+	return f.Truncate(n)
 }
 
 // inRoot names a normalized path for an os.Root, where the files dir itself is ".".

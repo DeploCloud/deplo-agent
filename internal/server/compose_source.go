@@ -246,14 +246,14 @@ func syncFile(root *os.Root, rel, src string) error {
 		}
 	}
 	// In place, keeping the inode: a running service that binds this one file sees the new content.
-	out, err := openRegular(root, rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	out, err := openRegular(root, rel, os.O_WRONLY|os.O_CREATE, perm)
 	if errors.Is(err, errNotRegular) {
 		return fmt.Errorf("%s was swapped for something that is not a file", rel)
 	}
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, in)
+	err = refill(out, in, si.Size())
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
