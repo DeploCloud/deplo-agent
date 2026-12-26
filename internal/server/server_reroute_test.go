@@ -47,8 +47,9 @@ func TestReroute_missingComposeFailsCleanly(t *testing.T) {
 	}
 }
 
-// Reroute writes the rendered YAML, the 0600 env-file and the compose mount files BEFORE it runs `compose up`, so the on-disk artefacts are observable even on a host without docker (the compose call then just fails).
+// Reroute writes the rendered YAML, the 0600 env-file and the compose mount files BEFORE it runs `compose up`; the network before them needs a daemon.
 func TestReroute_writesStackEnvAndMountFiles(t *testing.T) {
+	needsRealDocker(t)
 	stackDir := t.TempDir()
 	s := New(stackDir, t.TempDir(), "/", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
