@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DeploCloud/deplo-agent/internal/room"
 )
 
 type testRow struct {
@@ -69,5 +71,26 @@ func TestJournal_saysWhenItsCursorsDayIsGoneAndKeepsUnderItsCeiling(t *testing.T
 	}
 	if j.dropped == 0 {
 		t.Fatal("today over the ceiling still grew")
+	}
+}
+
+func TestJournal_stopsAtATenthOfTheDiskAndCountsWhatItLost(t *testing.T) {
+	real := room.Stat
+	t.Cleanup(func() { room.Stat = real })
+	free := int64(99)
+	room.Stat = func(string) (int64, int64, bool) { return free, 1000, true }
+	j := newJournal(t.TempDir())
+	now := time.Now().UTC()
+	add := func(v string) { _ = j.add(now, testRow{T: now.UnixMilli(), V: v}) }
+	add("full")
+	add("still full")
+	if got, _, _ := readAll(j, "", 0, 10); len(got) != 0 || j.refused() != 2 {
+		t.Fatalf("on a full disk: %q, %d refused", got, j.refused())
+	}
+	free = 100
+	j.looked = time.Time{}
+	add("room again")
+	if got, _, _ := readAll(j, "", 0, 10); len(got) != 1 || j.refused() != 2 {
+		t.Fatalf("with room again: %q, %d refused", got, j.refused())
 	}
 }

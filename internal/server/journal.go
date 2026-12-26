@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/DeploCloud/deplo-agent/internal/room"
 )
 
 // journal keeps rows as JSON lines, one file per UTC day, dropped by age and by a ceiling on their size. A cursor
@@ -27,9 +29,12 @@ type journal struct {
 	f        *os.File
 	w        *bufio.Writer
 	size     int64
-	// dropped: rows refused because today alone was over the ceiling.
+	// dropped: rows refused because today alone was over the ceiling, or the disk was down to a tenth free.
 	dropped int64
-	marked  time.Time
+	// noRoom is what the disk said when last looked at.
+	noRoom bool
+	looked time.Time
+	marked time.Time
 	// inOrder: rows are filed in time order, so a read stops at the first one past until.
 	inOrder bool
 	// filed is when a row was written, which only grows along a day's file.
@@ -45,6 +50,8 @@ const (
 	keptEvery = time.Minute
 	keptSlack = 3 * time.Minute
 )
+
+const roomEvery = 5 * time.Second
 
 // trimmedFile holds the newest day the ceiling removed before its keep time.
 const trimmedFile = "trimmed"
@@ -78,7 +85,10 @@ func (j *journal) add(at time.Time, row any) error {
 			return err
 		}
 	}
-	if j.size+int64(len(raw))+1 > j.maxBytes {
+	if now := time.Now(); now.Sub(j.looked) >= roomEvery {
+		j.looked, j.noRoom = now, room.CheckDir(j.dir) != nil
+	}
+	if j.noRoom || j.size+int64(len(raw))+1 > j.maxBytes {
 		j.dropped++
 		return nil
 	}
