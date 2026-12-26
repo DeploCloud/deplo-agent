@@ -182,6 +182,10 @@ func validateEndpointHost(endpoint string, allowPrivate bool) error {
 	return nil
 }
 
+// uploadPart is held in memory while it is sent. Left out, minio-go picks 537 MiB for a length it does not know.
+// shortcut: 10,000 parts make 625 GiB the biggest artifact, raise it if one gets there.
+const uploadPart = 64 << 20
+
 // Upload streams `r` to bucket/key via a multipart PUT, no temp file.
 func Upload(ctx context.Context, cfg Config, key string, r io.Reader) (int64, error) {
 	cl, err := New(cfg)
@@ -190,6 +194,7 @@ func Upload(ctx context.Context, cfg Config, key string, r io.Reader) (int64, er
 	}
 	extra, _ := parseExtraArgs(cfg.ExtraArgs)
 	info, err := cl.PutObject(ctx, cfg.Bucket, key, r, -1, minio.PutObjectOptions{
+		PartSize:             uploadPart,
 		ContentType:          "application/octet-stream",
 		DisableContentSha256: extra.disableContentSha256,
 	})
