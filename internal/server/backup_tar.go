@@ -8,9 +8,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -42,27 +44,32 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 		return err
 	}
 	defer r.Close()
+	baseUID, baseGID, _ := usernsRoot(context.Background())
+	// The ids as a container sees them: the server that extracts may remap them differently, or not at all.
+	owned := func(hdr *tar.Header, fi fs.FileInfo) *tar.Header {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			hdr.Uid, hdr.Gid = max(int(st.Uid)-baseUID, 0), max(int(st.Gid)-baseGID, 0)
+		}
+		return hdr
+	}
 	fsys := r.FS()
 	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if p == "." {
-			return nil
-		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
-		name := prefix + "/" + p
+		name := path.Join(prefix, p)
 		switch {
 		case info.IsDir():
-			return tw.WriteHeader(&tar.Header{
+			return tw.WriteHeader(owned(&tar.Header{
 				Name:     name + "/",
-				Mode:     0o755,
+				Mode:     int64(info.Mode().Perm()),
 				Typeflag: tar.TypeDir,
 				ModTime:  info.ModTime(),
-			})
+			}, info))
 		case info.Mode().IsRegular():
 			f, err := openRegular(r, p, os.O_RDONLY, 0)
 			if errors.Is(err, errNotRegular) {
@@ -78,13 +85,13 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 			if err != nil {
 				return err
 			}
-			hdr := &tar.Header{
+			hdr := owned(&tar.Header{
 				Name:     name,
 				Mode:     int64(fi.Mode().Perm()),
 				Size:     fi.Size(),
 				Typeflag: tar.TypeReg,
 				ModTime:  fi.ModTime(),
-			}
+			}, fi)
 			if err := tw.WriteHeader(hdr); err != nil {
 				return err
 			}
@@ -136,9 +143,12 @@ func extractToDir(root, rel string, hdr *tar.Header, r io.Reader) error {
 	defer dir.Close()
 	if hdr.Typeflag == tar.TypeDir {
 		if name == "" {
-			return nil
+			name = "."
+		} else if err := dir.MkdirAll(name, 0o755); err != nil {
+			return err
 		}
-		return dir.MkdirAll(name, 0o755)
+		giveBack(dir, name, hdr)
+		return nil
 	}
 	if parent := filepath.Dir(name); parent != "." {
 		if err := dir.MkdirAll(parent, 0o755); err != nil {
@@ -153,8 +163,20 @@ func extractToDir(root, rel string, hdr *tar.Header, r io.Reader) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(f, r)
-	return err
+	if _, err := io.Copy(f, r); err != nil {
+		return err
+	}
+	giveBack(dir, name, hdr)
+	return nil
+}
+
+// giveBack puts back who owns an extracted entry and its mode: an App that is not root writes its files by them.
+func giveBack(dir *os.Root, name string, hdr *tar.Header) {
+	uid, gid, _ := usernsRoot(context.Background())
+	if uid, gid = uid+hdr.Uid, gid+hdr.Gid; uid != 0 || gid != 0 {
+		_ = dir.Lchown(name, uid, gid)
+	}
+	_ = dir.Chmod(name, os.FileMode(hdr.Mode&0o777))
 }
 
 func wipeVolume(ctx context.Context, vol string) error {

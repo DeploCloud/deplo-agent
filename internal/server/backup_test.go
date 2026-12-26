@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"google.golang.org/grpc/metadata"
@@ -309,6 +310,59 @@ func TestTarDirRoundTrip(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dst, "sub", "b.txt")); string(b) != "beta" {
 		t.Errorf("sub/b.txt round-trip mismatch: %q", b)
+	}
+}
+
+// An App that is not root still writes its files after a restore or a move: owners and modes come back.
+func TestTarDirRoundTrip_keepsOwnersAndModes(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("only root may give a file away")
+	}
+	src := t.TempDir()
+	dir, file := filepath.Join(src, "data"), filepath.Join(src, "data", "grafana.db")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{src, dir, file} {
+		if err := os.Chown(p, 472, 473); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(file, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := addDirToTar(tw, src, "files"); err != nil {
+		t.Fatal(err)
+	}
+	tw.Close()
+
+	dst := filepath.Join(t.TempDir(), "files")
+	for tr := tar.NewReader(&buf); ; {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := extractToDir(dst, strings.TrimPrefix(hdr.Name, "files/"), hdr, tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for rel, mode := range map[string]os.FileMode{".": 0o755, "data": 0o700, "data/grafana.db": 0o666} {
+		fi, err := os.Stat(filepath.Join(dst, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := fi.Sys().(*syscall.Stat_t)
+		if st.Uid != 472 || st.Gid != 473 || fi.Mode().Perm() != mode {
+			t.Errorf("%s came back as %d:%d %v", rel, st.Uid, st.Gid, fi.Mode().Perm())
+		}
 	}
 }
 

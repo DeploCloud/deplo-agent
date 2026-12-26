@@ -136,9 +136,6 @@ func (s *Service) ImportFiles(stream pb.Agent_ImportFilesServer) error {
 			continue
 		}
 		rel := name[len(prefix):]
-		if rel == "" {
-			continue
-		}
 		if eerr := extractToDir(root, rel, th, tr); eerr != nil {
 			extractErr = eerr
 			break
