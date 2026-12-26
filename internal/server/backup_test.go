@@ -644,7 +644,7 @@ func TestMysqlDumpScript_flags(t *testing.T) {
 		name, logBin, help string
 		want, dontWant     []string
 	}{
-		{"binlog on, source-data", "1", "--source-data", []string{"--single-transaction", "--add-drop-table", "--source-data=2", "--databases mydb"}, []string{"--master-data"}},
+		{"binlog on, source-data", "1", "--source-data", []string{"--single-transaction", "--add-drop-table", "--source-data=2", "--routines", "--events", "--databases mydb"}, []string{"--master-data"}},
 		{"binlog on, master-data only", "1", "--master-data", []string{"--single-transaction", "--master-data=2"}, []string{"--source-data"}},
 		{"binlog off", "0", "--source-data", []string{"--single-transaction", "--add-drop-table"}, []string{"--source-data", "--master-data"}},
 	}

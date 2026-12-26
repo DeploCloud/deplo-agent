@@ -59,7 +59,7 @@ func mysqlClient(dbType, kind string) string {
 // One consistent snapshot without blocking writers; the binlog position goes in as a comment when the
 // binary log is on (a database without one must still back up). Args: dump tool, client, user, database.
 const mysqlDumpScript = `tool=$1 cli=$2 u=$3 db=$4
-flags="--single-transaction --add-drop-table"
+flags="--single-transaction --add-drop-table --routines --events"
 if [ "$($cli -u "$u" -N -B -e 'SELECT @@log_bin' 2>/dev/null)" = 1 ]; then
   if $tool --help 2>/dev/null | grep -q -e --source-data; then flags="$flags --source-data=2"; else flags="$flags --master-data=2"; fi
 fi
