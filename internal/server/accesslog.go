@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -50,6 +51,24 @@ func (r accessRow) matches(ip netip.Addr, host string) bool {
 	return (!ip.IsValid() || sameAddr(r.Client, ip)) && (host == "" || strings.EqualFold(r.Host, host))
 }
 
+// A visitor chooses all three: rows too long to answer with would hide the whole log.
+const (
+	maxMethod = 32
+	maxHost   = 253
+	maxPath   = 2000
+)
+
+// cut keeps the first max bytes of s, and no half of a letter.
+func cut(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
 // parseAccessLine reads one line of the proxy's JSON access log.
 func parseAccessLine(line []byte) (accessRow, bool) {
 	var l struct {
@@ -72,7 +91,8 @@ func parseAccessLine(line []byte) (accessRow, bool) {
 		at = time.Now()
 	}
 	path, _, _ := strings.Cut(l.RequestPath, "?")
-	return accessRow{T: at.UnixMilli(), Host: l.RequestHost, Method: l.RequestMethod, Path: path, Status: l.DownstreamStatus,
+	return accessRow{T: at.UnixMilli(), Host: cut(l.RequestHost, maxHost), Method: cut(l.RequestMethod, maxMethod),
+		Path: cut(path, maxPath), Status: l.DownstreamStatus,
 		Client: l.ClientHost, Bytes: l.DownstreamContentSize, DurMs: l.Duration / int64(time.Millisecond),
 		Router: l.RouterName, Svc: l.ServiceName}, true
 }

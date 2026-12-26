@@ -51,3 +51,19 @@ func TestReadAccessFrom_readsWholeLinesOnceAndStartsANewFileAt0(t *testing.T) {
 		t.Fatalf("after the rotation: %d rows", len(got))
 	}
 }
+
+func TestParseAccessLine_cutsWhatAVisitorCanMakeLong(t *testing.T) {
+	line := strings.NewReplacer(
+		`"GET"`, `"`+strings.Repeat("M", 2000)+`"`,
+		"shop.example.com", strings.Repeat("h", 300),
+		"/cart?", "/"+strings.Repeat("a", 2000-2)+"è?",
+	).Replace(traefikLine)
+	got, ok := parseAccessLine([]byte(line))
+	if !ok || len(got.Method) != 32 || len(got.Host) != 253 {
+		t.Fatalf("method %d, host %d", len(got.Method), len(got.Host))
+	}
+	// The letter across the limit goes whole, never half of it.
+	if got.Path != "/"+strings.Repeat("a", 2000-2) {
+		t.Fatalf("path is %d long and ends in %q", len(got.Path), got.Path[len(got.Path)-3:])
+	}
+}
