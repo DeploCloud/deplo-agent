@@ -94,3 +94,51 @@ func TestJournal_stopsAtATenthOfTheDiskAndCountsWhatItLost(t *testing.T) {
 		t.Fatalf("with room again: %q, %d refused", got, j.refused())
 	}
 }
+
+func TestJournal_goesOnAfterAWriteTheDiskRefused(t *testing.T) {
+	j := newJournal(t.TempDir())
+	now := time.Now().UTC()
+	add := func(v string) { _ = j.add(now, testRow{T: now.UnixMilli(), V: v}) }
+	kept := func() time.Time {
+		st, err := os.Stat(filepath.Join(j.dir, keptFile))
+		if err != nil {
+			return time.Time{}
+		}
+		return st.ModTime()
+	}
+	add("before")
+	j.flush()
+	// A file open for reading refuses every write, as a full disk does.
+	ro, err := os.Open(filepath.Join(j.dir, now.Format("20060102")+journalExt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = j.f.Close()
+	j.f = ro
+	add("lost")
+	add("lost too")
+	j.flush()
+	j.mark(now)
+	if j.refused() != 2 || !kept().IsZero() {
+		t.Fatalf("%d refused, want 2; marked %v, want never", j.refused(), kept())
+	}
+	add("after")
+	j.flush()
+	if got, _, _ := readAll(j, "", 0, 10); len(got) != 2 || !strings.Contains(got[1], "after") {
+		t.Fatalf("rows %q", got)
+	}
+	j.mark(now)
+	if kept().IsZero() {
+		t.Fatal("not marked once it writes again")
+	}
+}
+
+func TestJournal_endsTheHalfRowAPowerCutLeft(t *testing.T) {
+	j := newJournal(t.TempDir())
+	now := time.Now().UTC()
+	mustWrite(t, filepath.Join(j.dir, now.Format("20060102")+journalExt), `{"t":17967`)
+	_ = j.add(now, testRow{T: now.UnixMilli(), V: "after"})
+	if got, _, _ := readAll(j, "", 0, 10); len(got) != 1 || !strings.Contains(got[0], "after") {
+		t.Fatalf("rows %q", got)
+	}
+}

@@ -27,8 +27,9 @@ type journal struct {
 	maxBytes int64
 	day      string
 	f        *os.File
-	w        *bufio.Writer
-	size     int64
+	// buf is rows not written yet, which size counts.
+	buf  []byte
+	size int64
 	// dropped: rows refused because today alone was over the ceiling, or the disk was down to a tenth free.
 	dropped int64
 	// noRoom is what the disk said when last looked at.
@@ -39,6 +40,8 @@ type journal struct {
 	inOrder bool
 	// filed is when a row was written, which only grows along a day's file.
 	filed func([]byte) (int64, bool)
+	// failed: the last write did not reach the disk.
+	failed bool
 }
 
 const journalExt = ".jsonl"
@@ -82,6 +85,8 @@ func (j *journal) add(at time.Time, row any) error {
 	day := at.UTC().Format("20060102")
 	if day != j.day || j.f == nil {
 		if err := j.openLocked(day); err != nil {
+			j.dropped++
+			j.failed = true
 			return err
 		}
 	}
@@ -92,16 +97,46 @@ func (j *journal) add(at time.Time, row any) error {
 		j.dropped++
 		return nil
 	}
-	j.w.Write(raw)
-	j.w.WriteByte('\n')
+	j.buf = append(append(j.buf, raw...), '\n')
 	j.size += int64(len(raw)) + 1
+	if len(j.buf) >= 64<<10 {
+		return j.writeLocked()
+	}
 	return nil
+}
+
+// writeLocked writes the rows not written yet. Those the disk refuses are counted, and the next row opens the file
+// again.
+func (j *journal) writeLocked() error {
+	if len(j.buf) == 0 {
+		return nil
+	}
+	n, err := j.f.Write(j.buf)
+	if err != nil {
+		if !j.failed {
+			logf("write %s: %v", j.f.Name(), err)
+		}
+		whole := bytes.LastIndexByte(j.buf[:n], '\n') + 1
+		j.dropped += int64(bytes.Count(j.buf[whole:], []byte{'\n'}))
+		if st, serr := j.f.Stat(); serr == nil && n > whole {
+			_ = j.f.Truncate(st.Size() - int64(n-whole))
+		}
+		_ = j.f.Close()
+		j.f = nil
+	}
+	j.buf, j.failed = j.buf[:0], err != nil
+	return err
 }
 
 // mark notes that the log is being kept now, on disk once a minute.
 func (j *journal) mark(now time.Time) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.failed {
+		// Not kept now; the next mark tries the disk itself, for a log with no row to try it.
+		j.failed = false
+		return
+	}
 	if now.Sub(j.marked) < keptEvery {
 		return
 	}
@@ -149,30 +184,46 @@ func (j *journal) openLocked(day string) error {
 	if err := os.MkdirAll(j.dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(j.dir, day+journalExt), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(filepath.Join(j.dir, day+journalExt), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
-	st, _ := f.Stat()
-	j.day, j.f, j.w, j.size = day, f, bufio.NewWriterSize(f, 64<<10), st.Size()
+	size, err := endLastRow(f)
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	j.day, j.f, j.size = day, f, size
 	j.pruneLocked(time.Now())
 	return nil
 }
 
+// endLastRow ends the half row a power cut left, or the next one would be lost with it; it returns f's size.
+func endLastRow(f *os.File) (int64, error) {
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return 0, err
+	}
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, st.Size()-1); err != nil || last[0] == '\n' {
+		return st.Size(), err
+	}
+	_, err = f.Write([]byte{'\n'})
+	return st.Size() + 1, err
+}
+
 func (j *journal) closeLocked() {
+	_ = j.writeLocked()
 	if j.f != nil {
-		_ = j.w.Flush()
 		_ = j.f.Close()
-		j.f, j.w = nil, nil
+		j.f = nil
 	}
 }
 
 func (j *journal) flush() {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.w != nil {
-		_ = j.w.Flush()
-	}
+	_ = j.writeLocked()
 }
 
 func (j *journal) days() []string {

@@ -87,10 +87,9 @@ const (
 	// connGiveUp is how long a connection waits for Docker to say whose it is.
 	connGiveUp = 10 * time.Second
 	maxHeld    = 1 << 16
+	// connSettle holds a connection until Docker's events from before it are in.
+	connSettle = time.Second
 )
-
-// connSettle holds a connection until Docker's events from before it are in; a var so tests can lower it.
-var connSettle = time.Second
 
 // keepConnections files flows until the channel closes, each once it is known who had its address at that moment.
 func (l *serverLogs) keepConnections(ctx context.Context, flows <-chan seenFlow) {
