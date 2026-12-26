@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/room"
 	"log"
 	"os"
 	"path/filepath"
@@ -38,8 +39,24 @@ func readBuildCacheRecords(ctx context.Context) ([]buildCacheRecord, error) {
 	}
 	return records, nil
 }
+
+// An App deployed again within a week still finds its layers.
+const buildCacheMinAgeHours = 7 * 24
+
+// keepCacheForAWeek asks more than the day every other scope gets, while the ceiling bounds the cache and a tenth
+// of the disk is free.
+func keepCacheForAWeek(p cleanupParams) cleanupParams {
+	if p.minAgeHours <= 0 || p.minAgeHours >= buildCacheMinAgeHours || room.CheckDir(p.dataDir) != nil ||
+		buildCacheCeiling(p.dataDir) <= 0 {
+		return p
+	}
+	p.minAgeHours = buildCacheMinAgeHours
+	p.cutoff = time.Now().Add(-buildCacheMinAgeHours * time.Hour)
+	return p
+}
+
 func cleanBuildCache(ctx context.Context, p cleanupParams) *pb.CleanupScopeResult {
-	r := pruneBuildCache(ctx, p)
+	r := pruneBuildCache(ctx, keepCacheForAWeek(p))
 	sweepStaleBuildDirs(p, r)
 	return r
 }

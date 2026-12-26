@@ -28,7 +28,7 @@ func TestDockerCleanup_pruneScopes_runEvenWithZeroCandidates(t *testing.T) {
 		t.Fatalf("DockerCleanup: %v", err)
 	}
 	got := h.argv()
-	want := []string{"builder prune --force --filter until=24h", "image prune --force --filter until=24h"}
+	want := []string{"builder prune --force --filter until=168h", "image prune --force --filter until=24h"}
 	for _, w := range want {
 		if !containsString(got, w) {
 			t.Fatalf("argv = %q, missing %q - zero own-candidates must not skip the prune", got, w)

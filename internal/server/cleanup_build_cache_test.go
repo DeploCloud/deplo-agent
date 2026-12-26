@@ -127,6 +127,32 @@ func TestDockerCleanup_buildCacheArgv(t *testing.T) {
 	}
 }
 
+func TestBuildCacheIsKeptAWeekWhileTheDiskHasRoom(t *testing.T) {
+	const gb = int64(1e9)
+	for _, tc := range []struct {
+		name             string
+		free             int64
+		asked, wantHours int
+	}{
+		{"a day becomes a week", 40 * gb, 24, 168},
+		{"a longer age stays", 40 * gb, 240, 240},
+		{"clear it all stays", 40 * gb, 0, 0},
+		{"a disk almost full keeps the day", 9 * gb, 24, 24},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fullDisk(t, tc.free, 100*gb)
+			cutoff := time.Now().Add(-time.Duration(tc.asked) * time.Hour)
+			p := keepCacheForAWeek(cleanupParams{minAgeHours: tc.asked, cutoff: cutoff})
+			if p.minAgeHours != tc.wantHours {
+				t.Fatalf("minAgeHours = %d, want %d", p.minAgeHours, tc.wantHours)
+			}
+			if tc.asked > 0 && time.Since(p.cutoff).Round(time.Hour) != time.Duration(tc.wantHours)*time.Hour {
+				t.Errorf("the preview counts from %s ago, want %dh", time.Since(p.cutoff), tc.wantHours)
+			}
+		})
+	}
+}
+
 // A failed enumeration on a loaded host (`docker system df -v` signal-killed at its timeout) must not abort the wet sweep - the prune is still safe and still owed.
 func TestDockerCleanup_buildCache_enumerationFailureStillPrunes(t *testing.T) {
 	h := newFixture(t)
