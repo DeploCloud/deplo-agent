@@ -92,7 +92,7 @@ func parseAccessLine(line []byte) (accessRow, bool) {
 		at = time.Now()
 	}
 	path, _, _ := strings.Cut(l.RequestPath, "?")
-	return accessRow{T: at.UnixMilli(), Host: cut(l.RequestHost, maxHost), Method: cut(l.RequestMethod, maxMethod),
+	return accessRow{T: at.UnixMilli(), Host: cut(strings.TrimSuffix(l.RequestHost, "."), maxHost), Method: cut(l.RequestMethod, maxMethod),
 		Path: cut(path, maxPath), Status: l.DownstreamStatus,
 		Client: l.ClientHost, Bytes: l.DownstreamContentSize, DurMs: l.Duration / int64(time.Millisecond),
 		Router: l.RouterName, Svc: l.ServiceName}, true

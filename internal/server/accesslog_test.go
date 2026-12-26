@@ -19,6 +19,10 @@ func TestParseAccessLine_keepsTheFieldsWithoutTheQuery(t *testing.T) {
 	if !ok || got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
+	// The same site, spelled with the root's dot.
+	if got, _ := parseAccessLine([]byte(strings.Replace(traefikLine, "example.com", "example.com.", 1))); got.Host != want.Host {
+		t.Fatalf("host %q", got.Host)
+	}
 	if _, ok := parseAccessLine([]byte(`{"level":"error","msg":"proxy log"}`)); ok {
 		t.Fatal("a line that is no request was kept")
 	}

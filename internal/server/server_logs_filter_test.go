@@ -563,6 +563,10 @@ func TestServerLogReadsSayTheCeilingRemovedDaysToKeep(t *testing.T) {
 	if got := trimmed(); !got[0] {
 		t.Fatal("forgotten after a restart")
 	}
+	s.serverLogs().conns.keepDays = 2
+	if got := trimmed(); !got[0] {
+		t.Fatal("not said on the last day it would be kept")
+	}
 	s.serverLogs().conns.keepDays = 1
 	if got := trimmed(); got[0] {
 		t.Fatal("still said when the days are past their keep time")
