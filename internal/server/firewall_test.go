@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -77,5 +79,49 @@ func TestApplyHostFirewall_keepsTheSwitchesAndDeletesATableTurnedOff(t *testing.
 	}
 	if _, err := s.ApplyTeamSmtp(t.Context(), &pb.ApplyTeamSmtpRequest{TeamId: testTeam, Open: true, Networks: []string{"deplo"}}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("a platform network was opened: %v", err)
+	}
+}
+
+func TestFirewall_anOpenTeamStaysOpenWhileDockerDoesNotAnswer(t *testing.T) {
+	block := ""
+	was := runNft
+	runNft = func(_ context.Context, script string, _ ...string) (string, error) {
+		if strings.Contains(script, "add table "+smtpTable) {
+			block = script
+		}
+		return "", nil
+	}
+	t.Cleanup(func() { runNft = was })
+	down := filepath.Join(t.TempDir(), "down")
+	dockerOnPath(t, `[ -e `+down+` ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+case "$1" in
+ps) echo "deplo-team-a,app_private" ;;
+network) echo "deplo-team-a|aaaaaaaaaaaaaaaa|"; echo "app_private|bbbbbbbbbbbbbbbb|"; echo "Error response from daemon: network deplo-team-gone not found" >&2; exit 1 ;;
+esac`)
+	s := &Service{dataBase: t.TempDir()}
+	f := s.firewall()
+	f.cfg = firewallConfig{BlockSMTP: true, SMTPOpen: map[string][]string{testTeam: {"deplo-team-a", "deplo-team-gone"}}}
+	const open = `iifname { "br-aaaaaaaaaaaa", "br-bbbbbbbbbbbb" } return`
+	apply := func() {
+		t.Helper()
+		if err := f.apply(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply()
+	if !strings.Contains(block, open) {
+		t.Fatalf("the team is not open:\n%s", block)
+	}
+	if err := os.WriteFile(down, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	apply()
+	if !strings.Contains(block, open) {
+		t.Fatalf("closed while docker did not answer:\n%s", block)
+	}
+	delete(f.cfg.SMTPOpen, testTeam)
+	apply()
+	if strings.Contains(block, "return") {
+		t.Fatalf("a team closed meanwhile is still open:\n%s", block)
 	}
 }

@@ -37,6 +37,8 @@ type firewallState struct {
 	mu   sync.Mutex
 	path string
 	cfg  firewallConfig
+	// Team -> its open bridges as docker last told them.
+	open map[string][]string
 }
 
 func (s *Service) firewall() *firewallState {
@@ -125,10 +127,12 @@ func (f *firewallState) apply(ctx context.Context) error {
 	defer f.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	var open []string
-	if f.cfg.BlockSMTP && len(f.cfg.SMTPOpen) > 0 {
-		open = smtpOpenBridges(ctx, f.cfg.SMTPOpen)
+	if f.cfg.BlockSMTP {
+		f.open = smtpOpenBridges(ctx, f.cfg.SMTPOpen, f.open)
 	}
+	open := slices.Concat(slices.Collect(maps.Values(f.open))...)
+	slices.Sort(open)
+	open = slices.Compact(open)
 	for _, t := range []struct {
 		name   string
 		on     bool
@@ -199,25 +203,41 @@ func renderHostGuard() string {
 	return w.String()
 }
 
-// smtpOpenBridges is the bridge of every network of the open teams, and of the private networks of the stacks on
-// them: every App service joins its Environment's network.
-func smtpOpenBridges(ctx context.Context, open map[string][]string) []string {
-	nets := map[string]bool{}
-	for _, team := range slices.Sorted(maps.Keys(open)) {
-		for _, n := range open[team] {
-			nets[n] = true
+// smtpOpenBridges is, by open team, the bridge of every network of it, and of the private networks of the stacks on
+// them: every App service joins its Environment's network. While docker does not answer, a team keeps its last ones.
+func smtpOpenBridges(ctx context.Context, open, last map[string][]string) map[string][]string {
+	nets, unread := map[string][]string{}, map[string]bool{}
+	for team, on := range open {
+		nets[team] = slices.Clone(on)
+		for _, n := range on {
 			res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-a", "--filter", "network="+n,
 				"--filter", "label=deplo.managed=true", "--format", "{{.Networks}}")
 			if err != nil || res.Code != 0 {
+				unread[team] = true
 				continue
 			}
 			for _, l := range splitLines(res.Stdout) {
 				for _, other := range strings.Split(l, ",") {
-					nets[strings.TrimSpace(other)] = true
+					nets[team] = append(nets[team], strings.TrimSpace(other))
 				}
 			}
 		}
 	}
-	bridges, _ := teamBridges(ctx, slices.Sorted(maps.Keys(nets)))
-	return slices.Sorted(maps.Values(bridges))
+	all := slices.Concat(slices.Collect(maps.Values(nets))...)
+	slices.Sort(all)
+	bridges, answered := networkBridges(ctx, slices.Compact(all))
+	out := map[string][]string{}
+	for team, on := range nets {
+		for _, n := range on {
+			if br := bridges[n]; br != "" {
+				out[team] = append(out[team], br)
+			}
+		}
+		if unread[team] || !answered {
+			out[team] = append(out[team], last[team]...)
+		}
+		slices.Sort(out[team])
+		out[team] = slices.Compact(out[team])
+	}
+	return out
 }

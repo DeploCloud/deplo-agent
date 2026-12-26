@@ -295,16 +295,16 @@ func listBwTable(ctx context.Context) []nftObject {
 
 var bridgeName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 
-// teamBridges is the Linux bridge of each network that exists, and the proxy's addresses on them.
-func teamBridges(ctx context.Context, nets []string) (map[string]string, map[string][]netip.Addr) {
-	bridges, proxy := map[string]string{}, map[string][]netip.Addr{}
+// networkBridges is the Linux bridge of each network that exists; false when docker did not answer for all of them.
+func networkBridges(ctx context.Context, nets []string) (map[string]string, bool) {
+	bridges := map[string]string{}
 	if len(nets) == 0 {
-		return bridges, proxy
+		return bridges, true
 	}
 	args := append([]string{"network", "inspect", "--format",
 		`{{.Name}}|{{.Id}}|{{index .Options "com.docker.network.bridge.name"}}`}, nets...)
 	// A missing network fails the command but the others are still printed.
-	res, _ := dockercli.Run(ctx, 20*time.Second, args...)
+	res, err := dockercli.Run(ctx, 20*time.Second, args...)
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		f := strings.Split(strings.TrimSpace(line), "|")
 		if len(f) != 3 || len(f[1]) < 12 {
@@ -317,6 +317,17 @@ func teamBridges(ctx context.Context, nets []string) (map[string]string, map[str
 		if bridgeName.MatchString(br) {
 			bridges[f[0]] = br
 		}
+	}
+	missing := res.Code > 0 && strings.Contains(strings.ToLower(res.Stderr), "not found")
+	return bridges, err == nil && (res.Code == 0 || missing)
+}
+
+// teamBridges is the Linux bridge of each network that exists, and the proxy's addresses on them.
+func teamBridges(ctx context.Context, nets []string) (map[string]string, map[string][]netip.Addr) {
+	bridges, _ := networkBridges(ctx, nets)
+	proxy := map[string][]netip.Addr{}
+	if len(nets) == 0 {
+		return bridges, proxy
 	}
 	res, err := dockercli.Run(ctx, 20*time.Second, "inspect", "--format", "{{json .NetworkSettings.Networks}}", traefikContainer)
 	if err != nil || res.Code != 0 {
