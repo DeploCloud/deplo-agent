@@ -304,7 +304,8 @@ func (j *journal) read(ctx context.Context, cursor string, since, until int64, b
 		budget = math.MaxInt
 	}
 	next = cursor
-	sent := 0
+	sent, size := 0, 0
+	more := func() bool { return sent < limit && size < pageBytes }
 	done := false
 	for _, d := range days {
 		if d < start {
@@ -318,7 +319,11 @@ func (j *journal) read(ctx context.Context, cursor string, since, until int64, b
 		}
 		var pos int64
 		var past bool
-		pos, done, past = j.readDay(ctx, d, off, since, until, &budget, limit-sent, at, func(row []byte) { each(row); sent++ })
+		pos, done, past = j.readDay(ctx, d, off, since, until, &budget, more, at, func(row []byte) {
+			each(row)
+			sent++
+			size += len(row)
+		})
 		next = d + ":" + strconv.FormatInt(pos, 10)
 		if past {
 			return next, gap, true, ctx.Err()
@@ -365,21 +370,21 @@ func (j *journal) rowAfter(f *os.File, off int64) (at, filed int64, ok bool) {
 		return 0, 0, false
 	}
 	r := bufio.NewReader(f)
-	cut, err := r.ReadBytes('\n')
+	_, cut, err := readRow(r)
 	if err != nil {
 		return 0, 0, false
 	}
-	line, err := r.ReadBytes('\n')
+	line, _, err := readRow(r)
 	if err != nil {
 		return 0, 0, false
 	}
 	filed, ok = j.filed(bytes.TrimSpace(line))
-	return off + int64(len(cut)), filed, ok
+	return off + cut, filed, ok
 }
 
-// readDay reads the whole rows of one day from off; done once limit rows went out, or budget or ctx ran out, or at
+// readDay reads the whole rows of one day from off; done once there is no more to send, or budget or ctx ran out, or at
 // past: the rows after until in an inOrder journal, left unread. Elsewhere, or once the clock jumped, they are skipped.
-func (j *journal) readDay(ctx context.Context, day string, off, since, until int64, budget *int, limit int, at func([]byte) (int64, bool), each func([]byte)) (pos int64, done, past bool) {
+func (j *journal) readDay(ctx context.Context, day string, off, since, until int64, budget *int, more func() bool, at func([]byte) (int64, bool), each func([]byte)) (pos int64, done, past bool) {
 	f, err := os.Open(filepath.Join(j.dir, day+journalExt))
 	if err != nil {
 		return off, false, false
@@ -390,12 +395,11 @@ func (j *journal) readDay(ctx context.Context, day string, off, since, until int
 	}
 	r := bufio.NewReaderSize(f, 64<<10)
 	inOrder, after := j.inOrder && !j.mixed(day), int64(-1)
-	n := 0
-	for n < limit {
+	for more() {
 		if *budget == 0 || ctx.Err() != nil {
 			return off, true, false
 		}
-		line, err := r.ReadBytes('\n')
+		line, n, err := readRow(r)
 		if err != nil {
 			if after >= 0 {
 				return after, true, true
@@ -414,15 +418,40 @@ func (j *journal) readDay(ctx context.Context, day string, off, since, until int
 			}
 			ok = false
 		}
-		off += int64(len(line))
+		off += n
 		*budget--
 		if !ok || t < since {
 			continue
 		}
 		each(row)
-		n++
 	}
 	return off, true, false
+}
+
+// pageBytes ends a page of long rows before its limit of them.
+const pageBytes = 4 << 20
+
+// maxRow is more than the longest request the proxy takes and logs; past it there is no row, only a broken file.
+var maxRow = int64(16 << 20)
+
+// readRow reads up to the next end of line, n bytes on. row is good until the next read, and nil when longer than
+// maxRow: it is not kept in memory.
+func readRow(r *bufio.Reader) (row []byte, n int64, err error) {
+	for {
+		part, err := r.ReadSlice('\n')
+		n += int64(len(part))
+		switch {
+		case err == nil && n == int64(len(part)):
+			return part, n, nil
+		case n <= maxRow:
+			row = append(row, part...)
+		default:
+			row = nil
+		}
+		if err != bufio.ErrBufferFull {
+			return row, n, err
+		}
+	}
 }
 
 func parseOffset(s string) int64 {

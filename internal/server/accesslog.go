@@ -43,7 +43,8 @@ type accessRow struct {
 }
 
 func (r accessRow) pb() *pb.AccessRow {
-	return &pb.AccessRow{UnixMs: r.T, Host: r.Host, Method: r.Method, Path: r.Path, Status: r.Status, ClientIp: r.Client,
+	// Cut again for rows from before they were cut as they came in.
+	return &pb.AccessRow{UnixMs: r.T, Host: cut(r.Host, maxHost), Method: cut(r.Method, maxMethod), Path: cut(r.Path, maxPath), Status: r.Status, ClientIp: r.Client,
 		Bytes: r.Bytes, DurationMs: r.DurMs, Router: r.Router, Service: r.Svc}
 }
 
@@ -179,12 +180,14 @@ func readAccessFrom(path string, pos *accessPos, j *journal) (int64, uint64, err
 	}
 	r := bufio.NewReaderSize(f, 64<<10)
 	for {
-		line, err := r.ReadBytes('\n')
+		line, n, err := readRow(r)
 		if err != nil {
 			break
 		}
-		pos.Offset += int64(len(line))
-		if row, ok := parseAccessLine(line); ok {
+		pos.Offset += n
+		if line == nil {
+			j.lose(time.Now(), 1)
+		} else if row, ok := parseAccessLine(line); ok {
 			_ = j.add(time.UnixMilli(row.T), row)
 		}
 	}
