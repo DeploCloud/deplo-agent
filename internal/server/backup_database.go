@@ -1,10 +1,10 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"time"
 
@@ -21,14 +21,13 @@ func execWithSecretEnv(pw, name string, flags ...string) (argv []string, env []s
 	return a, env
 }
 
-// A replica set dumps with its oplog (one point in time); a standalone, which a database not yet
-// converted still is, keeps the per-database dump. mongorestore refuses --oplogReplay on an archive with
-// no oplog, before it touches anything: the restore then runs again without.
 const (
-	mongoRestoreTool  = "mongorestore --archive --drop"
-	mongoRestoreOplog = mongoRestoreTool + " --oplogReplay"
+	mongoRestoreTool = "mongorestore --archive --drop"
+	mongoReplayTool  = "mongorestore --oplogReplay"
 )
 
+// A replica set dumps with its oplog (one point in time); a standalone, which a database not yet
+// converted still is, keeps the per-database dump.
 func mongoShell(tool string, withPassword bool) string {
 	auth, pre := ` ${2:+-u "$2" --authenticationDatabase=admin}`, ""
 	if withPassword {
@@ -41,7 +40,12 @@ else legacy=1; fi
 `
 		auth += ` ${cfg:+--config="$cfg"} ${legacy:+-p "$MONGO_PW"}`
 	}
-	if strings.HasPrefix(tool, "mongorestore") {
+	switch tool {
+	case mongoReplayTool:
+		return pre + `umask 077; dir=$(mktemp -d) || exit 1; trap 'rm -rf "$dir" "$cfg"' EXIT
+cat >"$dir/oplog.bson" || exit 1
+` + tool + auth + ` "$dir"`
+	case mongoRestoreTool:
 		return pre + tool + ` --nsExclude='admin.*' --nsExclude='config.*'` + auth
 	}
 	// hello answers before any sign-in, so the probe needs no password.
@@ -115,7 +119,7 @@ func restoreArgv(d *pb.DatabaseDescriptor) (argv []string, env []string, err err
 		return a, env, nil
 	case "mongodb":
 		a, env := execWithSecretEnv(pw, "MONGO_PW", "-i")
-		a = append(a, c, "sh", "-c", mongoShell(mongoRestoreOplog, pw != ""), "sh", "", user)
+		a = append(a, c, "sh", "-c", mongoShell(mongoRestoreTool, pw != ""), "sh", "", user)
 		return a, env, nil
 	case "redis":
 		return nil, nil, errRedisRestoreSeparate
@@ -148,6 +152,10 @@ func (s *Service) backupDatabase(ctx context.Context, d *pb.DatabaseDescriptor, 
 			return
 		}
 		produce = func(w io.Writer) error {
+			rdb := &rdbWriter{w: w}
+			if strings.ToLower(d.GetDbType()) == "redis" {
+				w = rdb
+			}
 			code, derr := dockercli.PipeOut(ctx, backupStepTimeout, w, env, argv...)
 			if derr != nil {
 				return derr
@@ -155,7 +163,7 @@ func (s *Service) backupDatabase(ctx context.Context, d *pb.DatabaseDescriptor, 
 			if code != 0 {
 				return fmt.Errorf("dump exited %d", code)
 			}
-			return nil
+			return rdb.finish()
 		}
 	}
 
@@ -191,19 +199,18 @@ func (s *Service) restoreDatabase(ctx context.Context, d *pb.DatabaseDescriptor,
 	}
 	e.log("info", fmt.Sprintf("Restoring %s database %q into container %q from %s", d.GetDbType(), d.GetDbName(), d.GetContainer(), src.label))
 
-	run := func() (int, error) {
-		rd, closeSrc, err := src.open(ctx)
-		if err != nil {
-			return 0, err
-		}
-		defer closeSrc()
-		return restorePipe(ctx, rd, env, argv...)
+	rd, closeSrc, err := src.open(ctx)
+	if err != nil {
+		e.result(false, statusMessage(err))
+		return
 	}
-	code, rerr := run()
-	if rerr != nil && strings.Contains(rerr.Error(), "no oplog file to replay") {
-		withPassword := d.GetPassword() != ""
-		argv[slices.Index(argv, mongoShell(mongoRestoreOplog, withPassword))] = mongoShell(mongoRestoreTool, withPassword)
-		code, rerr = run()
+	defer closeSrc()
+	var code int
+	var rerr error
+	if strings.ToLower(d.GetDbType()) == "mongodb" {
+		code, rerr = s.restoreMongo(ctx, d, rd, env, argv)
+	} else {
+		code, rerr = restorePipe(ctx, rd, env, argv...)
 	}
 	if rerr != nil {
 		msg := "restore: " + rerr.Error()
@@ -280,7 +287,9 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 		e.result(false, "redis FLUSHALL: "+combineErr(err, res.Stderr))
 		return
 	}
-	if code, werr := restorePipe(ctx, rd, nil,
+	rdb, stop := readableRDB(rd)
+	defer stop()
+	if code, werr := restorePipe(ctx, rdb, nil,
 		"exec", "-i", c, "sh", "-c", "cat > "+shellQuote(rdbPath)); werr != nil {
 		e.result(false, "write RDB into container: "+werr.Error())
 		return
@@ -289,9 +298,10 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 		return
 	}
 
+	aofName, aofDir := redisConfig(ctx, c, pw, "appendfilename"), redisConfig(ctx, c, pw, "appenddirname")
 	if code, rerr := dockercli.RunTail(ctx, 30*time.Second, execOutputTailBytes, "exec", c, "sh", "-c",
-		"rm -rf "+shellQuote(dir+"/appendonlydir")+" "+shellQuote(dir+"/appendonly.aof")); rerr != nil || code.Code != 0 {
-		e.result(false, "remove the append-only file: "+combineErr(rerr, code.Stderr))
+		redisSwapScript, "sh", dir, rdbPath, cmp.Or(aofName, "appendonly.aof"), aofDir, aof); rerr != nil || code.Code != 0 {
+		e.result(false, "replace the append-only file: "+combineErr(rerr, code.Stderr))
 		return
 	}
 
@@ -309,6 +319,14 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 	e.log("info", "Restore complete")
 	e.result(true, "")
 }
+
+// A redis told to append from its start reads the append-only files alone and ignores a snapshot next to them: the
+// snapshot goes in as their base, which since redis 7 needs its folder and manifest. Args: folder, snapshot, file, folder of the files, yes|no.
+const redisSwapScript = `rm -rf "$1/appendonlydir" "$1/appendonly.aof" "$1/$3" || exit 1
+[ -z "$4" ] || rm -rf "$1/$4" || exit 1
+[ "$5" = yes ] || exit 0
+[ -n "$4" ] || exec mv "$2" "$1/$3"
+mkdir -p "$1/$4" && mv "$2" "$1/$4/$3.1.base.rdb" && echo "file $3.1.base.rdb seq 1 type b" >"$1/$4/$3.manifest"`
 
 func redisCliPrefix(container, pw string) (argv []string, env []string) {
 	a := []string{"exec"}

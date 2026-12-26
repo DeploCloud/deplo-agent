@@ -265,7 +265,7 @@ func TestRestoreRedis_dropsTheAppendOnlyFileBeforeReloading(t *testing.T) {
 		}
 		return -1
 	}
-	off, flush, rm, shutdown := at("CONFIG SET appendonly no"), at("FLUSHALL"), at("rm -rf '/data/appendonlydir'"), at("SHUTDOWN")
+	off, flush, rm, shutdown := at("CONFIG SET appendonly no"), at("FLUSHALL"), at("rm -rf \"$1/appendonlydir\""), at("SHUTDOWN")
 	if off < 0 || off > flush || flush > rm || rm > shutdown {
 		t.Fatalf("want append-only off, flush, drop the file, then shutdown; got %v", argv())
 	}

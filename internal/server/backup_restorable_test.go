@@ -31,7 +31,7 @@ esac`)
 	}
 }
 
-// A standalone's dump has no oplog, and mongorestore refuses --oplogReplay on it.
+// A standalone's dump has no oplog: nothing is replayed.
 func TestRestoreMongo_aStandaloneDumpRestores(t *testing.T) {
 	bin := t.TempDir()
 	tool := "#!/bin/sh\ncat >/dev/null\ncase \"$*\" in *--oplogReplay*) echo 'Failed: no oplog file to replay; make sure you run mongodump with --oplog' >&2; exit 1 ;; esac\nexit 0\n"
@@ -42,7 +42,7 @@ func TestRestoreMongo_aStandaloneDumpRestores(t *testing.T) {
 	dockerOnPath(t, `while [ "$1" != sh ]; do shift; done; PATH=`+bin+`:$PATH exec "$@"`)
 	var gz bytes.Buffer
 	w := gzip.NewWriter(&gz)
-	_, _ = w.Write([]byte("archive"))
+	_, _ = w.Write(append(mongoArchiveMagic, 0xff, 0xff, 0xff, 0xff))
 	_ = w.Close()
 	e, result := collectRestore()
 	New(t.TempDir(), t.TempDir(), "/", "").restoreDatabase(context.Background(),

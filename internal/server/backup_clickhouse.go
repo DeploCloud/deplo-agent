@@ -91,7 +91,7 @@ func (s *Service) dumpClickhouse(ctx context.Context, d *pb.DatabaseDescriptor, 
 	for _, view := range views {
 		inner, err := s.chQuery(ctx, d, fmt.Sprintf("SELECT count() FROM system.tables AS i, (SELECT name, toString(uuid) AS id "+
 			"FROM system.tables WHERE database='%[1]s' AND name='%[2]s') AS v "+
-			"WHERE i.database='%[1]s' AND i.name IN (concat('.inner.', v.name), concat('.inner_id.', v.id))", chEscape(db), chEscape(view)))
+			"WHERE i.database='%[1]s' AND (i.name = concat('.inner.', v.name) OR i.name = concat('.inner_id.', v.id))", chEscape(db), chEscape(view)))
 		if err != nil {
 			return fmt.Errorf("read schema for %q: %w", view, err)
 		}

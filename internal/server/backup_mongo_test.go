@@ -1,9 +1,13 @@
 package server
 
 import (
+	"bytes"
+	"encoding/binary"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -59,12 +63,20 @@ func TestMongoDump_standaloneKeepsThePerDatabaseDump(t *testing.T) {
 	}
 }
 
-func TestMongoRestore_replaysTheOplogAndSparesTheUsers(t *testing.T) {
-	got := runMongoScript(t, mongoShell(mongoRestoreOplog, true), true)
-	for _, want := range []string{"--oplogReplay", "--nsExclude=admin.*", "--drop"} {
+// mongorestore refuses --oplogReplay next to --nsExclude: the data and the oplog go back one after the other.
+func TestMongoRestore_sparesTheUsersAndReplaysTheOplogApart(t *testing.T) {
+	got := runMongoScript(t, mongoShell(mongoRestoreTool, true), true)
+	for _, want := range []string{"--nsExclude=admin.*", "--drop"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("restore missing %s: %q", want, got)
 		}
+	}
+	if strings.Contains(got, "--oplogReplay") {
+		t.Errorf("mongorestore refuses this: %q", got)
+	}
+	replay := runMongoScript(t, mongoShell(mongoReplayTool, true), true)
+	if !strings.Contains(replay, "--oplogReplay") || strings.Contains(replay, "--nsExclude") || strings.Contains(replay, "--drop") {
+		t.Errorf("replay = %q", replay)
 	}
 	if strings.Contains(got, "--db") {
 		t.Errorf("a full archive restores without --db: %q", got)
@@ -73,7 +85,7 @@ func TestMongoRestore_replaysTheOplogAndSparesTheUsers(t *testing.T) {
 
 // Every user of the server can read a process's argv: a tool that takes a config file gets the password there.
 func TestMongoTools_thePasswordStaysOffArgv(t *testing.T) {
-	for _, tool := range []string{"mongodump --archive", mongoRestoreTool, mongoRestoreOplog} {
+	for _, tool := range []string{"mongodump --archive", mongoRestoreTool, mongoReplayTool} {
 		got := runMongoTools(t, mongoShell(tool, true), false, true, "it's s3cret")
 		file, argv, _ := strings.Cut(got, "\n")
 		if strings.Contains(argv, "s3cret") || !strings.Contains(argv, "--config=") {
@@ -86,5 +98,37 @@ func TestMongoTools_thePasswordStaysOffArgv(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("%s: the config file %s outlived the tool", tool, path)
 		}
+	}
+}
+
+func bsonDoc(fields ...string) []byte {
+	body := strings.Join(fields, "") + "\x00"
+	return append(binary.LittleEndian.AppendUint32(nil, uint32(len(body)+4)), body...)
+}
+
+func bsonString(name, value string) string {
+	return "\x02" + name + "\x00" + string(binary.LittleEndian.AppendUint32(nil, uint32(len(value)+1))) + value + "\x00"
+}
+
+func TestCopyMongoOplog_takesTheOplogAlone(t *testing.T) {
+	end := []byte{0xff, 0xff, 0xff, 0xff}
+	header := func(db, coll string) []byte { return bsonDoc(bsonString("db", db), bsonString("collection", coll)) }
+	insert, users, row := bsonDoc(bsonString("ns", "app.t")), bsonDoc(bsonString("ns", "admin.system.users")), bsonDoc(bsonString("k", "v"))
+	archive := bytes.Join([][]byte{
+		mongoArchiveMagic, header("app", "t"), header("", "oplog"), end,
+		header("app", "t"), row, end,
+		header("", "oplog"), insert, end,
+		header("app", "oplog"), row, end,
+		header("", "oplog"), users, insert, end,
+	}, nil)
+	var out bytes.Buffer
+	if err := copyMongoOplog(bytes.NewReader(archive), &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := append(slices.Clone(insert), insert...); !bytes.Equal(out.Bytes(), want) {
+		t.Errorf("oplog = %q, want %q", out.Bytes(), want)
+	}
+	if err := copyMongoOplog(bytes.NewReader(archive[:len(archive)-9]), io.Discard); err == nil {
+		t.Error("a cut archive must be refused")
 	}
 }
