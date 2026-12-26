@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,7 +57,11 @@ var (
 	appsWaited = func() map[string]int64 {
 		out := map[string]int64{}
 		for _, g := range appGroups() {
-			out[g] = waited(filepath.Join(g, "cpu.pressure")) + waited(filepath.Join(g, "io.pressure"))
+			out[g] = waited(filepath.Join(g, "io.pressure"))
+			// A team held at its own CPU quota waits whatever the copy does.
+			if !strings.HasPrefix(g, quotaRoot) {
+				out[g] += waited(filepath.Join(g, "cpu.pressure"))
+			}
 		}
 		return out
 	}
@@ -68,6 +73,9 @@ var groups struct {
 	list []string
 }
 
+// quotaRoot holds the Apps of the teams with a quota.
+const quotaRoot = "/sys/fs/cgroup/deplo.slice/"
+
 // appGroups is every container's cgroup, systemd's and cgroupfs's way; the copies' own run in deplocopy.slice.
 func appGroups() []string {
 	groups.Lock()
@@ -75,7 +83,9 @@ func appGroups() []string {
 	if time.Since(groups.at) > 5*time.Second {
 		a, _ := filepath.Glob("/sys/fs/cgroup/system.slice/docker-*.scope")
 		b, _ := filepath.Glob("/sys/fs/cgroup/docker/*")
-		groups.list, groups.at = append(a, b...), time.Now()
+		c, _ := filepath.Glob(quotaRoot + "deplo-t.slice/*/docker-*.scope")
+		d, _ := filepath.Glob(quotaRoot + "deplo-t.slice/*/*/docker-*.scope")
+		groups.list, groups.at = slices.Concat(a, b, c, d), time.Now()
 	}
 	return groups.list
 }
