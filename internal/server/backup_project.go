@@ -468,6 +468,7 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 	vstreams := newVolumeStreams(ctx, volumeNames)
 	defer vstreams.closeAll()
 
+	var drops tarDrops
 	tr := tar.NewReader(&budgetReader{r: r, budget: maxProjectRestoreBytes})
 	for {
 		hdr, err := tr.Next()
@@ -482,7 +483,7 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 		case strings.HasPrefix(name, "volumes/"):
 			rest := strings.TrimPrefix(name, "volumes/")
 			vol, inner, ok := strings.Cut(rest, "/")
-			if !ok || inner == "" {
+			if !ok || inner == "" && hdr.Typeflag != tar.TypeDir {
 				continue
 			}
 			w, ok := vstreams.writerFor(vol)
@@ -492,10 +493,21 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 			if hasDotDot(inner) {
 				return snap, fmt.Errorf("archive volume entry %q contains a path traversal", inner)
 			}
-			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeDir {
+			switch hdr.Typeflag {
+			case tar.TypeReg, tar.TypeDir:
+			case tar.TypeSymlink, tar.TypeLink:
+				if !linkStaysInside(inner, hdr.Linkname, hdr.Typeflag == tar.TypeLink) {
+					drops.add(inner, true)
+					continue
+				}
+			default:
+				drops.add(inner, false)
 				continue
 			}
-			hdr.Name = inner
+			// The volume's own folder keeps the owner its App writes with.
+			if hdr.Name = inner; inner == "" {
+				hdr.Name = "./"
+			}
 			if err := w.WriteHeader(hdr); err != nil {
 				return snap, fmt.Errorf("write volume entry: %w", err)
 			}
@@ -535,6 +547,9 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 
 	if err := vstreams.finish(e); err != nil {
 		return snap, err
+	}
+	if n := drops.links + drops.special; n > 0 {
+		e.log("warn", fmt.Sprintf("Left out %d links or special files a volume cannot get back: %s", n, strings.Join(drops.names, ", ")))
 	}
 	return snap, nil
 }
