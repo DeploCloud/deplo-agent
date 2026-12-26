@@ -159,6 +159,8 @@ func (s *Service) SetTimezone(ctx context.Context, req *pb.SetTimezoneRequest) (
 
 // TraefikConfig restarts, or rewrites and restarts, this host's deplo-traefik stack.
 func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigRequest) (*pb.TraefikConfigResponse, error) {
+	// The link may drop because of this very change: the proxy must still come up, or go back.
+	ctx = context.WithoutCancel(ctx)
 	path := s.traefikCompose()
 	if path == "" {
 		return &pb.TraefikConfigResponse{

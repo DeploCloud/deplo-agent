@@ -78,7 +78,7 @@ func (s *Service) StartStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRe
 		return nil, err
 	}
 	defer s.lockStack(slug)()
-	return s.startLocked(ctx, slug)
+	return s.startLocked(context.WithoutCancel(ctx), slug)
 }
 
 // startLocked is StartStack for a caller that holds the stack's lock.
@@ -278,6 +278,8 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	if err := s.stripSourceLinks(slug); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
 	}
+	// Past here a caller that goes away must not leave the App half recreated.
+	ctx = context.WithoutCancel(ctx)
 	// Again, after the pulls: the stack still running could have swapped a link in since.
 	if err := s.checkStackBinds(slug, req.GetComposeYaml(), req.GetFilesBindSources()); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
