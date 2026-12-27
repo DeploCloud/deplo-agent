@@ -18,6 +18,9 @@ import (
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
+// stackUpTimeout bounds a start or an up, which waits for every service another one needs healthy first.
+const stackUpTimeout = 5 * time.Minute
+
 // StopStack stops a compose-managed stack, or just the named services (falls back to
 // the bare container only when stopping the whole stack).
 func (s *Service) StopStack(ctx context.Context, ref *pb.StackRef) (*pb.StackResult, error) {
@@ -96,7 +99,7 @@ func (s *Service) startLocked(ctx context.Context, slug string) (*pb.StackResult
 	if late := lateServices(string(stack), nil); len(late) > 0 {
 		res, err = s.startHolding(ctx, slug, late)
 	} else {
-		res, err = dockercli.Run(ctx, time.Minute, s.composeCtl(slug, "start")...)
+		res, err = dockercli.Run(ctx, stackUpTimeout, s.composeCtl(slug, "start")...)
 	}
 	if err == nil && res.Code == 0 {
 		return &pb.StackResult{Ok: true}, nil
@@ -153,6 +156,12 @@ func (s *Service) destroyStack(ctx context.Context, ref *pb.StackRef) (*pb.Stack
 	}
 	if r2.Code == 0 {
 		removePreviewNetworks(ctx, previewNets)
+		// With the containers gone nothing holds the volumes: what the first down left can go now.
+		if res, err := dockercli.Run(ctx, 90*time.Second, downArgs...); err == nil && res.Code == 0 {
+			reclaimed = s.reclaimVolumes(ctx, ref.GetReclaimVolumes())
+			s.removeStackFiles(slug)
+			return &pb.StackResult{Ok: true, Error: reclaimed}, nil
+		}
 	}
 	if ref.GetRemoveVolumes() {
 		msg := r2.Stderr
@@ -289,7 +298,7 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 		}
 		args := append(composeBaseArgs(name, stackFile, envFile, projectDir), "up", "-d", "--no-deps")
 		args = append(append(args, sanitizeComposeArgs(req.GetComposeUpArgs())...), only...)
-		res, err := dockercli.Run(ctx, 120*time.Second, args...)
+		res, err := dockercli.Run(ctx, stackUpTimeout, args...)
 		if err != nil {
 			return &pb.StackResult{Ok: false, Error: err.Error()}, nil
 		}
@@ -298,10 +307,10 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	held := heldBack(ctx, name, lateServices(req.GetComposeYaml(), nil))
 	composeArgs := withoutLate(composeUpArgs(name, stackFile, envFile, projectDir, false, req.GetComposeUpArgs()), held)
 
-	res, err := dockercli.Run(ctx, 120*time.Second, composeArgs...)
+	res, err := dockercli.Run(ctx, stackUpTimeout, composeArgs...)
 	if err == nil && res.Code == 0 && len(held) > 0 {
 		// ponytail: a reroute carries no ready check, so "ready" here is the rest of the stack being up.
-		res, err = dockercli.Run(ctx, 120*time.Second, lateUp(composeBaseArgs(name, stackFile, envFile, projectDir), held)...)
+		res, err = dockercli.Run(ctx, stackUpTimeout, lateUp(composeBaseArgs(name, stackFile, envFile, projectDir), held)...)
 	}
 	if err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil

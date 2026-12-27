@@ -188,7 +188,7 @@ var readAppManifest = func(ctx context.Context, imageID, workingDir string) []by
 		return nil
 	}
 	ctr := strings.TrimSpace(res.Stdout)
-	defer dockercli.Run(context.Background(), time.Minute, "rm", "-f", ctr)
+	defer dockercli.Run(context.Background(), time.Minute, "rm", "-f", "-v", ctr)
 	// Streamed: the image decides what sits at that path, so only the first entry's 1 MiB is ever held.
 	pr, pw := io.Pipe()
 	defer pr.Close()

@@ -270,3 +270,28 @@ func TestDestroyStack_missingFileWithRemoveVolumesReportsOk(t *testing.T) {
 		t.Error("Capabilities must advertise \"teardown.missing-file-ok\"")
 	}
 }
+
+// A `down` that fails while a container will not stop leaves its volumes: once the containers are forced out, a
+// second one takes them, or the panel forgets a stack whose data is still on the disk.
+func TestDestroyStack_goesOnOnceTheContainersAreForcedOut(t *testing.T) {
+	mark := filepath.Join(t.TempDir(), "forced")
+	argv := dockerOnPath(t, `case "$*" in
+  rm\ -f*) touch `+mark+` ;;
+  *" down "*) [ -e `+mark+` ] || { echo "cannot stop container" >&2; exit 1; } ;;
+esac`)
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	if err := os.WriteFile(s.stackPath("web"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.DestroyStack(t.Context(), &pb.StackRef{Slug: "web", RemoveVolumes: true, ReclaimVolumes: []string{"deplo-web-data"}})
+	if err != nil || !res.GetOk() {
+		t.Fatalf("res %v err %v", res, err)
+	}
+	if isFile(s.stackPath("web")) {
+		t.Error("the stack file survived a finished destroy")
+	}
+	calls := argv()
+	if last := calls[len(calls)-1]; last != "volume rm -f deplo-web-data" {
+		t.Errorf("the volumes were not asked for again: %q", last)
+	}
+}
