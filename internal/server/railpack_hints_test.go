@@ -28,7 +28,7 @@ func TestPrepareFailure(t *testing.T) {
 		want  []string
 	}{
 		{"no start", 1, infoWithErrors("No start command detected. Specify a start command: https://railpack.com/config/file#deploy\n\nhelp"), false,
-			[]string{"No start command detected. Set a Start command in Settings -> Build & output."}},
+			[]string{"No start command detected. Set a Start command in Settings -> Deployments."}},
 		{"unknown folder", 1, infoWithErrors("Railpack could not determine how to build the app.\n\nThe following languages are supported:\n- Php"), false,
 			[]string{"Railpack could not determine how to build the app. Railpack does not recognise this folder: set the Root directory, or add a Dockerfile."}},
 		{"python version", 1, infoWithErrors("failed to resolve version 3.99 of python"), false,
@@ -36,7 +36,7 @@ func TestPrepareFailure(t *testing.T) {
 		{"php version", 1, infoWithErrors("no version available for php 7.1"), false,
 			[]string{"PHP 7.1 is not available", `"php": "^8.3"`}},
 		{"node version", 1, infoWithErrors("failed to get latest version for package `node` after trying versions: 99, 99.0: failed to run mise command"), false,
-			[]string{"Node.js 99 is not available: pin a released Node.js version in Settings -> Build & output."}},
+			[]string{"Node.js 99 is not available: pin a released Node.js version in Settings -> Deployments."}},
 		{"github without a token", 1, infoWithErrors("failed to run mise: HTTP status client error (403 Forbidden) for url (https://api.github.com/repos/x)"), false,
 			[]string{"rate limit", "GitHub App"}},
 		{"github with a token", 1, infoWithErrors("API rate limit exceeded for https://api.github.com"), true,

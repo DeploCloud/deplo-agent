@@ -97,7 +97,7 @@ func prepareHint(text string, haveToken bool) string {
 	}
 	switch {
 	case strings.Contains(low, "no start command detected"):
-		return "Set a Start command in Settings -> Build & output."
+		return "Set a Start command in Settings -> Deployments."
 	case strings.Contains(low, "could not determine how to build the app"):
 		return "Railpack does not recognise this folder: set the Root directory, or add a Dockerfile."
 	}
@@ -107,7 +107,7 @@ func prepareHint(text string, haveToken bool) string {
 func versionHint(pkg, version string) string {
 	switch pkg {
 	case "node":
-		return fmt.Sprintf("Node.js %s is not available: pin a released Node.js version in Settings -> Build & output.", version)
+		return fmt.Sprintf("Node.js %s is not available: pin a released Node.js version in Settings -> Deployments.", version)
 	case "php":
 		return fmt.Sprintf("PHP %s is not available: require a released PHP in composer.json, for example \"php\": \"^8.3\".", version)
 	}
@@ -137,18 +137,18 @@ func buildHint(lines []string, haveToken bool, nodeMajor string) string {
 	case githubRateLimited(low):
 		return githubHint(haveToken)
 	case nodeMajor == "24" && strings.Contains(low, "gyp err!"):
-		return "A native module failed to compile under Node 24: pin Node 22 in Settings -> Build & output."
+		return "A native module failed to compile under Node 24: pin Node 22 in Settings -> Deployments."
 	case strings.Contains(low, "no precompiled python"):
 		return "There is no ready-made build of that Python version: set RAILPACK_PYTHON_VERSION to a " +
 			"released version (for example 3.13) in the app's variables."
 	}
 	if strings.Contains(low, `module '"@prisma/client"' has no exported member`) || strings.Contains(low, "@prisma/client did not initialize yet") {
-		return "Prisma's client was not generated before the build: put `npx prisma generate && ` in front of the Build command in Settings -> Build & output."
+		return "Prisma's client was not generated before the build: put `npx prisma generate && ` in front of the Build command in Settings -> Deployments."
 	}
 	if strings.Contains(low, "your lockfile needs to be updated") || strings.Contains(low, "err_pnpm_outdated_lockfile") ||
 		strings.Contains(low, "can only install packages when your package.json and package-lock.json") {
 		return "The repository's lockfile does not match its package.json: commit an updated lockfile, or set the " +
-			"Install command (npm install, yarn install or pnpm install) in Settings -> Build & output."
+			"Install command (npm install, yarn install or pnpm install) in Settings -> Deployments."
 	}
 	if deniedImage.MatchString(low) {
 		return "The build reads an image under deplo/, where the images built for the apps on this server are kept: " +
@@ -160,12 +160,12 @@ func buildHint(lines []string, haveToken bool, nodeMajor string) string {
 	}
 	if want, got := nodeTooOld(strings.Join(lines, "\n")); want != "" {
 		return "The code needs Node " + want + " and the build used Node " + got +
-			": pick a Node.js version in that range in Settings -> Build & output."
+			": pick a Node.js version in that range in Settings -> Deployments."
 	}
 	if m := copyNotFound.FindStringSubmatch(strings.Join(lines, "\n")); m != nil {
 		return "The Dockerfile copies " + strings.TrimPrefix(m[1], "/") + ", which is not in the repository " +
 			"(another tool makes it before the build, or .dockerignore leaves it out): build it in the Dockerfile, " +
-			"or pick Railpack in Settings -> Build & output to build from the source."
+			"or pick Railpack in Settings -> Deployments to build from the source."
 	}
 	return ""
 }

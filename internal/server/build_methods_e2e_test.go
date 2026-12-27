@@ -231,7 +231,7 @@ func TestE2E_RailpackNamesAMissingStartCommand(t *testing.T) {
 	if New(t.TempDir(), t.TempDir(), "/", e2eToolsBase(t)).buildImage(ctx, req, buildDir, e) {
 		t.Fatal("a project with no start command built")
 	}
-	if res == nil || res.GetError() != "No start command detected. Set a Start command in Settings -> Build & output." {
+	if res == nil || res.GetError() != "No start command detected. Set a Start command in Settings -> Deployments." {
 		t.Fatalf("result = %v; log:\n%s", res, rec.joined())
 	}
 }

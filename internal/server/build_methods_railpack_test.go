@@ -216,7 +216,7 @@ func TestBuildRailpackPrepareFailureReadsTheInfoFile(t *testing.T) {
 	if s.buildImage(context.Background(), railpackReq(&pb.BuildSpec{}), t.TempDir(), e) {
 		t.Fatal("a failed prepare built anyway")
 	}
-	if res == nil || res.GetError() != "No start command detected. Set a Start command in Settings -> Build & output." {
+	if res == nil || res.GetError() != "No start command detected. Set a Start command in Settings -> Deployments." {
 		t.Fatalf("result = %v", res)
 	}
 }

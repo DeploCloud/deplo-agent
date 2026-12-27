@@ -127,8 +127,8 @@ func failureHint(v readyVerdict, lines []string) string {
 		return hint
 	}
 	if strings.HasSuffix(v.err, "(exit code 0)") {
-		return "It finishes right after it starts instead of running a server: the Start command in " +
-			"Settings -> Build & output must start one that keeps running"
+		return "It finishes right after it starts instead of running a server: it needs an image, or a Start command in " +
+			"Settings -> Deployments, that keeps running"
 	}
 	return ""
 }
@@ -138,7 +138,7 @@ func startHint(exitCode int, lines []string) string {
 	joined := strings.Join(lines, "\n")
 	text := strings.ToLower(joined)
 	if exitCode == 127 || strings.Contains(text, "command not found") || strings.Contains(text, "executable file not found") {
-		return "The start command runs a program that is not in the image: check the Start command in Settings -> Build & output."
+		return "The start command runs a program that is not in the image: check the Start command in Settings -> Deployments."
 	}
 	if m := pyModuleMissing.FindStringSubmatch(joined); m != nil {
 		mod, _, _ := strings.Cut(m[1], ".")
@@ -147,7 +147,7 @@ func startHint(exitCode int, lines []string) string {
 				"to requirements.txt, or update that package."
 		}
 		return "The app imports " + mod + ", which is not installed: add it to requirements.txt if it is a package, " +
-			"or check the Start command in Settings -> Build & output."
+			"or check the Start command in Settings -> Deployments."
 	}
 	for _, re := range missingStart {
 		m := re.FindStringSubmatch(joined)
@@ -156,9 +156,9 @@ func startHint(exitCode int, lines []string) string {
 			continue
 		case !strings.Contains(m[1], "/"):
 			return "The app runs " + m[1] + ", a program its image does not have: add the package that provides it " +
-				"(for a Railpack build, list it in RAILPACK_DEPLOY_APT_PACKAGES), or change the Start command in Settings -> Build & output."
+				"(for a Railpack build, list it in RAILPACK_DEPLOY_APT_PACKAGES), or change the Start command in Settings -> Deployments."
 		default:
-			return "The start command runs " + strings.TrimPrefix(m[1], "/app/") + ", which is not in the app: check the Start command in Settings -> Build & output."
+			return "The start command runs " + strings.TrimPrefix(m[1], "/app/") + ", which is not in the app: check the Start command in Settings -> Deployments."
 		}
 	}
 	return ""
