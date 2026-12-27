@@ -12,8 +12,6 @@ func (s *Service) TakePriority(context.Context) {}
 
 func helperPriority() []string { return []string{"--cpu-shares=2"} }
 
-func atLowPriority(fn func() error) error { return fn() }
-
 func EnsureRestart(context.Context) {}
 
 var startGuard = func(prev, exe, version, answered string) error { return errors.New("no systemd") }
@@ -21,8 +19,6 @@ var startGuard = func(prev, exe, version, answered string) error { return errors
 func UpdateGuard([]string) int { return 2 }
 
 func proxyFirst(context.Context, string) {}
-
-func proxyAside(context.Context, string) {}
 
 func copierFirst(string) func() { return func() {} }
 

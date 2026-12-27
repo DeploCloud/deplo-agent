@@ -178,40 +178,13 @@ func StreamEnv(ctx context.Context, timeout time.Duration, onLine LineFn, extraE
 	return streamCmd(cctx, timeout, onLine, "", cmd)
 }
 
-// Spawn runs an ARBITRARY host binary (not docker) and streams its merged output, for build tools that run on the host rather than via the daemon - e.g.
-func Spawn(ctx context.Context, timeout time.Duration, onLine LineFn, input, name string, args ...string) (int, error) {
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := Command(cctx, name, args...)
-	cmd.Env = scopedEnv(nil)
-	return streamCmd(cctx, timeout, onLine, input, cmd)
-}
-
-// SpawnEnv is Spawn with extra "KEY=VALUE" env entries layered on top of the agent's own env - e.g.
+// SpawnEnv runs an ARBITRARY host binary (not docker) and streams its merged output, with extra "KEY=VALUE" env entries layered on top of the agent's own env - e.g.
 func SpawnEnv(ctx context.Context, timeout time.Duration, onLine LineFn, extraEnv []string, name string, args ...string) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := Command(cctx, name, args...)
 	cmd.Env = scopedEnv(extraEnv)
 	return streamCmd(cctx, timeout, onLine, "", cmd)
-}
-
-// StreamOut runs `docker <args>` (no shell - argv is injection-safe) with extra "KEY=VALUE" env layered on, streaming the child's RAW stdout into dst (e.g.
-func StreamOut(ctx context.Context, timeout time.Duration, dst io.Writer, onLine LineFn, extraEnv []string, args ...string) (int, error) {
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	defer forgetAfter(args)
-	args, cleanup := ephemeral(args)
-	defer cleanupIfCancelled(cctx, cleanup)
-	cmd := Command(cctx, "docker", args...)
-	cmd.Env = scopedEnv(extraEnv)
-	label := redactArgs(args)
-	cmd.Stdout = dst
-	err := RunLines(cctx, cmd, onLine)
-	if err != nil && cmd.Process == nil {
-		return -1, fmt.Errorf("docker %s: %w", label, err)
-	}
-	return exitStatus(cctx, err, timeout, "docker "+label)
 }
 
 // StreamPipes runs docker with stdout and stderr each copied straight into a writer - no line scanner in the way, so a single line longer than a scanner buffer (a 9 MB JSON dump on stderr) cannot stall the process on a full pipe.
@@ -365,12 +338,6 @@ func Server(ctx context.Context) (version string, available bool) {
 func Available(ctx context.Context) bool {
 	_, ok := Server(ctx)
 	return ok
-}
-
-// ServerVersion returns the Docker engine version, or "" if unreachable.
-func ServerVersion(ctx context.Context) string {
-	v, _ := Server(ctx)
-	return v
 }
 
 var (
@@ -552,16 +519,7 @@ func StackRunning(ctx context.Context, slug string) bool {
 	return strings.TrimSpace(res.Stdout) != ""
 }
 
-// NetworkHeadroom reports how close this host is to running out of docker networks, as a warning to print, or "" when there is room.
-func NetworkHeadroom(ctx context.Context) string {
-	names, ok := ListNetworks(ctx)
-	if !ok {
-		return ""
-	}
-	return NetworkHeadroomFor(ctx, len(names))
-}
-
-// NetworkHeadroomFor is NetworkHeadroom for a caller that has already listed the networks, so a deploy pays for that listing once.
+// NetworkHeadroomFor warns when a host with count docker networks is close to running out of them, or answers "" while there is room.
 func NetworkHeadroomFor(ctx context.Context, count int) string {
 	ceiling, widened := addressPoolCapacity(ctx), true
 	if ceiling == 0 {

@@ -13,7 +13,7 @@ func TestSpawnCancelKillsAGrandchildHoldingThePipe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := Spawn(ctx, time.Minute, func(string) {}, "", "sh", "-c", "sleep 100 & wait")
+	_, err := SpawnEnv(ctx, time.Minute, func(string) {}, nil, "sh", "-c", "sleep 100 & wait")
 	if err == nil || !strings.Contains(err.Error(), "canceled") && !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("err = %v", err)
 	}
@@ -26,11 +26,11 @@ func TestSpawnKeepsReadingPastAnOverlongLine(t *testing.T) {
 	var mu sync.Mutex
 	var lines []string
 	start := time.Now()
-	code, err := Spawn(context.Background(), time.Minute, func(l string) {
+	code, err := SpawnEnv(context.Background(), time.Minute, func(l string) {
 		mu.Lock()
 		lines = append(lines, l)
 		mu.Unlock()
-	}, "", "sh", "-c", "head -c 9000000 /dev/zero | tr '\\0' x; echo; echo after")
+	}, nil, "sh", "-c", "head -c 9000000 /dev/zero | tr '\\0' x; echo; echo after")
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
@@ -56,11 +56,11 @@ func TestScanLines(t *testing.T) {
 
 // A timeout keeps its message and is told apart by errors.Is, so a caller can say it in words.
 func TestSpawnTimeoutIsADeadline(t *testing.T) {
-	_, err := Spawn(context.Background(), 50*time.Millisecond, func(string) {}, "", "sleep", "5")
+	_, err := SpawnEnv(context.Background(), 50*time.Millisecond, func(string) {}, nil, "sleep", "5")
 	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "sleep 5 timed out after 50ms" {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := Spawn(context.Background(), time.Minute, func(string) {}, "", "sh", "-c", "exit 3"); errors.Is(err, context.DeadlineExceeded) {
+	if _, err := SpawnEnv(context.Background(), time.Minute, func(string) {}, nil, "sh", "-c", "exit 3"); errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a plain exit read as a timeout: %v", err)
 	}
 }

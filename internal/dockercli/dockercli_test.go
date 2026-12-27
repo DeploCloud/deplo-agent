@@ -159,8 +159,8 @@ func TestNonEmptyLines(t *testing.T) {
 	}
 }
 
-// Server is the ONE `docker version` Hello pays for; the two readers it replaced must keep answering exactly what they did.
-func TestServer_matchesAvailableAndServerVersion(t *testing.T) {
+// Server is the ONE `docker version` Hello pays for; it must answer what Available does.
+func TestServer_matchesAvailable(t *testing.T) {
 	ctx := context.Background()
 	if !Available(ctx) {
 		t.Skip("docker not available")
@@ -168,9 +168,6 @@ func TestServer_matchesAvailableAndServerVersion(t *testing.T) {
 	v, ok := Server(ctx)
 	if !ok || v == "" {
 		t.Fatalf("Server() = %q, %v on a host where docker answers", v, ok)
-	}
-	if got := ServerVersion(ctx); got != v {
-		t.Fatalf("ServerVersion() = %q, Server() = %q", got, v)
 	}
 	if strings.ContainsAny(v, " \n\t") {
 		t.Fatalf("version %q is not trimmed", v)

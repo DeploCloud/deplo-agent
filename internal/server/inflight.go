@@ -19,7 +19,7 @@ const (
 
 type inflight struct {
 	startedAt time.Time
-	// slug is the stack this deploy brings up, so a fence can end it.
+	// slug is the stack this deploy brings up.
 	slug string
 	// project and stacks say what it brings up, for AddressUsers.
 	project string

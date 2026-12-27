@@ -6,12 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
@@ -151,19 +148,4 @@ func helperPriority() []string {
 		return []string{"--cgroup-parent=" + p, "--cpu-shares=2"}
 	}
 	return []string{"--cpu-shares=2"}
-}
-
-// atLowPriority runs fn on a thread of its own at the lowest disk priority; the thread ends with fn. Never a lower
-// CPU priority: a starved thread keeps the Go scheduler's slot, the only one on a 1-core server, and every goroutine,
-// a renewal's too, waits for it (eu, 24 Nov 2026: renewals 3 to 4.6 s late while a copy ran at nice 19).
-func atLowPriority(fn func() error) error {
-	done := make(chan error, 1)
-	go func() {
-		// Never unlocked: the lowered thread exits with this goroutine instead of serving another.
-		runtime.LockOSThread()
-		tid := unix.Gettid()
-		_, _, _ = unix.Syscall(unix.SYS_IOPRIO_SET, 1, uintptr(tid), 3<<13)
-		done <- fn()
-	}()
-	return <-done
 }
