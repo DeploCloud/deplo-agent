@@ -146,7 +146,7 @@ func TestE2E_ProbeLetsAShellLessImageStartBesideItself(t *testing.T) {
 }
 
 // End-to-end (real docker): a container that never listens fails the ready check at the deploy's deadline, with
-// the probe as with the shell loop before it: same message, same time.
+// the probe as with the shell loop before it. Only the probe's failure names the port it waited for.
 func TestE2E_ProbeFailsAnAppThatNeverListensAtTheSameDeadline(t *testing.T) {
 	r := newProbeRun(t, "deplo-agent-test-probe-silent")
 	const image = "busybox:1.37"
@@ -154,9 +154,10 @@ func TestE2E_ProbeFailsAnAppThatNeverListensAtTheSameDeadline(t *testing.T) {
 	name := "deplo-" + r.slug
 	var took [2]time.Duration
 	for i, test := range []string{shellProbeTest(3000), agentProbeTest(3000)} {
+		want := []string{"never passed its health check", "never listened on port 3000"}[i]
 		live := probeStack(name, image, `["sleep", "3600"]`, r.probeHost(), test)
 		res, log, d := r.deploy(image, live, "", 3000, timeout)
-		if res.GetReady() || !strings.Contains(res.GetError(), "never passed its health check") {
+		if res.GetReady() || !strings.Contains(res.GetError(), want) {
 			t.Fatalf("%s: %v; log:\n%s", test, res, log)
 		}
 		took[i] = d
