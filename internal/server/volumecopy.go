@@ -295,7 +295,7 @@ func (d *tarDrops) add(name string, link bool) {
 		if len(name) > droppedNameMax {
 			name = name[:droppedNameMax] + "~"
 		}
-		d.names = append(d.names, name)
+		d.names = append(d.names, validText(name))
 	}
 }
 

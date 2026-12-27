@@ -139,7 +139,7 @@ func capture(ctx context.Context, timeout time.Duration, extraEnv []string, reda
 	cmd.Stdout = out
 	cmd.Stderr = errb
 	err := cmd.Run()
-	res := Result{Stdout: out.String(), Stderr: errb.String()}
+	res := Result{Stdout: out.String(), Stderr: strings.ToValidUTF8(errb.String(), "\uFFFD")}
 	if err == nil {
 		return res, nil
 	}

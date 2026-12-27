@@ -32,9 +32,12 @@ type emitter struct {
 	quotaFailure pb.QuotaFailure
 }
 
+// validText is s as gRPC takes it: one byte that is not UTF-8 fails the whole message, and with it the call.
+func validText(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
+
 func (e *emitter) log(level, text string) {
 	_ = e.send(&pb.DeployEvent{Event: &pb.DeployEvent_Log{
-		Log: &pb.LogLine{Level: level, Text: text},
+		Log: &pb.LogLine{Level: level, Text: validText(text)},
 	}})
 }
 
@@ -51,6 +54,7 @@ func (e *emitter) result(ready bool, errMsg, commitSha string) {
 // finish sends the deploy's result.
 func (e *emitter) finish(r *pb.DeployResult) {
 	r.BuiltWith, r.ImageVolumes = e.builtWith, e.imageVolumes
+	r.Error = validText(r.Error)
 	if !r.GetReady() && r.QuotaFailure == pb.QuotaFailure_QUOTA_FAILURE_UNSPECIFIED {
 		r.QuotaFailure = e.quotaFailure
 	}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
@@ -146,5 +148,30 @@ func TestRunDeployRefusesAnUnsafeImageRefOrProjectID(t *testing.T) {
 		if got == nil || got.GetReady() || !strings.Contains(got.GetError(), "unsafe image ref") && !strings.Contains(got.GetError(), "invalid project id") {
 			t.Fatalf("%q / %q was not refused up front: %v", req.GetImageRef(), req.GetProjectId(), got)
 		}
+	}
+}
+
+// One byte that is not UTF-8 in a log line or an error made gRPC refuse the event, and the deploy failed for good.
+func TestEmitters_sendTextGrpcTakes(t *testing.T) {
+	const bad = "caf\xe9.txt"
+	sent := 0
+	check := func(m proto.Message) error {
+		sent++
+		if _, err := proto.Marshal(m); err != nil {
+			t.Errorf("%T: %v", m, err)
+		}
+		return nil
+	}
+	d := &emitter{send: func(ev *pb.DeployEvent) error { return check(ev) }}
+	d.log("info", bad)
+	d.result(false, bad, "")
+	b := &bkEmitter{send: func(ev *pb.BackupEvent) error { return check(ev) }}
+	b.log("warn", bad)
+	b.result(false, bad, "", 0)
+	r := &rsEmitter{send: func(ev *pb.RestoreEvent) error { return check(ev) }}
+	r.log("info", bad)
+	r.result(false, bad)
+	if sent != 6 {
+		t.Fatalf("sent %d events, want 6", sent)
 	}
 }

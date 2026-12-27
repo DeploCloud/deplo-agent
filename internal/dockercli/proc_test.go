@@ -64,3 +64,14 @@ func TestSpawnTimeoutIsADeadline(t *testing.T) {
 		t.Fatalf("a plain exit read as a timeout: %v", err)
 	}
 }
+
+// gRPC refuses a message whose text is not UTF-8, and a build log can hold any byte.
+func TestScanLines_handsOverValidText(t *testing.T) {
+	var got []string
+	if err := ScanLines(strings.NewReader("caf\xe9\nok\n"), 100, func(l string) { got = append(got, l) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "caf\uFFFD" || got[1] != "ok" {
+		t.Fatalf("got %q", got)
+	}
+}

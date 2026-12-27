@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/sys/unix"
@@ -464,8 +465,8 @@ func (s *Service) ListFiles(ctx context.Context, req *pb.ListFilesRequest) (*pb.
 			size = info.Size()
 		}
 		entries = append(entries, &pb.FileEntry{
-			Path:       entryPath,
-			Name:       d.Name(),
+			Path:       validText(entryPath),
+			Name:       validText(d.Name()),
 			Kind:       kind,
 			Size:       size,
 			ModifiedAt: info.ModTime().UTC().Format(time.RFC3339Nano),
@@ -520,7 +521,7 @@ func (s *Service) ReadFile(ctx context.Context, req *pb.ReadFileRequest) (*pb.Re
 	if len(probe) > 8000 {
 		probe = probe[:8000]
 	}
-	if bytes.IndexByte(probe, 0) >= 0 {
+	if bytes.IndexByte(probe, 0) >= 0 || !utf8.Valid(buf) {
 		return &pb.ReadFileResponse{Path: rel, Size: st.Size(), Reason: "binary"}, nil
 	}
 	return &pb.ReadFileResponse{Path: rel, Text: string(buf), Size: st.Size(), Reason: ""}, nil

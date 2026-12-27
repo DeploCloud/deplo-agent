@@ -93,7 +93,7 @@ const maxLineBytes = 8 * 1024 * 1024
 const truncatedMark = " …[line truncated]"
 
 // ScanLines calls fn for each line of r and cuts a line longer than max instead of stopping,
-// so the writer never blocks on a pipe nobody reads any more.
+// so the writer never blocks on a pipe nobody reads any more. gRPC refuses text that is not UTF-8, so fn never gets any.
 func ScanLines(r io.Reader, max int, fn func(string)) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	var line []byte
@@ -115,7 +115,7 @@ func ScanLines(r io.Reader, max int, fn func(string)) error {
 			if over {
 				s += truncatedMark
 			}
-			fn(s)
+			fn(strings.ToValidUTF8(s, "\uFFFD"))
 			line, over = line[:0], false
 		}
 		if errors.Is(err, io.EOF) {

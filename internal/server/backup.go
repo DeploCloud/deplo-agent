@@ -39,7 +39,7 @@ func (e *bkEmitter) emit(ev *pb.BackupEvent) error {
 }
 
 func (e *bkEmitter) log(level, text string) {
-	_ = e.emit(&pb.BackupEvent{Event: &pb.BackupEvent_Log{Log: &pb.LogLine{Level: level, Text: text}}})
+	_ = e.emit(&pb.BackupEvent{Event: &pb.BackupEvent_Log{Log: &pb.LogLine{Level: level, Text: validText(text)}}})
 }
 
 func (e *bkEmitter) result(ok bool, errMsg, objectKey string, size int64) {
@@ -50,7 +50,7 @@ func (e *bkEmitter) emitResult(ok bool, errMsg, objectKey string, w artifactWrit
 	_ = e.emit(&pb.BackupEvent{Event: &pb.BackupEvent_Result{
 		Result: &pb.BackupResult{
 			Ok:                 ok,
-			Error:              errMsg,
+			Error:              validText(errMsg),
 			ObjectKey:          objectKey,
 			SizeBytes:          w.size,
 			Sha256:             w.digest,
@@ -70,12 +70,12 @@ type rsEmitter struct {
 }
 
 func (e *rsEmitter) log(level, text string) {
-	_ = e.send(&pb.RestoreEvent{Event: &pb.RestoreEvent_Log{Log: &pb.LogLine{Level: level, Text: text}}})
+	_ = e.send(&pb.RestoreEvent{Event: &pb.RestoreEvent_Log{Log: &pb.LogLine{Level: level, Text: validText(text)}}})
 }
 
 func (e *rsEmitter) result(ok bool, errMsg string) {
 	_ = e.send(&pb.RestoreEvent{Event: &pb.RestoreEvent_Result{
-		Result: &pb.RestoreResult{Ok: ok, Error: errMsg},
+		Result: &pb.RestoreResult{Ok: ok, Error: validText(errMsg)},
 	}})
 }
 

@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
@@ -356,6 +358,29 @@ func TestFiles_belongToTheRemappedRoot(t *testing.T) {
 		}
 		if got := st.Sys().(*syscall.Stat_t); got.Uid != uid || got.Gid != uid {
 			t.Errorf("%s is %d:%d, want %d", p, got.Uid, got.Gid, uid)
+		}
+	}
+}
+
+// A name or a text that is not UTF-8 made gRPC refuse the whole answer: the folder could not be listed at all.
+func TestFiles_namesAndTextThatAreNotUTF8(t *testing.T) {
+	ctx := context.Background()
+	s, root := newFilesService(t, "app")
+	mustWrite(t, filepath.Join(root, "caf\xe9.txt"), "x")
+	mustWrite(t, filepath.Join(root, "latin1.txt"), "caf\xe9")
+	ls, err := s.ListFiles(ctx, &pb.ListFilesRequest{Slug: "app"})
+	if err != nil || len(ls.GetEntries()) != 2 {
+		t.Fatalf("list = %v (%v)", ls.GetEntries(), err)
+	}
+	rd, err := s.ReadFile(ctx, &pb.ReadFileRequest{Slug: "app", Path: "latin1.txt"})
+	if err != nil || rd.GetReason() != "binary" {
+		t.Fatalf("read = %v (%v)", rd, err)
+	}
+	drops := &tarDrops{}
+	drops.add("caf\xe9", true)
+	for _, m := range []proto.Message{ls, rd, &pb.StackResult{DroppedNames: drops.names}} {
+		if _, err := proto.Marshal(m); err != nil {
+			t.Errorf("%T: %v", m, err)
 		}
 	}
 }
