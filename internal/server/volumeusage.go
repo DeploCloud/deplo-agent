@@ -48,7 +48,10 @@ func (s *Service) VolumeUsage(
 		if !ok || name == "" || mount == "" {
 			continue
 		}
-		total, largest := dirSizes(mount)
+		total, largest, err := dirSizes(cctx, mount)
+		if err != nil {
+			return nil, status.Errorf(codes.DeadlineExceeded, "measuring the volume %s took too long: %v", name, err)
+		}
 		out.Volumes = append(out.Volumes, &pb.VolumeUsage{
 			VolumeName:       name,
 			Bytes:            total,

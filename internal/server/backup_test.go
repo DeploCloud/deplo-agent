@@ -679,3 +679,24 @@ echo "$@"`)
 		})
 	}
 }
+
+type onWrite func()
+
+func (f onWrite) Write(p []byte) (int, error) { f(); return len(p), nil }
+
+// A session or a cache file the running app deletes while its files are read must not fail the backup.
+func TestAddDirToTar_goesOnPastAFileThatVanishes(t *testing.T) {
+	src := t.TempDir()
+	for _, n := range []string{"a", "b", "c"} {
+		if err := os.WriteFile(filepath.Join(src, n), []byte(n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tw := tar.NewWriter(onWrite(func() { _ = os.Remove(filepath.Join(src, "b")) }))
+	if err := addDirToTar(tw, src, "files"); err != nil {
+		t.Fatalf("addDirToTar: %v", err)
+	}
+	if err := addDirToTar(tw, filepath.Join(src, "gone"), "files"); err == nil {
+		t.Fatal("a missing folder passed for an empty one")
+	}
+}

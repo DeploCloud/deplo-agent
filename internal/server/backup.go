@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	backupStepTimeout      = 30 * time.Minute
+	// A paced copy moves 2 MB/s at worst, so this is about 28 GB on a busy disk.
+	backupStepTimeout      = 4 * time.Hour
 	volumeHelperImage      = "busybox:1.36"
 	maxSnapshotBytes       = 16 << 20
 	maxProjectRestoreBytes = 64 << 30

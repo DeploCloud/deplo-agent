@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -152,13 +153,16 @@ func prunedCacheRecordIDs(out string) []string {
 	return ids
 }
 func dirSize(root string) int64 {
-	total, _ := dirSizes(root)
+	total, _, _ := dirSizes(context.Background(), root)
 	return total
 }
 
-// dirSizes is dirSize and the on-disk size of the biggest file under root.
-func dirSizes(root string) (total, largest int64) {
-	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+// dirSizes is dirSize and the on-disk size of the biggest file under root; it fails only when ctx ends first.
+func dirSizes(ctx context.Context, root string) (total, largest int64, err error) {
+	err = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return nil
 		}
@@ -178,7 +182,7 @@ func dirSizes(root string) (total, largest int64) {
 		}
 		return nil
 	})
-	return total, largest
+	return total, largest, err
 }
 func splitLines(out string) []string {
 	var lines []string

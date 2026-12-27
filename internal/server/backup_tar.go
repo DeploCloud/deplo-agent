@@ -53,7 +53,13 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 		return hdr
 	}
 	fsys := r.FS()
-	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) (ferr error) {
+		// The app runs while its files are read: one it deletes meanwhile is not in the backup, and no reason to fail it.
+		defer func() {
+			if p != "." && errors.Is(ferr, fs.ErrNotExist) {
+				ferr = nil
+			}
+		}()
 		if err != nil {
 			return err
 		}
