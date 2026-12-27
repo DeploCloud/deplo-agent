@@ -24,6 +24,7 @@ const readyInspectTemplate = `{"id":{{json .ID}},"name":{{json .Name}},` +
 	`"startedAt":{{json .State.StartedAt}},"pid":{{json .State.Pid}},` +
 	`"exitCode":{{json .State.ExitCode}},"oomKilled":{{json .State.OOMKilled}},` +
 	`"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}},` +
+	`"healthTest":{{if .Config.Healthcheck}}{{json .Config.Healthcheck.Test}}{{else}}null{{end}},` +
 	`"restartPolicy":{{json .HostConfig.RestartPolicy.Name}},` +
 	`"ip":"{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"}`
 
@@ -249,6 +250,7 @@ func parseSamples(out string) []readySample {
 			ID, Name, Service, Project, Slug, Status, Created, StartedAt, Health, RestartPolicy, IP string
 			Restarts, Pid, ExitCode                                                                 int
 			OOMKilled                                                                               bool
+			HealthTest                                                                              []string
 		}
 		if json.Unmarshal([]byte(line), &raw) != nil || raw.ID == "" {
 			continue
@@ -260,7 +262,7 @@ func parseSamples(out string) []readySample {
 		}
 		c := readySample{id: raw.ID, name: strings.TrimPrefix(raw.Name, "/"), service: raw.Service, project: raw.Project, slug: raw.Slug, status: raw.Status,
 			restarts: raw.Restarts, created: created, startedAt: started, pid: raw.Pid, exitCode: raw.ExitCode,
-			oomKilled: raw.OOMKilled, health: raw.Health, restartPolicy: raw.RestartPolicy}
+			oomKilled: raw.OOMKilled, health: raw.Health, probePort: probedPort(raw.HealthTest), restartPolicy: raw.RestartPolicy}
 		if ips := strings.Fields(raw.IP); len(ips) > 0 {
 			c.ip = ips[0]
 		}

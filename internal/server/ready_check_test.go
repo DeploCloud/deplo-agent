@@ -266,6 +266,47 @@ func TestReadyCheckExpiresWithWhatWasMissing(t *testing.T) {
 	}
 }
 
+// Deplo's probe on the configured port never passes for an app on another one: the port it opened is adopted instead.
+func TestReadyCheckFindsThePortDeploProbedWrongly(t *testing.T) {
+	app := up("app", t0, public(80))
+	app.health, app.probePort = "starting", 3000
+	rc := newReadyCheck(3000, true, "", false)
+	v := runReady(rc, step(at(1), app), step(at(12), app))
+	if !v.done || !v.ok || v.observed != 80 {
+		t.Fatalf("verdict = %+v", v)
+	}
+	// On its port the probe still has to pass: the proxy sends no traffic before that.
+	right := up("app", t0, public(3000))
+	right.health, right.probePort = "starting", 3000
+	if v := runReady(newReadyCheck(3000, true, "", false), step(at(1), right), step(at(60), right)); v.done {
+		t.Fatalf("counted before the probe passed: %+v", v)
+	}
+	// The app's own check keeps its say.
+	own := up("app", t0, public(80))
+	own.health = "starting"
+	if v := runReady(newReadyCheck(3000, true, "", false), step(at(1), own), step(at(60), own)); v.done {
+		t.Fatalf("counted before its own health check passed: %+v", v)
+	}
+	silent := up("app", t0)
+	silent.health, silent.probePort = "starting", 3000
+	rc = newReadyCheck(3000, true, "", false)
+	rc.observe(at(100), []readySample{silent})
+	if v := rc.expire(readyVerdict{}); v.err != "The app is running but never listened on port 3000 (PORT=3000)" {
+		t.Fatalf("silent app: %+v", v)
+	}
+}
+
+func TestProbedPort(t *testing.T) {
+	if p := probedPort([]string{"CMD", "/.deplo-probe/deplo-agent", "probe", "3000"}); p != 3000 {
+		t.Errorf("Deplo's probe: %d", p)
+	}
+	for _, test := range [][]string{nil, {"NONE"}, {"CMD-SHELL", "curl -f localhost"}, {"CMD", "/.deplo-probe/deplo-agent", "probe", "x"}} {
+		if p := probedPort(test); p != 0 {
+			t.Errorf("%v: %d", test, p)
+		}
+	}
+}
+
 func TestParseReadySamples(t *testing.T) {
 	out := `{"id":"abc","name":"/deplo-web-web-1","service":"web","status":"running","restarts":2,"created":"2026-10-24T11:59:58Z","startedAt":"2026-10-24T12:00:00.123456789Z","pid":0,"exitCode":0,"oomKilled":false,"health":"healthy","restartPolicy":"unless-stopped","ip":"10.200.4.10 172.18.0.5 "}
 {"id":"def","name":"/deplo-web-job-1","service":"job","status":"created","restarts":0,"startedAt":"0001-01-01T00:00:00Z","pid":0,"exitCode":127,"oomKilled":true,"health":"","restartPolicy":"no"}

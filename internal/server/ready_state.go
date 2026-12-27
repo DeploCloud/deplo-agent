@@ -30,6 +30,7 @@ type readySample struct {
 	exitCode          int
 	oomKilled         bool
 	health            string
+	probePort         int32 // the port Deplo's own probe waits for; 0 when the health check is the app's
 	restartPolicy     string
 	ip                string
 	listeners         []listener
@@ -103,6 +104,13 @@ func (r *readyCheck) httpOn(c readySample) func(int32) bool {
 	return func(p int32) bool { return r.speaksHTTP(c.ip, p) }
 }
 
+// probesAnotherPort: the app's container only fails Deplo's own port probe, and nothing listens on that port. That says
+// no more than its listeners do, so they decide: an app on a port of its own is found, not waited for until the timeout.
+func (r *readyCheck) probesAnotherPort(c readySample) bool {
+	return c.probePort > 0 && (r.service == "" || c.service == r.service) &&
+		!slices.ContainsFunc(c.listeners, func(l listener) bool { return l.port == c.probePort })
+}
+
 func (r *readyCheck) wait(c readySample, msg string) {
 	r.pending, r.pendingID = msg, c.id
 }
@@ -167,7 +175,7 @@ func (r *readyCheck) observe(now time.Time, samples []readySample) readyVerdict 
 			if !restarted {
 				r.wait(c, who+" did not start (it is "+c.status+")")
 			}
-		case c.health == "starting":
+		case c.health == "starting" && !r.probesAnotherPort(c):
 			settled = false
 			r.wait(c, who+" never passed its health check")
 		case now.Sub(c.startedAt) < settleFor(c, restarted):
