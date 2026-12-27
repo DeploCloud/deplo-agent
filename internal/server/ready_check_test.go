@@ -275,6 +275,11 @@ func TestReadyCheckFindsThePortDeploProbedWrongly(t *testing.T) {
 	if !v.done || !v.ok || v.observed != 80 {
 		t.Fatalf("verdict = %+v", v)
 	}
+	// A redeploy that changes nothing meets the same container, its probe given up by now.
+	app.health = "unhealthy"
+	if v := runReady(newReadyCheck(3000, true, "", false), step(at(400), app), step(at(411), app)); !v.ok || v.observed != 80 {
+		t.Fatalf("already unhealthy: %+v", v)
+	}
 	// On its port the probe still has to pass: the proxy sends no traffic before that.
 	right := up("app", t0, public(3000))
 	right.health, right.probePort = "starting", 3000

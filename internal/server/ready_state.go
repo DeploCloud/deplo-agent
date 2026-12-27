@@ -129,6 +129,9 @@ func (r *readyCheck) observe(now time.Time, samples []readySample) readyVerdict 
 	var ports []readySample
 	var latest time.Time
 	for _, c := range samples {
+		if r.probesAnotherPort(c) {
+			c.health = ""
+		}
 		base, seen := r.first[c.id]
 		switch {
 		case !seen:
@@ -175,7 +178,7 @@ func (r *readyCheck) observe(now time.Time, samples []readySample) readyVerdict 
 			if !restarted {
 				r.wait(c, who+" did not start (it is "+c.status+")")
 			}
-		case c.health == "starting" && !r.probesAnotherPort(c):
+		case c.health == "starting":
 			settled = false
 			r.wait(c, who+" never passed its health check")
 		case now.Sub(c.startedAt) < settleFor(c, restarted):
