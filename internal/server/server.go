@@ -260,7 +260,7 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 		deploys:         map[string]*inflight{},
 		jobs:            map[string]*job{},
 	}
-	// Before any deploy can start, so the sweep never takes down a stand-in this run made.
+	// It goes on behind the start: an update that answers late is undone (AGT-08).
 	s.sweepStandIns()
 	return s
 }

@@ -140,15 +140,24 @@ func (c readySample) standIn() bool {
 }
 
 // sweepStandIns takes down the stand-ins a restart cut short: Docker brings them back with the host,
-// and beside the live app they would serve an unconfirmed release until its next deploy. It does not drain them:
-// the agent answers nobody until this is over, and an update slow to answer is undone.
+// and beside the live app they would serve an unconfirmed release until its next deploy.
 func (s *Service) sweepStandIns() {
 	files, _ := filepath.Glob(s.stackPath("*" + standInSuffix))
-	quiet := &emitter{send: func(*pb.DeployEvent) error { return nil }}
 	for _, f := range files {
-		s.downStandIn(strings.TrimSuffix(filepath.Base(f), standInSuffix+".yml"), quiet)
+		go s.sweepStandIn(strings.TrimSuffix(filepath.Base(f), standInSuffix+".yml"))
 	}
 }
+
+// sweepStandIn lets a deploy that already runs end first: it owns the stand-in, and may not use one at all.
+func (s *Service) sweepStandIn(slug string) {
+	for s.gate.deploying(slug) {
+		time.Sleep(standInSweepRetry)
+	}
+	defer s.lockStack(slug)()
+	s.dropLeftStandIn(slug)
+}
+
+var standInSweepRetry = 5 * time.Second
 
 // finishBesideStandIn ends a deploy whose new version serves on its own, then takes the stand-in down. The stack stays
 // locked in between, so a stop, a delete or the next deploy of the app waits for that.

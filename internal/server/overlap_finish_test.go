@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -121,4 +122,35 @@ func TestStandInLeaves_onlyTheDeployThatEnded(t *testing.T) {
 			t.Errorf("standInLeaves(%q) = %v, want %v", name, got, want)
 		}
 	}
+}
+
+// The stand-in a restart left is taken down behind the start, and never under a deploy that runs.
+func TestSweepStandIns_behindTheStart(t *testing.T) {
+	was := standInSweepRetry
+	standInSweepRetry = 10 * time.Millisecond
+	t.Cleanup(func() { standInSweepRetry = was })
+	dockerOnPath(t, `case "$*" in *" down "*) sleep 1 ;; esac`)
+	stacks := t.TempDir()
+	left := filepath.Join(stacks, "web"+standInSuffix+".yml")
+	mustWrite(t, left, "services: {}\n")
+	start := time.Now()
+	s := New(stacks, t.TempDir(), "/", t.TempDir())
+	if took := time.Since(start); took > 900*time.Millisecond {
+		t.Fatalf("the start waited %v for the stand-in", took)
+	}
+	gone := func() bool { _, err := os.Stat(left); return os.IsNotExist(err) }
+	waitWithin(t, 10*time.Second, "the stand-in to go", gone)
+
+	mustWrite(t, left, "services: {}\n")
+	leave, _, err := s.gate.enter(context.Background(), "web", false, time.Second, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sweepStandIns()
+	time.Sleep(100 * time.Millisecond)
+	if gone() {
+		t.Fatal("the running deploy lost its stand-in")
+	}
+	leave()
+	waitWithin(t, 10*time.Second, "the stand-in to go once the deploy ended", gone)
 }

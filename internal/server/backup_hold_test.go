@@ -259,6 +259,30 @@ func TestSweepBackupHolds_resumesWhatARestartLeftPaused(t *testing.T) {
 	}
 }
 
+// An update's guard undoes a new agent that answers late: a Docker that is slow or refuses must not hold the start.
+func TestSweepBackupHolds_doesNotHoldTheStart(t *testing.T) {
+	wasRetry, wasWait := holdRetry, holdSweepWait
+	holdRetry, holdSweepWait = 10*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { holdRetry, holdSweepWait = wasRetry, wasWait })
+	ready := filepath.Join(t.TempDir(), "ready")
+	dockerOnPath(t, `[ -e `+ready+` ] || { echo "cannot unpause" >&2; exit 1; }`)
+	dir := filepath.Join(t.TempDir(), "backup-holds")
+	journal := filepath.Join(dir, "a.json")
+	mustWrite(t, journal, `["abc123def456"]`)
+	start := time.Now()
+	if !sweepBackupHolds(dir) {
+		t.Fatal("something was left paused")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("the start waited %v", took)
+	}
+	mustWrite(t, ready, "")
+	waitWithin(t, 15*time.Second, "the app to be unpaused behind the start", func() bool {
+		_, err := os.Stat(journal)
+		return os.IsNotExist(err)
+	})
+}
+
 func TestHeldForBackup_whileHeld(t *testing.T) {
 	s := &Service{}
 	s.markHeld("abc123def456", true)

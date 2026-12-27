@@ -105,12 +105,15 @@ func TestDrain_aPauseThatFailedIsUndoneToo(t *testing.T) {
 	}
 }
 
-// The agent answers nobody while it starts, so what a restart left behind goes at once.
+// What a restart left behind serves an unconfirmed release, so it goes at once.
 func TestDrain_aStartingAgentDoesNotWait(t *testing.T) {
 	calls := drainDocker(t, time.Hour, "")
 	dir := t.TempDir()
 	mustWrite(t, filepath.Join(dir, "shop"+standInSuffix+".yml"), "services: {}\n")
 	New(dir, t.TempDir(), "/", "")
+	waitWithin(t, 10*time.Second, "the leftover to go", func() bool {
+		return !isFile(filepath.Join(dir, "shop"+standInSuffix+".yml"))
+	})
 	if got := calls(); callAt(got, "pause ") >= 0 || callAt(got, stackStandInUp, " down") < 0 {
 		t.Fatalf("want the leftover taken down with no drain:\n%s", strings.Join(got, "\n"))
 	}
