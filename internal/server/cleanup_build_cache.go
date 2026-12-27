@@ -58,6 +58,11 @@ func keepCacheForAWeek(p cleanupParams) cleanupParams {
 func cleanBuildCache(ctx context.Context, p cleanupParams) *pb.CleanupScopeResult {
 	r := pruneBuildCache(ctx, keepCacheForAWeek(p))
 	sweepStaleBuildDirs(p, r)
+	// Git homes, registry logins and the builds of an agent before build-tmp are in the system's temp folder.
+	if tmp := os.TempDir(); tmp != p.buildTmpDir {
+		p.buildTmpDir = tmp
+		sweepStaleBuildDirs(p, r)
+	}
 	return r
 }
 
@@ -67,7 +72,7 @@ const staleBuildDirAfter = 2 * time.Hour
 const buildCacheCeilingMinAge = time.Hour
 
 var staleBuildDirPrefixes = []string{"deplo-git-", "deplo-build-", "deplo-dockercfg-", "deplo-context-",
-	"deplo-self-", "deplo-railpack-warm-"}
+	"deplo-self-", "deplo-railpack-"}
 
 func isStaleBuildDir(name string) bool {
 	for _, prefix := range staleBuildDirPrefixes {

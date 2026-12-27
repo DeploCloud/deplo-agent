@@ -95,6 +95,7 @@ func (h *hostFixture) query(args []string) (dockercli.Result, error) {
 }
 func (h *hostFixture) install(t *testing.T) {
 	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir()) // the sweep reads the system's temp folder too
 	origQuery, origRemove, origAvail := dockerQuery, removeObject, dockerAvailable
 	dockerQuery = func(_ context.Context, _ time.Duration, args ...string) (dockercli.Result, error) {
 		return h.query(args)

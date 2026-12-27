@@ -49,7 +49,7 @@ func (s *Service) InventoryCandidate(ctx context.Context, req *pb.InventoryCandi
 	if err != nil {
 		return candidate(inventoryStatus(pb.InventoryStatus_INVENTORY_STATUS_FAILED, err.Error()), ""), nil
 	}
-	if free := inventoryFree(s.buildTmpDir); free < 3*size {
+	if free := inventoryFree(s.dataBase); free < 3*size {
 		return candidate(inventoryStatus(pb.InventoryStatus_INVENTORY_STATUS_SKIPPED_LOW_DISK,
 			fmt.Sprintf("needs %s free, %s left", humanBytes(3*size), humanBytes(free))), ""), nil
 	}

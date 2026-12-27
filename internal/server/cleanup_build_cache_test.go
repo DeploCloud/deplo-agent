@@ -279,8 +279,10 @@ func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 	stale := filepath.Join(tmp, "deplo-git-web-123")
 	dockercfg := filepath.Join(tmp, "deplo-dockercfg-dpl_abc123")
 	live := filepath.Join(tmp, "deplo-build-web-456")
+	plan := filepath.Join(tmp, "deplo-railpack-web-abc123-plan")
+	gitHome := filepath.Join(os.TempDir(), "deplo-git-home-1") // git's home stays in the system's temp folder
 	other := filepath.Join(tmp, "somebody-else")
-	for _, d := range []string{stale, dockercfg, live, other} {
+	for _, d := range []string{stale, dockercfg, plan, gitHome, live, other} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -294,7 +296,7 @@ func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-3 * time.Hour)
-	for _, d := range []string{stale, dockercfg, other, spool} {
+	for _, d := range []string{stale, dockercfg, plan, gitHome, other, spool} {
 		if err := os.Chtimes(d, past, past); err != nil {
 			t.Fatal(err)
 		}
@@ -316,6 +318,11 @@ func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 	}
 	if _, err := os.Stat(spool); !os.IsNotExist(err) {
 		t.Fatalf("a stale build context should be gone, stat err=%v", err)
+	}
+	for _, d := range []string{plan, gitHome} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Fatalf("%s should be gone, stat err=%v", d, err)
+		}
 	}
 	for _, d := range []string{live, other} {
 		if _, err := os.Stat(d); err != nil {

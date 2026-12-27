@@ -59,7 +59,7 @@ func main() {
 		caFile      = flag.String("ca", envOr("DEPLO_AGENT_CA", ""), "CA certificate to verify the control plane (PEM)")
 		agentDir    = flag.String("agent-dir", envOr("DEPLO_AGENT_DIR", ""), "directory holding mTLS materials (bootstrap writes them here)")
 		stackDir    = flag.String("stack-dir", envOr("DEPLO_AGENT_STACK_DIR", "/data/stacks"), "where rendered stack files are written")
-		buildTmpDir = flag.String("build-tmp", envOr("DEPLO_AGENT_BUILD_TMP", os.TempDir()), "where upload build contexts are extracted")
+		buildTmpDir = flag.String("build-tmp", envOr("DEPLO_AGENT_BUILD_TMP", ""), "where builds unpack their source (empty => build-tmp under the data root)")
 		dataDir     = flag.String("data-dir", envOr("DEPLO_AGENT_DATA_DIR", "/"), "filesystem measured for disk metrics")
 		dataBase    = flag.String("data-base", envOr("DEPLO_AGENT_DATA_BASE", ""), "host data root for dev workspaces + the SSH gateway (empty => parent of --stack-dir)")
 		insecure    = flag.Bool("insecure", os.Getenv("DEPLO_AGENT_INSECURE") == "1", "DANGEROUS: serve without mTLS (tests/local only)")
@@ -94,7 +94,10 @@ func main() {
 		fatalf("deplo-agent: --insecure serves without mTLS, so it needs a loopback --addr (got %q)", *addr)
 	}
 
-	if err := os.MkdirAll(*buildTmpDir, 0o755); err != nil {
+	if *buildTmpDir == "" {
+		*buildTmpDir = server.DefaultBuildTmp(*stackDir, *dataBase)
+	}
+	if err := os.MkdirAll(*buildTmpDir, 0o700); err != nil {
 		fatalf("deplo-agent: build-tmp: %v", err)
 	}
 

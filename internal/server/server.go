@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -239,6 +240,11 @@ func (s *Service) lockStack(slug string) func() {
 		}
 		s.stackLocksMu.Unlock()
 	}
+}
+
+// DefaultBuildTmp is where builds unpack their source: on the data disk, since /tmp is memory on many hosts.
+func DefaultBuildTmp(stackDir, dataBase string) string {
+	return filepath.Join(cmp.Or(dataBase, filepath.Dir(stackDir)), "build-tmp")
 }
 
 // New builds the service.
