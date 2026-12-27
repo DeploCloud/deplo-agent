@@ -198,3 +198,14 @@ func TestBuildHintNamesANodeAboveTheRange(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestBuildHintSaysWhyAnImageUnderDeploIsRefused(t *testing.T) {
+	for _, line := range []string{
+		`ERROR: failed to solve: source "docker-image://docker.io/deplo/web:dpl_1" not allowed by policy: action DENY`,
+		`ERROR: failed to solve: deplo/web:dpl_1: source "docker-image://docker.io/deplo/web:dpl_1" denied by policy: source denied by policy`,
+	} {
+		if got := buildHint([]string{line}, false, ""); !strings.Contains(got, "use an image from a registry") {
+			t.Errorf("%s: got %q", line, got)
+		}
+	}
+}

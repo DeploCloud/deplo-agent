@@ -146,6 +146,12 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		return
 	}
 	defer dropAuth()
+	dropPolicy, err := s.writeStackPolicy(req)
+	if err != nil {
+		e.result(false, "write the build policy: "+err.Error(), "")
+		return
+	}
+	defer dropPolicy()
 
 	imageRef := req.GetImageRef()
 	commitSha := ""

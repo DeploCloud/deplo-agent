@@ -9,7 +9,7 @@ import (
 
 // A tenant variable reaches root host processes (the docker client, railpack), so it
 // never takes a name that configures one: the loader, docker, BuildKit, or glibc's setuid list.
-var reservedEnvPrefixes = []string{"LD_", "DOCKER_", "BUILDKIT_", "BUILDX_", "COMPOSE_", "XDG_"}
+var reservedEnvPrefixes = []string{"LD_", "DOCKER_", "BUILDKIT_", "EXPERIMENTAL_BUILDKIT_", "BUILDX_", "COMPOSE_", "XDG_"}
 
 var reservedEnvNames = map[string]bool{
 	"HOME": true, "PATH": true, dockercli.MarkerEnv: true,

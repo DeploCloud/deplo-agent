@@ -28,7 +28,7 @@ func TestBuildEnvKeys(t *testing.T) {
 func TestBuildEnvKeysDropsReservedNames(t *testing.T) {
 	env := map[string]string{"DOCKERFILE_FLAVOR": "kept", "APP_HOME": "kept"}
 	for _, k := range []string{"HOME", "PATH", "LD_PRELOAD", "LD_AUDIT", "DOCKER_CONFIG", "DOCKER_CLI_PLUGIN_EXTRA_DIRS",
-		"BUILDKIT_CACHE_MOUNT_NS", "BUILDX_CONFIG", "COMPOSE_FILE", "XDG_CONFIG_HOME", jobMarkerEnv, "GLIBC_TUNABLES"} {
+		"BUILDKIT_CACHE_MOUNT_NS", sourcePolicyEnv, "BUILDX_CONFIG", "COMPOSE_FILE", "XDG_CONFIG_HOME", jobMarkerEnv, "GLIBC_TUNABLES"} {
 		env[k] = "drop"
 	}
 	got := buildEnvKeys(env)

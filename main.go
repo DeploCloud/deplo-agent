@@ -136,6 +136,9 @@ func main() {
 	if err := svc.PlaceProbe(); err != nil {
 		fmt.Fprintf(os.Stderr, "deplo-agent: could not place the health check probe: %v\n", err)
 	}
+	if err := svc.PlaceBuildPolicy(); err != nil {
+		log.Printf("deplo-agent: builds will fail, their source policy could not be written: %v", err)
+	}
 	svc.SetAgentDir(*agentDir)
 	go svc.TakePriority(context.Background())
 	go svc.StartQuota(context.Background())

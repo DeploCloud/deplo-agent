@@ -574,7 +574,7 @@ func parseAddressPools(out string) int {
 	return total
 }
 
-var envAllowedPrefixes = []string{"DOCKER_", "BUILDKIT_", "COMPOSE_", "XDG_", "LC_", "SSL_CERT_"}
+var envAllowedPrefixes = []string{"DOCKER_", "BUILDKIT_", "EXPERIMENTAL_BUILDKIT_", "COMPOSE_", "XDG_", "LC_", "SSL_CERT_"}
 
 var envAllowedNames = map[string]bool{
 	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "LANG": true,

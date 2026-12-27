@@ -150,6 +150,10 @@ func buildHint(lines []string, haveToken bool, nodeMajor string) string {
 		return "The repository's lockfile does not match its package.json: commit an updated lockfile, or set the " +
 			"Install command (npm install, yarn install or pnpm install) in Settings -> Build & output."
 	}
+	if deniedImage.MatchString(low) {
+		return "The build reads an image under deplo/, where the images built for the apps on this server are kept: " +
+			"use an image from a registry instead."
+	}
 	if exts := missingPHPExtensions(strings.Join(lines, "\n")); len(exts) > 0 {
 		return "A package needs PHP's " + strings.Join(exts, ", ") + " extension: set RAILPACK_PHP_EXTENSIONS=" +
 			strings.Join(exts, ",") + " in the app's variables."
@@ -165,6 +169,9 @@ func buildHint(lines []string, haveToken bool, nodeMajor string) string {
 	}
 	return ""
 }
+
+// deniedImage is BuildKit turning down what sourcePolicy denies.
+var deniedImage = regexp.MustCompile(`docker\.io/deplo/[^\n]* (?:denied|not allowed) by policy`)
 
 // What a framework or package manager prints when the build's Node is older than the code needs.
 var nodeTooOldErrors = []*regexp.Regexp{
