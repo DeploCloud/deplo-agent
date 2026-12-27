@@ -4,13 +4,16 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v3"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -43,7 +46,9 @@ func (s *Service) StopStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRes
 
 // stopLocked is StopStack for a caller that holds the stack's lock.
 func (s *Service) stopLocked(ctx context.Context, slug string, services []string) *pb.StackResult {
-	res, err := dockercli.Run(ctx, time.Minute, s.composeCtl(slug, append([]string{"stop"}, services...)...)...)
+	stack, _ := os.ReadFile(s.stackPath(slug))
+	limit := stopLimit(string(stack))
+	res, err := dockercli.Run(ctx, limit, s.composeCtl(slug, append([]string{"stop"}, services...)...)...)
 	if err == nil && res.Code == 0 {
 		return &pb.StackResult{Ok: true}
 	}
@@ -51,12 +56,33 @@ func (s *Service) stopLocked(ctx context.Context, slug string, services []string
 	if len(services) > 0 {
 		return &pb.StackResult{Ok: false, Error: stackFailure(res, err, dockercli.Result{}, nil)}
 	}
-	r2, err2 := dockercli.Run(ctx, 30*time.Second, "stop", "deplo-"+slug)
+	r2, err2 := dockercli.Run(ctx, limit, "stop", "deplo-"+slug)
 	if err2 == nil && r2.Code == 0 {
 		return &pb.StackResult{Ok: true}
 	}
 	return &pb.StackResult{Ok: false, Error: stackFailure(res, err, r2, err2)}
 }
+
+// stopLimit is how long a stop of the stack may take: a minute, and every stop_grace_period it asks for,
+// since services that depend on each other stop one after the other.
+func stopLimit(composeYaml string) time.Duration {
+	var doc struct {
+		Services map[string]struct {
+			Grace string `yaml:"stop_grace_period"`
+		} `yaml:"services"`
+	}
+	limit := time.Minute
+	_ = yaml.Unmarshal([]byte(composeYaml), &doc)
+	for _, svc := range doc.Services {
+		if d, err := time.ParseDuration(svc.Grace); err == nil && d > 0 {
+			limit += d
+		}
+	}
+	return min(limit, maxStopWait)
+}
+
+// maxStopWait bounds a stop whatever the stack asks for: it holds the stack's lock.
+const maxStopWait = time.Hour
 
 // stopForRestore stops the stack before its data is replaced; it fails while any of it still runs.
 func (s *Service) stopForRestore(ctx context.Context, slug string) error {
@@ -240,7 +266,7 @@ func (s *Service) Reroute(ctx context.Context, req *pb.RerouteRequest) (*pb.Stac
 var composeServiceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 
 // rerouteLocked is Reroute for a caller that holds the stack's lock.
-func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*pb.StackResult, error) {
+func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (out *pb.StackResult, _ error) {
 	slug := req.GetSlug()
 	name := "deplo-" + slug
 
@@ -259,6 +285,18 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	}
 
 	stackFile := s.stackPath(slug)
+	was, readErr := os.ReadFile(stackFile)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return &pb.StackResult{Ok: false, Error: "read stack file: " + readErr.Error()}, nil
+	}
+	// The panel reads this file back to tell what still has to change: one that never came up must not stay in it.
+	defer func() {
+		if readErr == nil && !out.GetOk() {
+			if err := writeFileAtomic(stackFile, was, 0o600); err != nil {
+				log.Printf("deplo-agent: put the stack file of %s back: %v", slug, err)
+			}
+		}
+	}()
 	if err := writeFileAtomic(stackFile, []byte(req.GetComposeYaml()), 0o600); err != nil {
 		return &pb.StackResult{Ok: false, Error: "write stack file: " + err.Error()}, nil
 	}
@@ -277,6 +315,9 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 		if envFile, projectDir, err = s.writeComposeEnv(slug, req.GetEnv()); err != nil {
 			return &pb.StackResult{Ok: false, Error: "write env file: " + err.Error()}, nil
 		}
+	} else if root := s.filesRoot(slug); isFile(filepath.Join(root, ".env")) {
+		// A stack deployed with no variables still finds its relative configs, secrets and env files here.
+		envFile, projectDir = os.DevNull, root
 	}
 	if err := admitStackImages(ctx, composeBaseArgs(name, stackFile, envFile, projectDir), req.GetPullImages()); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil

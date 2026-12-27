@@ -150,3 +150,14 @@ func TestShellProbe_noAnswerIsNotNoShell(t *testing.T) {
 		}
 	}
 }
+
+// An image with bash and no sh was told it has no shell: the probe stopped at the first one missing.
+func TestShellProbe_triesTheNextShellWhenOneIsMissing(t *testing.T) {
+	dockerOnPath(t, `case "$*" in *" sh -c :"*)
+echo 'OCI runtime exec failed: exec failed: unable to start container process: exec: "sh": executable file not found in $PATH' >&2; exit 126 ;; esac
+exit 0`)
+	plan, err := resolveShellPlan(t.Context(), "deplo-agent-test-bash-only", "")
+	if err != nil || plan.raw() || plan.run[0] != "bash" {
+		t.Fatalf("plan = %v (%v), want bash", plan, err)
+	}
+}

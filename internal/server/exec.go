@@ -105,6 +105,9 @@ func resolveShellPlan(ctx context.Context, name, image string) (shellPlan, error
 			plan = shellPlan{run: c.run}
 			break
 		}
+		if strings.Contains(res.Stderr, "executable file not found in $PATH") {
+			continue // The image has no such shell, but maybe the next one.
+		}
 		if isDockerLevelStderr(res.Stderr) {
 			return shellPlan{run: nil}, nil
 		}
