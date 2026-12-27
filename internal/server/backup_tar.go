@@ -37,11 +37,18 @@ func validateVolumeName(name string) error {
 	return nil
 }
 
-// addDirToTar reads through an os.Root: an app's container can swap a file for a link mid-walk (AGT-03).
+// addDirToTar archives all of root under prefix.
 func addDirToTar(tw *tar.Writer, root, prefix string) error {
+	_, err := addPathToTar(tw, root, ".", prefix)
+	return err
+}
+
+// addPathToTar archives start, a folder or a file below root, and counts its files. It reads through an os.Root:
+// an app's container can swap a file for a link mid-walk (AGT-03).
+func addPathToTar(tw *tar.Writer, root, start, prefix string) (files int, err error) {
 	r, err := os.OpenRoot(root)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer r.Close()
 	baseUID, baseGID, _ := usernsRoot(context.Background())
@@ -53,10 +60,10 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 		return hdr
 	}
 	fsys := r.FS()
-	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) (ferr error) {
+	err = fs.WalkDir(fsys, start, func(p string, d fs.DirEntry, err error) (ferr error) {
 		// The app runs while its files are read: one it deletes meanwhile is not in the backup, and no reason to fail it.
 		defer func() {
-			if p != "." && errors.Is(ferr, fs.ErrNotExist) {
+			if p != start && errors.Is(ferr, fs.ErrNotExist) {
 				ferr = nil
 			}
 		}()
@@ -101,6 +108,7 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 			if err := tw.WriteHeader(hdr); err != nil {
 				return err
 			}
+			files++
 			n, err := io.CopyN(tw, f, hdr.Size)
 			if err == io.EOF {
 				_, err = io.CopyN(tw, zeroReader{}, hdr.Size-n)
@@ -122,6 +130,7 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 			return nil
 		}
 	})
+	return files, err
 }
 
 func addBytesToTar(tw *tar.Writer, name string, content []byte) error {
@@ -224,7 +233,7 @@ func wipeVolume(ctx context.Context, vol string) error {
 	if err := validateVolumeName(vol); err != nil {
 		return err
 	}
-	code, err := dockercli.Stream(ctx, 5*time.Minute, func(string) {}, "",
+	code, err := dockercli.Stream(ctx, restoreExtractTimeout, func(string) {}, "",
 		volumeHelperRun(ctx, "-v", vol+":/v", volumeHelperImage,
 			// A glob that matches nothing already exits 0, so a non-zero exit is a file that stayed.
 			"sh", "-c", `rm -rf /v/..?* /v/.[!.]* /v/* && [ -z "$(ls -A /v)" ]`)...)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -187,5 +188,152 @@ func TestRestoreProject_leavesFilesTheBackupDoesNotHold(t *testing.T) {
 	restore(map[string]string{"files/old.txt": "old"})
 	if _, err := os.Stat(kept); !os.IsNotExist(err) {
 		t.Fatal("a backup with files left the newer ones beside them")
+	}
+}
+
+// archiveOf backs p up and answers its archive.
+func archiveOf(t *testing.T, s *Service, p *pb.ProjectDescriptor) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	var res *pb.BackupResult
+	s.backupProject(t.Context(), p, &artifactDestination{stream: func(b []byte) error { buf.Write(b); return nil }},
+		&bkEmitter{send: func(ev *pb.BackupEvent) error {
+			if r := ev.GetResult(); r != nil {
+				res = r
+			}
+			return nil
+		}})
+	if res == nil || !res.GetOk() {
+		t.Fatalf("backup: %+v", res)
+	}
+	return buf.Bytes()
+}
+
+func holds(t *testing.T, dir string, want map[string]string) {
+	t.Helper()
+	for name, body := range want {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if body == "" && os.IsNotExist(err) {
+			continue
+		}
+		if string(b) != body {
+			t.Errorf("%s holds %q, want %q", name, b, body)
+		}
+	}
+}
+
+// A stack from a repository keeps its ./ folders in its working copy: they were in no backup, which still said success.
+func TestProjectBackup_holdsTheFoldersOfARepositoryStack(t *testing.T) {
+	dockerOnPath(t, "exit 0")
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	src := s.srcDir("shop")
+	put := func(files map[string]string) {
+		for name, body := range files {
+			mustWrite(t, filepath.Join(src, name), body)
+		}
+	}
+	compose := "services:\n  web:\n    image: nginx\n    volumes:\n"
+	for _, v := range []string{"/data:/data", "/data/sub:/sub", "/db.sqlite:/db.sqlite", "/conf:/conf:ro", "/never:/never"} {
+		compose += "      - " + src + v + "\n"
+	}
+	put(map[string]string{"data/a.txt": "kept", "data/sub/b.txt": "kept too", "db.sqlite": "rows", "conf/app.conf": "repo", "main.go": "code"})
+	archive := archiveOf(t, s, &pb.ProjectDescriptor{Slug: "shop", IncludeFiles: true, ComposeYaml: compose,
+		EnvSnapshot: map[string]string{"KEY": "line1\nline2"}})
+
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hdr, err := tar.NewReader(gz).Next(); err != nil || hdr.Name != "snapshot/compose.yml" {
+		t.Fatalf("the stack is read before the data, so it comes first: %v (%v)", hdr, err)
+	}
+
+	put(map[string]string{"data/a.txt": "lost", "data/new.txt": "later", "db.sqlite": "none", "conf/app.conf": "newer", "main.go": "newer"})
+	ev := &restoreEvents{}
+	s.restoreProject(t.Context(), &pb.ProjectDescriptor{Slug: "shop", ComposeYaml: compose, Network: testNetwork},
+		spooledSource(t, archive), ev.emitter())
+	if ev.result == nil || !ev.result.GetOk() {
+		t.Fatalf("restore: %v\n%s", ev.result, strings.Join(ev.logs, "\n"))
+	}
+	holds(t, src, map[string]string{"data/a.txt": "kept", "data/sub/b.txt": "kept too", "data/new.txt": "", "db.sqlite": "rows",
+		"conf/app.conf": "newer", "main.go": "newer"})
+	holds(t, s.filesRoot("shop"), map[string]string{".env": "KEY=\"line1\\nline2\"\n"})
+}
+
+// An archive from before the folders and env.json were in it.
+func TestRestoreProject_anOldArchiveStillRestores(t *testing.T) {
+	dockerOnPath(t, "exit 0")
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	src := s.srcDir("shop")
+	mustWrite(t, filepath.Join(src, "data/a.txt"), "only copy")
+	ev := &restoreEvents{}
+	s.restoreProject(t.Context(), &pb.ProjectDescriptor{Slug: "shop", Network: testNetwork}, spooledSource(t, projectArchive(t, map[string]string{
+		"files/a.txt": "file", "snapshot/env": "A=1\nB=x=y\n",
+		"snapshot/compose.yml": "services:\n  web:\n    image: nginx\n    volumes: [\"" + src + "/data:/data\"]\n",
+	})), ev.emitter())
+	if ev.result == nil || !ev.result.GetOk() {
+		t.Fatalf("restore: %v", ev.result)
+	}
+	holds(t, s.filesRoot("shop"), map[string]string{"a.txt": "file", ".env": "A=\"1\"\nB=\"x=y\"\n"})
+	holds(t, src, map[string]string{"data/a.txt": "only copy"})
+	if logs := strings.Join(ev.logs, "\n"); !strings.Contains(logs, "Left the app's ./ folders as they are") {
+		t.Errorf("nobody is told the folders are not in this backup:\n%s", logs)
+	}
+}
+
+// An archive must not write outside the working copy.
+func TestRestoreProject_refusesAFolderThatClimbsOut(t *testing.T) {
+	dockerOnPath(t, "exit 0")
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	for _, name := range []string{"src/../../evil", "src//evil"} {
+		ev := &restoreEvents{}
+		s.restoreProject(t.Context(), &pb.ProjectDescriptor{Slug: "shop"}, spooledSource(t, projectArchive(t, map[string]string{name: "x"})), ev.emitter())
+		if ev.result == nil || ev.result.GetOk() || !strings.Contains(ev.result.GetError(), "path traversal") {
+			t.Errorf("%s: %v", name, ev.result)
+		}
+	}
+}
+
+// A built image is removed some releases after its own: the restore wiped the data and then had nothing to start.
+func TestRestoreProject_whenTheBackupsImageWasRemoved(t *testing.T) {
+	dockerOnPath(t, "exit 0")
+	was := imageHeld
+	t.Cleanup(func() { imageHeld = was })
+	stack := func(image string) string { return "services:\n  web:\n    image: " + image + "\n" }
+	for _, c := range []struct {
+		name, own, held, runs, env string
+	}{
+		{"the archived one is here", stack("deplo/shop:new"), "deplo/shop:old deplo/shop:new", "deplo/shop:old", "old"},
+		{"only today's is here", stack("deplo/shop:new"), "deplo/shop:new", "deplo/shop:new", "new"},
+		{"neither is here", stack("deplo/shop:new"), "", "", ""},
+		{"the app was never deployed here", "", "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			imageHeld = func(_ context.Context, ref string) (bool, error) {
+				return slices.Contains(strings.Fields(c.held), ref), nil
+			}
+			s := New(t.TempDir(), t.TempDir(), "/", "")
+			mustWrite(t, filepath.Join(s.filesRoot("shop"), "a.txt"), "now")
+			src := spooledSource(t, projectArchive(t, map[string]string{
+				"files/a.txt": "restored", "snapshot/compose.yml": stack("deplo/shop:old"), "snapshot/env.json": `{"V":"old"}`}))
+			src.integrityProven = true
+			ev := &restoreEvents{}
+			s.restoreProject(t.Context(), &pb.ProjectDescriptor{Slug: "shop", Network: testNetwork, ComposeYaml: c.own,
+				EnvSnapshot: map[string]string{"V": "new"}}, src, ev.emitter())
+			if c.runs == "" {
+				if ev.result == nil || ev.result.GetOk() || !strings.Contains(ev.result.GetError(), "nothing was changed") {
+					t.Fatalf("result %v, want a refusal before the wipe", ev.result)
+				}
+				holds(t, s.filesRoot("shop"), map[string]string{"a.txt": "now"})
+				return
+			}
+			if ev.result == nil || !ev.result.GetOk() {
+				t.Fatalf("restore: %v", ev.result)
+			}
+			holds(t, s.filesRoot("shop"), map[string]string{"a.txt": "restored", ".env": `V="` + c.env + `"` + "\n"})
+			if b, _ := os.ReadFile(s.stackPath("shop")); string(b) != stack(c.runs) {
+				t.Errorf("stack = %q, want %s", b, c.runs)
+			}
+		})
 	}
 }

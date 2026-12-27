@@ -2,17 +2,23 @@ package server
 
 import (
 	"archive/tar"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -64,6 +70,10 @@ func (s *Service) backupProject(ctx context.Context, p *pb.ProjectDescriptor, de
 
 // archiveHere says the archive is written on this server's disk too.
 func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescriptor, tw *tar.Writer, e *bkEmitter, archiveHere bool) error {
+	// First in the archive: a restore reads the stack before it touches any data.
+	if err := writeSnapshot(p, tw, e); err != nil {
+		return err
+	}
 	copier := startCopier(ctx, p.GetVolumeNames(), s.newStage(ctx))
 	defer copier.remove()
 	skip := ""
@@ -200,15 +210,25 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 				return fmt.Errorf("archive files: %w", err)
 			}
 		}
+		if err := s.archiveSourceFolders(p, tw, e); err != nil {
+			return fmt.Errorf("archive the app's ./ folders: %w", err)
+		}
 	}
+	return nil
+}
 
+func writeSnapshot(p *pb.ProjectDescriptor, tw *tar.Writer, e *bkEmitter) error {
 	if y := p.GetComposeYaml(); y != "" {
 		if err := addBytesToTar(tw, "snapshot/compose.yml", []byte(y)); err != nil {
 			return err
 		}
 	}
 	if len(p.GetEnvSnapshot()) > 0 {
-		if err := addBytesToTar(tw, "snapshot/env", []byte(renderEnvFile(p.GetEnvSnapshot()))); err != nil {
+		env, err := json.Marshal(p.GetEnvSnapshot())
+		if err != nil {
+			return err
+		}
+		if err := addBytesToTar(tw, "snapshot/env.json", env); err != nil {
 			return err
 		}
 	}
@@ -320,6 +340,11 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 
 	// Held to the end, so a deploy's compose up never meets half-restored volumes.
 	defer s.lockStack(slug)()
+	stackGone, err := archivedStackGone(ctx, p, src)
+	if err != nil {
+		e.result(false, "nothing was changed: "+err.Error())
+		return
+	}
 	e.log("info", "Stopping the stack")
 	if err := s.stopForRestore(ctx, slug); err != nil {
 		e.result(false, err.Error())
@@ -351,7 +376,14 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 		return
 	}
 
+	if stackGone {
+		e.log("warn", "The images this backup ran on are no longer on this server, so its data comes back under the version deployed now")
+		snapshot = projectSnapshot{sourceFolders: snapshot.sourceFolders}
+	}
 	rr := restoreConfig(slug, p, snapshot, src.integrityProven, src.configUntrusted)
+	if own, _ := s.sourceFolders(slug, rr.ComposeYaml); len(own) > 0 && !snapshot.sourceFolders {
+		e.log("info", "Left the app's ./ folders as they are: this backup does not hold them")
+	}
 	if rr.ComposeYaml == "" {
 		e.log("warn", "No compose snapshot in the archive; leaving the stack stopped")
 		e.result(true, "")
@@ -369,6 +401,74 @@ func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, s
 	}
 	e.log("info", "Restore complete; stack restarted")
 	e.result(true, "")
+}
+
+// archivedStackGone says the stack in the archive cannot start again: an image Deplo built is removed some releases
+// later, and no registry has it. The one the panel sent then runs instead, and must be able to.
+func archivedStackGone(ctx context.Context, p *pb.ProjectDescriptor, src *artifactSource) (bool, error) {
+	own, gone := p.GetComposeYaml(), ""
+	if src.integrityProven || own == "" && !src.configUntrusted {
+		archived, err := archivedCompose(ctx, src)
+		if err != nil {
+			return false, fmt.Errorf("this backup could not be read: %w", err)
+		}
+		if gone, err = goneBuiltImage(ctx, archived); err != nil || archived != "" && gone == "" {
+			return false, err
+		}
+	}
+	ownGone, err := goneBuiltImage(ctx, own)
+	if err != nil {
+		return false, err
+	}
+	if ownGone != "" || gone != "" && own == "" {
+		return false, fmt.Errorf("the image %s is no longer on this server, so the app could not start again. Deploy the app, then restore this backup",
+			cmp.Or(ownGone, gone))
+	}
+	return gone != "", nil
+}
+
+// archivedCompose reads the stack file alone out of an archive; one from an older agent has it at the end.
+func archivedCompose(ctx context.Context, src *artifactSource) (string, error) {
+	rd, closeSrc, err := src.open(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer closeSrc()
+	for tr := tar.NewReader(rd); ; {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if filepath.ToSlash(hdr.Name) == "snapshot/compose.yml" {
+			b, err := readSnapshotEntry(tr, hdr.Name)
+			return string(b), err
+		}
+	}
+}
+
+// goneBuiltImage is the first image of the stack that Deplo built and this server no longer has, "" when none is.
+func goneBuiltImage(ctx context.Context, composeYaml string) (string, error) {
+	var doc struct {
+		Services map[string]struct {
+			Image string `yaml:"image"`
+		} `yaml:"services"`
+	}
+	_ = yaml.Unmarshal([]byte(composeYaml), &doc)
+	for _, name := range slices.Sorted(maps.Keys(doc.Services)) {
+		ref := doc.Services[name].Image
+		if !strings.HasPrefix(ref, "deplo/") {
+			continue
+		}
+		if held, err := imageHeld(ctx, ref); err != nil {
+			return "", fmt.Errorf("look for the image %s: %w", ref, err)
+		} else if !held {
+			return ref, nil
+		}
+	}
+	return "", nil
 }
 
 func restoreConfig(
@@ -416,6 +516,8 @@ type projectSnapshot struct {
 	compose string
 	env     map[string]string
 	mounts  []*pb.MountFile
+	// sourceFolders: the archive held ./ folders of the working copy.
+	sourceFolders bool
 }
 
 func readSnapshotEntry(tr io.Reader, name string) ([]byte, error) {
@@ -476,6 +578,7 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 	}
 
 	filesRoot, filesWiped := s.filesRoot(slug), false
+	srcDir, srcWiped := s.srcDir(slug), []string{}
 
 	vstreams := newVolumeStreams(ctx, volumeNames)
 	defer vstreams.closeAll()
@@ -553,12 +656,42 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 			if err := extractToDir(filesRoot, rel, hdr, tr); err != nil {
 				return snap, fmt.Errorf("extract files: %w", err)
 			}
+		case strings.HasPrefix(name, "src/"):
+			rel := path.Clean(strings.TrimPrefix(name, "src/"))
+			if hasDotDot(rel) || path.IsAbs(rel) {
+				return snap, fmt.Errorf("archive folder entry %q contains a path traversal", name)
+			}
+			// Each archived folder opens with its own entry, so an entry in none of those before is the next one.
+			if !insideAny(srcWiped, rel) {
+				e.log("info", "Wiping the app's folder ./"+rel)
+				if err := wipeSourceFolder(srcDir, rel); err != nil {
+					return snap, fmt.Errorf("wipe the app's folder %q: %w", rel, err)
+				}
+				srcWiped = append(srcWiped, rel)
+				snap.sourceFolders = true
+			}
+			if link := hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink; link && !linkStaysInside(rel, hdr.Linkname, hdr.Typeflag == tar.TypeLink) {
+				drops.add(rel, true)
+				continue
+			}
+			if err := extractToDir(srcDir, rel, hdr, tr); err != nil {
+				return snap, fmt.Errorf("extract the app's folder: %w", err)
+			}
 		case name == "snapshot/compose.yml":
 			b, err := readSnapshotEntry(tr, name)
 			if err != nil {
 				return snap, err
 			}
 			snap.compose = string(b)
+		case name == "snapshot/env.json":
+			b, err := readSnapshotEntry(tr, name)
+			if err != nil {
+				return snap, err
+			}
+			if err := json.Unmarshal(b, &snap.env); err != nil {
+				return snap, fmt.Errorf("read the backed-up variables: %w", err)
+			}
+		// An archive from before env.json: its values lost their line breaks when they were written.
 		case name == "snapshot/env":
 			b, err := readSnapshotEntry(tr, name)
 			if err != nil {

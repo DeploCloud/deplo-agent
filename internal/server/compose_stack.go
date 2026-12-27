@@ -100,13 +100,6 @@ func (s *Service) writeStackFiles(req *pb.DeployRequest, e *emitter) (envFile, p
 	return envFile, projectDir, true
 }
 
-func renderEnvFile(env map[string]string) string {
-	return sortedEnvLines(env, func(v string) string {
-		v = strings.ReplaceAll(v, "\r\n", " ")
-		return strings.ReplaceAll(v, "\n", " ")
-	})
-}
-
 func renderComposeEnvFile(env map[string]string) string {
 	return sortedEnvLines(env, func(v string) string {
 		return `"` + dotenvEscape.Replace(v) + `"`
