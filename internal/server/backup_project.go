@@ -475,10 +475,7 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 		}
 	}
 
-	filesRoot := s.filesRoot(slug)
-	if err := os.RemoveAll(filesRoot); err != nil {
-		return snap, fmt.Errorf("wipe files dir: %w", err)
-	}
+	filesRoot, filesWiped := s.filesRoot(slug), false
 
 	vstreams := newVolumeStreams(ctx, volumeNames)
 	defer vstreams.closeAll()
@@ -542,6 +539,13 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 			}
 		case strings.HasPrefix(name, "files/"):
 			rel := strings.TrimPrefix(name, "files/")
+			// Like a volume: files this backup does not hold have their only copy here.
+			if !filesWiped {
+				if err := os.RemoveAll(filesRoot); err != nil {
+					return snap, fmt.Errorf("wipe files dir: %w", err)
+				}
+				filesWiped = true
+			}
 			if link := hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink; link && !linkStaysInside(rel, hdr.Linkname, hdr.Typeflag == tar.TypeLink) {
 				drops.add(rel, true)
 				continue
@@ -580,6 +584,9 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 		if vol != "" && !wiped[vol] {
 			e.log("info", "Left volume "+vol+" as it is: this backup does not hold it")
 		}
+	}
+	if left, _ := os.ReadDir(filesRoot); !filesWiped && len(left) > 0 {
+		e.log("info", "Left the app's files as they are: this backup does not hold them")
 	}
 	if n := drops.links + drops.special; n > 0 {
 		e.log("warn", fmt.Sprintf("Left out %d links or special files that cannot be put back: %s", n, strings.Join(drops.names, ", ")))

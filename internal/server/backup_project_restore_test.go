@@ -154,3 +154,38 @@ func TestBudgetReaderStopsPastTheBudget(t *testing.T) {
 		t.Fatalf("got %v, want the restore limit", err)
 	}
 }
+
+// An App with no files when it was backed up may have some now: this backup does not hold them.
+func TestRestoreProject_leavesFilesTheBackupDoesNotHold(t *testing.T) {
+	dockerOnPath(t, `case "$*" in *"tar -C /v -xf -"*) cat >/dev/null ;; esac`)
+	was := missingVolumes
+	missingVolumes = func(context.Context, []string) []string { return nil }
+	t.Cleanup(func() { missingVolumes = was })
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	kept := filepath.Join(s.filesRoot("restore-test"), "new.txt")
+	put := func() {
+		if err := os.MkdirAll(filepath.Dir(kept), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(kept, []byte("only copy"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore := func(entries map[string]string) {
+		ev := &restoreEvents{}
+		s.restoreProject(t.Context(), &pb.ProjectDescriptor{Slug: "restore-test", VolumeNames: []string{"app_data"}},
+			spooledSource(t, projectArchive(t, entries)), ev.emitter())
+		if ev.result == nil || !ev.result.GetOk() {
+			t.Fatalf("result %v, want the restore to finish", ev.result)
+		}
+	}
+	put()
+	restore(map[string]string{"volumes/app_data/a.txt": "vol"})
+	if b, _ := os.ReadFile(kept); string(b) != "only copy" {
+		t.Fatal("a backup with no files wiped the app's")
+	}
+	restore(map[string]string{"files/old.txt": "old"})
+	if _, err := os.Stat(kept); !os.IsNotExist(err) {
+		t.Fatal("a backup with files left the newer ones beside them")
+	}
+}

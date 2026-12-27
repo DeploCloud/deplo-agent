@@ -40,7 +40,8 @@ func (s *Service) restoreArtifact(ctx context.Context, kind pb.BackupKind, db *p
 	}
 	defer drop()
 	if kind == pb.BackupKind_BACKUP_KIND_DATABASE {
-		s.restoreDatabase(ctx, db, src, e)
+		// Only finishing keeps the data: a dropped panel link must not stop it halfway.
+		s.restoreDatabase(context.WithoutCancel(ctx), db, src, e)
 		return
 	}
 	s.restoreProject(ctx, p, src, e)
