@@ -146,6 +146,7 @@ func main() {
 	svc.StartRestartWatch(context.Background())
 	svc.StartProxyResync(context.Background())
 	server.DropProxyHold()
+	go svc.RetireDNSCache(context.Background())
 	if certMgr != nil {
 		svc.EnableCertRenewal(certMgr)
 	}
