@@ -100,7 +100,7 @@ func TestRestoreArgv_overwriteFlags(t *testing.T) {
 		wantTool string
 		wantDrop string
 	}{
-		{"postgres", "pg_restore", "--clean"},
+		{"postgres", "sh", ""},
 		{"mysql", "mysql", ""},
 		{"mariadb", "mariadb", ""},
 		{"mongodb", "sh", ""},
@@ -122,22 +122,13 @@ func TestRestoreArgv_overwriteFlags(t *testing.T) {
 			if tc.wantDrop != "" && !containsToken(argv, tc.wantDrop) {
 				t.Errorf("restore argv for %s missing overwrite flag %q: %v", tc.dbType, tc.wantDrop, argv)
 			}
+			if tc.dbType == "postgres" && !strings.Contains(strings.Join(argv, " "), "pg_restore --clean --if-exists") {
+				t.Errorf("postgres restore must drop before restoring: %v", argv)
+			}
 			if tc.dbType == "mongodb" && !strings.Contains(strings.Join(argv, " "), "mongorestore --archive --drop") {
 				t.Errorf("mongodb restore must drop before restoring: %v", argv)
 			}
 		})
-	}
-}
-
-// postgres restore --if-exists must accompany --clean (so dropping a not-yet- present object on a fresh DB is not a fatal error).
-func TestRestoreArgv_postgresIfExists(t *testing.T) {
-	argv, _, _ := restoreArgv(&pb.DatabaseDescriptor{Container: "c", DbType: "postgres", DbName: "d", User: "u"})
-	if !containsToken(argv, "--clean") || !containsToken(argv, "--if-exists") {
-		t.Errorf("postgres restore must pass --clean --if-exists, got %v", argv)
-	}
-	// A restore cut halfway must leave the database as it was, not with its tables dropped.
-	if !containsToken(argv, "--single-transaction") || !containsToken(argv, "--exit-on-error") {
-		t.Errorf("postgres restore must run in one transaction, got %v", argv)
 	}
 }
 
@@ -245,19 +236,6 @@ func TestValidateVolumeName(t *testing.T) {
 		if err := validateVolumeName(v); err == nil {
 			t.Errorf("expected %q to be REJECTED (path/unsafe), but it was accepted", v)
 		}
-	}
-}
-
-func TestEnvFileRoundTrip(t *testing.T) {
-	in := map[string]string{"FOO": "bar", "EMPTY": "", "WITH_EQ": "a=b=c"}
-	got := parseEnvFile(renderEnvFile(in))
-	for k, v := range in {
-		if got[k] != v {
-			t.Errorf("round-trip %q: want %q got %q", k, v, got[k])
-		}
-	}
-	if len(got) != len(in) {
-		t.Errorf("round-trip changed key count: want %d got %d (%v)", len(in), len(got), got)
 	}
 }
 

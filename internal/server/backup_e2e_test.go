@@ -134,6 +134,10 @@ func TestE2E_PostgresBackupRestoreOverwrites(t *testing.T) {
 	if _, e := psql("UPDATE t SET v='sentinel-B';"); e != nil {
 		t.Fatalf("mutate: %v", e)
 	}
+	if r, e := psql("CREATE TYPE mood AS ENUM ('a'); CREATE DOMAIN digits AS text; CREATE TABLE later(m mood, id serial); CREATE VIEW tv AS SELECT * FROM t; " +
+		"CREATE FUNCTION f(mood) RETURNS int LANGUAGE sql AS 'SELECT 1'; CREATE SEQUENCE lone; CREATE EXTENSION pgcrypto;"); e != nil || r.Code != 0 {
+		t.Fatalf("make later objects: %v %s", e, r.Stderr)
+	}
 	if r, _ := psql("SELECT v FROM t;"); !strings.Contains(r.Stdout, "sentinel-B") {
 		t.Fatalf("pre-restore sanity: expected sentinel-B, got %q", r.Stdout)
 	}
@@ -149,6 +153,18 @@ func TestE2E_PostgresBackupRestoreOverwrites(t *testing.T) {
 	r, _ := psql("SELECT v FROM t;")
 	if !strings.Contains(r.Stdout, "sentinel-A") || strings.Contains(r.Stdout, "sentinel-B") {
 		t.Fatalf("restore did not overwrite: expected sentinel-A only, got %q", r.Stdout)
+	}
+	if r, _ := psql("SELECT count(*) FROM pg_class WHERE relname IN ('later', 'tv', 'lone')"); strings.TrimSpace(r.Stdout) != "0" {
+		t.Errorf("%s tables, views or sequences made after the backup are still there", strings.TrimSpace(r.Stdout))
+	}
+	if r, _ := psql("SELECT count(*) FROM pg_proc WHERE proname = 'f'"); strings.TrimSpace(r.Stdout) != "0" {
+		t.Error("a function made after the backup is still there")
+	}
+	if r, _ := psql("SELECT count(*) FROM pg_type WHERE typname IN ('mood', 'digits')"); strings.TrimSpace(r.Stdout) != "0" {
+		t.Error("a type made after the backup is still there")
+	}
+	if r, _ := psql("SELECT encode(digest('a', 'md5'), 'hex')"); r.Code != 0 {
+		t.Errorf("the restore took an extension's functions: %s", r.Stderr)
 	}
 	t.Log("postgres backup→mutate→restore OVERWRITE verified")
 
@@ -346,7 +362,7 @@ func mongoBackupRestore(t *testing.T, replicaSet bool) {
 		t.Logf("backed up %d bytes", br.GetSizeBytes())
 	}
 
-	if r, e := mongo(`db.t.updateOne({k:"sentinel"},{$set:{v:"B"}}); db.t.insertOne({k:"added",v:"x"})`); e != nil || r.Code != 0 {
+	if r, e := mongo(`db.t.updateOne({k:"sentinel"},{$set:{v:"B"}}); db.t.insertOne({k:"added",v:"x"}); db.later.insertOne({})`); e != nil || r.Code != 0 {
 		t.Fatalf("mutate: %v / %s", e, r.Stderr)
 	}
 
@@ -358,9 +374,9 @@ func mongoBackupRestore(t *testing.T, replicaSet bool) {
 		t.Fatalf("mongo restore failed: %s", rr.GetError())
 	}
 
-	r, _ := mongo(`print(db.t.findOne({k:"sentinel"}).v + "/" + db.t.countDocuments({k:"added"}))`)
-	if !strings.Contains(r.Stdout, "A/0") {
-		t.Fatalf("mongo restore did not overwrite (want sentinel=A and 0 added docs), got %q / stderr %q", r.Stdout, r.Stderr)
+	r, _ := mongo(`print(db.t.findOne({k:"sentinel"}).v + "/" + db.t.countDocuments({k:"added"}) + "/" + db.later.countDocuments())`)
+	if !strings.Contains(r.Stdout, "A/0/0") {
+		t.Fatalf("mongo restore did not overwrite (want sentinel=A, 0 added docs and nothing in later), got %q / stderr %q", r.Stdout, r.Stderr)
 	}
 	if r, _ := mongo(`print(db.big.countDocuments()+"/"+(db.a.countDocuments()===db.b.countDocuments()))`); !strings.Contains(r.Stdout, "20000/true") {
 		t.Errorf("want every row and both halves of each transaction, got %q / stderr %q", r.Stdout, r.Stderr)

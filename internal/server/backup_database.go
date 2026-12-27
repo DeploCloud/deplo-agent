@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -46,7 +47,8 @@ else legacy=1; fi
 cat >"$dir/oplog.bson" || exit 1
 ` + tool + auth + ` "$dir"`
 	case mongoRestoreTool:
-		return pre + tool + ` --nsExclude='admin.*' --nsExclude='config.*'` + auth
+		// $3 and $4: the archive's database, and the name to restore it under.
+		return pre + tool + ` --nsExclude='admin.*' --nsExclude='config.*' ${3:+--nsFrom="$3.*"} ${4:+--nsTo="$4.*"}` + auth
 	}
 	// hello answers before any sign-in, so the probe needs no password.
 	probe := `mongosh --quiet --eval 'quit(db.hello().setName?0:3)' >/dev/null 2>&1`
@@ -111,7 +113,7 @@ func restoreArgv(d *pb.DatabaseDescriptor) (argv []string, env []string, err err
 	switch dbType {
 	case "postgres":
 		a, env := execWithSecretEnv(pw, "PGPASSWORD", "-i")
-		a = append(a, c, "pg_restore", "-U", user, "--clean", "--if-exists", "--single-transaction", "--exit-on-error", "-d", db)
+		a = append(a, c, "sh", "-c", pgRestoreScript, "sh", user, db)
 		return a, env, nil
 	case "mysql", "mariadb":
 		a, env := execWithSecretEnv(pw, "MYSQL_PWD", "-i")
@@ -130,6 +132,34 @@ func restoreArgv(d *pb.DatabaseDescriptor) (argv []string, env []string, err err
 	}
 }
 
+// holdDatabase lets backups of a database run beside each other, and a restore alone. A restore outlives the call that
+// asked for it, so whoever comes second is told at once instead of waiting.
+func (s *Service) holdDatabase(container string, restore bool) (release func(), err error) {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	switch n := s.dbBusy[container]; {
+	case n < 0:
+		return nil, errors.New("a restore of this database is still running: try again when it ends")
+	case n > 0 && restore:
+		return nil, errors.New("a backup of this database is still running, so nothing was changed: try again when it ends")
+	}
+	if s.dbBusy == nil {
+		s.dbBusy = map[string]int{}
+	}
+	step := 1
+	if restore {
+		step = -1
+	}
+	s.dbBusy[container] += step
+	return func() {
+		s.dbMu.Lock()
+		defer s.dbMu.Unlock()
+		if s.dbBusy[container] -= step; s.dbBusy[container] == 0 {
+			delete(s.dbBusy, container)
+		}
+	}, nil
+}
+
 func (s *Service) backupDatabase(ctx context.Context, d *pb.DatabaseDescriptor, dest *artifactDestination, e *bkEmitter) {
 	if d == nil || d.GetContainer() == "" {
 		e.result(false, "database backup request missing descriptor / container", "", 0)
@@ -139,6 +169,12 @@ func (s *Service) backupDatabase(ctx context.Context, d *pb.DatabaseDescriptor, 
 		e.result(false, statusMessage(err), "", 0)
 		return
 	}
+	release, err := s.holdDatabase(d.GetContainer(), false)
+	if err != nil {
+		e.result(false, err.Error(), "", 0)
+		return
+	}
+	defer release()
 	e.log("info", fmt.Sprintf("Dumping %s database %q from container %q", d.GetDbType(), d.GetDbName(), d.GetContainer()))
 
 	var produce func(w io.Writer) error
@@ -185,6 +221,12 @@ func (s *Service) restoreDatabase(ctx context.Context, d *pb.DatabaseDescriptor,
 		e.result(false, statusMessage(err))
 		return
 	}
+	release, err := s.holdDatabase(d.GetContainer(), true)
+	if err != nil {
+		e.result(false, err.Error())
+		return
+	}
+	defer release()
 	argv, env, err := restoreArgv(d)
 	if err != nil {
 		switch err {
@@ -207,9 +249,14 @@ func (s *Service) restoreDatabase(ctx context.Context, d *pb.DatabaseDescriptor,
 	defer closeSrc()
 	var code int
 	var rerr error
-	if strings.ToLower(d.GetDbType()) == "mongodb" {
-		code, rerr = s.restoreMongo(ctx, d, rd, env, argv)
-	} else {
+	switch strings.ToLower(d.GetDbType()) {
+	case "mongodb":
+		code, rerr = s.restoreMongo(ctx, d, rd, src.configUntrusted, env, argv, e)
+	case "mysql", "mariadb":
+		dump, stop := retargetMysqlDump(rd, d.GetDbName())
+		defer stop()
+		code, rerr = restorePipe(ctx, dump, env, argv...)
+	default:
 		code, rerr = restorePipe(ctx, rd, env, argv...)
 	}
 	if rerr != nil {
@@ -351,14 +398,21 @@ func redisConfig(ctx context.Context, container, pw, key string) string {
 	return ""
 }
 
+// redisLoadMax bounds how long a redis may say it is still loading what was restored.
+const redisLoadMax = time.Hour
+
 func waitRedisReady(ctx context.Context, container, pw string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+	deadline, giveUp := time.Now().Add(timeout), time.Now().Add(redisLoadMax)
 	argv, env := redisCliPrefix(container, pw)
 	ping := append(argv, "PING")
-	for time.Now().Before(deadline) {
-		if res, err := dockercli.RunEnvTail(ctx, 5*time.Second, execOutputTailBytes, env, ping...); err == nil && res.Code == 0 &&
-			strings.Contains(strings.ToUpper(res.Stdout), "PONG") {
+	for time.Now().Before(deadline) && time.Now().Before(giveUp) {
+		res, err := dockercli.RunEnvTail(ctx, 5*time.Second, execOutputTailBytes, env, ping...)
+		if err == nil && res.Code == 0 && strings.Contains(strings.ToUpper(res.Stdout), "PONG") {
 			return true
+		}
+		// It is back and reading its data in, which takes minutes for a large one.
+		if err == nil && strings.Contains(res.Stdout+res.Stderr, "LOADING") {
+			deadline = time.Now().Add(timeout)
 		}
 		select {
 		case <-ctx.Done():

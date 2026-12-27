@@ -71,14 +71,27 @@ func TestE2E_MysqlBackupBringsBackRoutinesAndEvents(t *testing.T) {
 			if r := bs.lastResult(t); !r.GetOk() {
 				t.Fatalf("backup failed: %s", r.GetError())
 			}
-			must("DROP DATABASE appdb; CREATE DATABASE appdb")
-			rs := &fakeRestoreStream{}
-			if err := svc.Restore(&pb.RestoreRequest{Kind: pb.BackupKind_BACKUP_KIND_DATABASE, S3: target, Database: d}, rs); err != nil {
-				t.Fatal(err)
+			must("CREATE TABLE later (id INT)")
+			restore := func(db string) {
+				into := &pb.DatabaseDescriptor{Container: name, DbType: engine.dbType, DbName: db, User: "root", Password: "secret"}
+				rs := &fakeRestoreStream{}
+				if err := svc.Restore(&pb.RestoreRequest{Kind: pb.BackupKind_BACKUP_KIND_DATABASE, S3: target, Database: into}, rs); err != nil {
+					t.Fatal(err)
+				}
+				if r := rs.lastResult(t); !r.GetOk() {
+					t.Fatalf("restore into %s failed: %s", db, r.GetError())
+				}
 			}
-			if r := rs.lastResult(t); !r.GetOk() {
-				t.Fatalf("restore failed: %s", r.GetError())
+			restore("appdb")
+			if got := must("SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'later'"); got != "0" {
+				t.Error("a table made after the backup is still there")
 			}
+			must("DELETE FROM t")
+			restore("other")
+			if got := must("SELECT (SELECT COUNT(*) FROM other.t), (SELECT COUNT(*) FROM t)"); got != "1\t0" {
+				t.Errorf("rows in the other database and in the first = %q, want 1 and 0", got)
+			}
+			restore("appdb")
 			must("CALL add_one()")
 			if got := must("SELECT GROUP_CONCAT(name ORDER BY id), twice(4) FROM t"); got != "it's,two\t8" {
 				t.Errorf("got %q after the restore", got)

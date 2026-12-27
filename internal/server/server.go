@@ -184,6 +184,10 @@ type Service struct {
 
 	inventoryMu sync.Mutex
 
+	// dbBusy counts the backups running on a database's container; -1 is a restore, which runs alone.
+	dbMu   sync.Mutex
+	dbBusy map[string]int
+
 	// answered is the first Hello of this run, which an update's guard waits for.
 	answered sync.Once
 

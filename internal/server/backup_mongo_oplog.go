@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,7 +17,20 @@ import (
 
 // mongorestore refuses --oplogReplay next to --nsExclude, and a restore must not bring back the users of the
 // server. So the data goes back first, and the oplog the archive holds is replayed on its own right after.
-func (s *Service) restoreMongo(ctx context.Context, d *pb.DatabaseDescriptor, rd io.Reader, env, argv []string) (int, error) {
+func (s *Service) restoreMongo(ctx context.Context, d *pb.DatabaseDescriptor, rd io.Reader, uploaded bool, env, argv []string, e *rsEmitter) (int, error) {
+	rd, holds, err := readMongoPrelude(rd)
+	if err != nil {
+		return 0, fmt.Errorf("nothing was changed: %w", err)
+	}
+	from, err := mongoRenames(ctx, d, holds, uploaded)
+	if err != nil {
+		return 0, err
+	}
+	into := holds.databases
+	if from != "" {
+		e.log("info", fmt.Sprintf("This backup is of the database %q: it is restored as %q", from, d.GetDbName()))
+		into, argv = []string{d.GetDbName()}, append(slices.Clone(argv), from, d.GetDbName())
+	}
 	if err := os.MkdirAll(s.backupStageDir(), 0o700); err != nil {
 		return 0, fmt.Errorf("make room for the oplog: %w", err)
 	}
@@ -27,6 +41,14 @@ func (s *Service) restoreMongo(ctx context.Context, d *pb.DatabaseDescriptor, rd
 	defer os.Remove(oplog.Name())
 	defer oplog.Close()
 
+	if len(into) > 0 {
+		e.log("info", "Replacing "+strings.Join(into, ", "))
+		if err := dropMongoDatabases(ctx, d, into); errors.Is(err, errNoMongosh) {
+			e.log("warn", "Collections made after this backup stay: "+err.Error()+", which removes them")
+		} else if err != nil {
+			return 0, fmt.Errorf("empty the database before the restore: %w", err)
+		}
+	}
 	pr, pw := io.Pipe()
 	parsed := make(chan error, 1)
 	go func() {
@@ -46,6 +68,11 @@ func (s *Service) restoreMongo(ctx context.Context, d *pb.DatabaseDescriptor, rd
 	size, err := oplog.Seek(0, io.SeekEnd)
 	if err != nil || size == 0 {
 		return 0, err
+	}
+	if from != "" {
+		// They name the old database, and mongorestore renames none of them.
+		e.log("warn", "The changes made while the backup ran are left out, since the database has another name here")
+		return 0, nil
 	}
 	if _, err := oplog.Seek(0, io.SeekStart); err != nil {
 		return 0, err

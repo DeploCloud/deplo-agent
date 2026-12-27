@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -150,6 +151,19 @@ const (
 
 var chUnescape = strings.NewReplacer(`\\`, `\`, `\'`, `'`, `\n`, "\n", `\t`, "\t")
 
+// chDumpDatabase is the database a dump was made of, which every statement in it names; "" when it does not say.
+func chDumpDatabase(br *bufio.Reader) string {
+	head, _ := br.Peek(512)
+	line, _, _ := strings.Cut(string(head), "\n")
+	for _, h := range []string{chDumpHeader, chEscapedHeader} {
+		if quoted, ok := strings.CutPrefix(line, h); ok {
+			name, _ := strconv.Unquote(quoted)
+			return name
+		}
+	}
+	return ""
+}
+
 // readableClickhouse gives back a dump clickhouse can run: in an older one a quote in a table's schema is escaped,
 // and the restore dropped the table before it met it.
 func readableClickhouse(r io.Reader) (io.Reader, func()) {
@@ -189,7 +203,13 @@ func (s *Service) restoreClickhouse(ctx context.Context, d *pb.DatabaseDescripto
 	}
 	defer closeSrc()
 
-	dump, stop := readableClickhouse(rd)
+	br := bufio.NewReader(rd)
+	if from := chDumpDatabase(br); from != "" && d.GetDbName() != "" && from != d.GetDbName() {
+		e.result(false, fmt.Sprintf("nothing was changed: this backup is of the database %q, and every table in it goes back under that name. "+
+			"Restore it into a database called %q", from, from))
+		return
+	}
+	dump, stop := readableClickhouse(br)
 	defer stop()
 	argv, env := chClientPrefix(d, true)
 	argv = append(argv, "--multiquery")

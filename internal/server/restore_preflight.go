@@ -40,11 +40,29 @@ func (s *Service) restoreArtifact(ctx context.Context, kind pb.BackupKind, db *p
 	}
 	defer drop()
 	if kind == pb.BackupKind_BACKUP_KIND_DATABASE {
+		if !src.integrityProven {
+			e.log("info", "Reading the whole backup before restoring it")
+			if err := readWhole(ctx, src); err != nil {
+				e.result(false, "this backup is damaged or incomplete, so nothing was changed: "+statusMessage(err))
+				return
+			}
+		}
 		// Only finishing keeps the data: a dropped panel link must not stop it halfway.
 		s.restoreDatabase(context.WithoutCancel(ctx), db, src, e)
 		return
 	}
 	s.restoreProject(ctx, p, src, e)
+}
+
+// readWhole reads an artifact nobody vouches for to its end: a cut one must fail before the database is emptied.
+func readWhole(ctx context.Context, src *artifactSource) error {
+	rd, closeSrc, err := src.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeSrc()
+	_, err = io.Copy(io.Discard, rd)
+	return err
 }
 
 // spoolToVerify copies an S3, relayed or uploaded artifact to local disk, checking its sha256 when
