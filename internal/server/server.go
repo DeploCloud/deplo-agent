@@ -216,6 +216,7 @@ type Service struct {
 	builds teamBuilds
 	// serverBuild is railpack's builder on a server whose Docker keeps the classic image store.
 	serverBuild serverBuild
+	running     runningStacks
 }
 
 type stackLock struct {
@@ -271,6 +272,7 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 		dataBase:        dataBase,
 		deploys:         map[string]*inflight{},
 		jobs:            map[string]*job{},
+		running:         newRunningStacks(dataBase),
 	}
 	// It goes on behind the start: an update that answers late is undone (AGT-08).
 	s.sweepStandIns()

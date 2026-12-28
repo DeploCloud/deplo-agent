@@ -46,6 +46,7 @@ func (s *Service) StopStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRes
 
 // stopLocked is StopStack for a caller that holds the stack's lock.
 func (s *Service) stopLocked(ctx context.Context, slug string, services []string) *pb.StackResult {
+	defer s.running.kick() // a stopped stack must not start again with Docker
 	stack, _ := os.ReadFile(s.stackPath(slug))
 	limit := stopLimit(string(stack))
 	res, err := dockercli.Run(ctx, limit, s.composeCtl(slug, append([]string{"stop"}, services...)...)...)

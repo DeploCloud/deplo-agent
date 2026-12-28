@@ -93,7 +93,11 @@ func (s *Service) StartProxyResync(ctx context.Context) {
 				w.unknown(time.Now())
 			}
 			first = false
-			_ = streamRouteEvents(ctx, w, s.bandwidth().containerStarted)
+			_ = streamRouteEvents(ctx, w, func() {
+				s.bandwidth().containerStarted()
+				// Docker tells of a start before it lists the container.
+				time.AfterFunc(bandwidthSoon, s.running.kick)
+			})
 			select {
 			case <-ctx.Done():
 				return
