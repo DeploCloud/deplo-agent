@@ -304,6 +304,10 @@ func redactArgs(args []string) string {
 			maskNext = false
 			continue
 		}
+		if strings.Contains(a, "\n") {
+			out[i] = "<script>"
+			continue
+		}
 		if k, _, ok := strings.Cut(a, "="); ok && a != k+"=" && looksSecretKey(k) {
 			out[i] = k + "=***"
 			continue

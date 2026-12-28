@@ -36,6 +36,12 @@ func TestRestorePipeCutsAStalledBackupOnly(t *testing.T) {
 		t.Fatalf("the stall took %s to end the restore", time.Since(start))
 	}
 
+	late, lw := io.Pipe()
+	defer lw.Close()
+	if _, err := readStart(context.Background(), late, 10); err == nil || !strings.Contains(err.Error(), "stopped arriving") {
+		t.Fatalf("a backup that stalls at its start must end the restore, got %v", err)
+	}
+
 	fakeDockerCat(t, "sleep 1\n")
 	if code, err := restorePipe(context.Background(), strings.NewReader("dump"), nil, "exec", "-i", "db", "restore"); err != nil || code != 0 {
 		t.Fatalf("a busy restore tool is no stall: code %d, %v", code, err)

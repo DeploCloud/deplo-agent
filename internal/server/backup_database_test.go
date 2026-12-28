@@ -98,7 +98,7 @@ func TestPostgresRestore_replacesTheDatabaseInOneTransaction(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		cmd := exec.Command("sh", "-c", pgRestoreScript, "sh", "admin", "app db")
+		cmd := exec.Command("sh", "-c", pgRestoreScript, "sh", "admin", "app db", pgCreateRole("reader"))
 		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("script: %v\n%s", err, out)
@@ -113,7 +113,8 @@ func TestPostgresRestore_replacesTheDatabaseInOneTransaction(t *testing.T) {
 	}
 	got := run("echo 'COMMIT;'")
 	begin, drop, dump := strings.Index(got, "\nBEGIN;\n"), strings.Index(got, "DROP TYPE IF EXISTS"), strings.Index(got, "CREATE TABLE t")
-	if begin < 0 || drop < begin || dump < drop || !strings.HasSuffix(got, "COMMIT;\n") || strings.Contains(got, "RAISE") {
+	role := strings.Index(got, "CREATE ROLE %I")
+	if begin < 0 || drop < begin || role < drop || dump < role || !strings.HasSuffix(got, "COMMIT;\n") || strings.Contains(got, "RAISE") {
 		t.Errorf("order of the transaction:\n%s", got)
 	}
 	if got := run("exit 1"); strings.Contains(got, "COMMIT;") || !strings.HasSuffix(got, "END$$;\n") || !strings.Contains(got, "\n\\.\nDO $$BEGIN RAISE EXCEPTION") {

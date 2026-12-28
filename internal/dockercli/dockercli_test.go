@@ -114,6 +114,7 @@ func TestRedactArgs(t *testing.T) {
 		{[]string{"exec", "c", "redis-cli", "-a", "topsecret", "PING"}, "exec c redis-cli -a *** PING"},
 		{[]string{"exec", "c", "mongodump", "-p", "pw", "--archive"}, "exec c mongodump -p *** --archive"},
 		{[]string{"exec", "-e", "PGHOST=db", "c"}, "exec -e PGHOST=db c"},
+		{[]string{"exec", "c", "sh", "-c", "u=$1\npg_restore", "sh", "app"}, "exec c sh -c <script> sh app"},
 	}
 	for _, tc := range cases {
 		if got := redactArgs(tc.in); got != tc.want {

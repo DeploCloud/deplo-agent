@@ -257,7 +257,7 @@ func (s *Service) restoreDatabase(ctx context.Context, d *pb.DatabaseDescriptor,
 		defer stop()
 		code, rerr = restorePipe(ctx, dump, env, argv...)
 	default:
-		code, rerr = restorePipe(ctx, rd, env, argv...)
+		code, rerr = restorePostgres(ctx, rd, d.GetContainer(), env, argv, e)
 	}
 	if rerr != nil {
 		msg := "restore: " + rerr.Error()
