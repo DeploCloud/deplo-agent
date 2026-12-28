@@ -51,6 +51,10 @@ func remoteHead(ctx context.Context, cloneURL, authHeader, branch string) string
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	cloneURL, authHeader, err := followGitRedirects(cctx, cloneURL, authHeader)
+	if err != nil {
+		return ""
+	}
 	cmd, done, err := gitCommand(cctx, "", authHeader, "ls-remote", "--", cloneURL, ref)
 	if err != nil {
 		return ""
