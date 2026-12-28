@@ -134,6 +134,7 @@ func main() {
 		log.Printf("deplo-agent: WARNING serving WITHOUT mTLS (--insecure)")
 	}
 
+	server.RaiseInotifyLimit()
 	svc := server.New(*stackDir, *buildTmpDir, *dataDir, *dataBase)
 	srv := newGRPCServer(certMgr, svc)
 	if err := svc.PlaceProbe(); err != nil {

@@ -26,6 +26,8 @@ func TestMain(m *testing.M) {
 	runNft = func(context.Context, string, ...string) (string, error) { return "", errors.New("no nft in the tests") }
 	// Nor turns its router adverts on: an IPv6 egress test would.
 	procIfInet6 = "/nonexistent/deplo-agent-test-if_inet6"
+	// Nor writes or removes a kernel setting it keeps for the next boot.
+	sysctlDir = "/nonexistent/deplo-agent-test-sysctl.d"
 	bandwidthEvery = time.Hour
 	// The tests' certificates come from no public root: only the authority test judges against one.
 	publicRoots = func() (*x509.CertPool, error) { return nil, errors.New("no public roots in the tests") }
