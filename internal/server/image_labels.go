@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -139,10 +140,15 @@ func stackBuilds(stack string) bool {
 	return false
 }
 
+// unreadableStack is why Docker refused a compose file, without the file's path on this server.
+func unreadableStack(stackFile, stderr string) string {
+	return "Docker can't read this Compose file: " + strings.TrimPrefix(strings.TrimSpace(stderr), "validating "+stackFile+": ")
+}
+
 func composeImages(ctx context.Context, env, base []string) ([]string, error) {
 	res, err := dockercli.RunEnv(ctx, 2*time.Minute, env, append(append([]string{}, base...), "config", "--images")...)
 	if err != nil || res.Code != 0 {
-		return nil, fmt.Errorf("docker compose config --images: %s", strings.TrimSpace(res.Stderr))
+		return nil, errors.New(unreadableStack(base[4], res.Stderr))
 	}
 	return splitLines(res.Stdout), nil
 }

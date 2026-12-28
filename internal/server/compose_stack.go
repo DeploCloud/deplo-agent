@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,6 +99,38 @@ func (s *Service) writeStackFiles(req *pb.DeployRequest, e *emitter) (envFile, p
 		projectDir, _ = s.sourceProjectDir(req)
 	}
 	return envFile, projectDir, true
+}
+
+// writeReadableStack is writeStackFiles for a stack Docker can read. One it cannot never stays on disk: the release
+// still running would neither stop nor start, and a delete would leave its data behind.
+func (s *Service) writeReadableStack(ctx context.Context, req *pb.DeployRequest, e *emitter) (envFile, projectDir string, ok bool) {
+	stackFile := s.stackPath(req.GetSlug())
+	was, readErr := os.ReadFile(stackFile)
+	envFile, projectDir, ok = s.writeStackFiles(req, e)
+	if !ok {
+		return "", "", false
+	}
+	res, err := dockercli.RunEnv(ctx, 2*time.Minute, dockerConfigEnv(req),
+		append(composeBaseArgs("deplo-"+req.GetSlug(), stackFile, envFile, projectDir), "config", "--quiet")...)
+	if err == nil && res.Code == 0 {
+		return envFile, projectDir, true
+	}
+	switch {
+	case readErr == nil:
+		err = errors.Join(err, writeFileAtomic(stackFile, was, 0o600))
+	case errors.Is(readErr, os.ErrNotExist):
+		err = errors.Join(err, os.Remove(stackFile))
+	}
+	if ctx.Err() != nil {
+		e.result(false, deployCanceled, "")
+		return "", "", false
+	}
+	msg := unreadableStack(stackFile, res.Stderr)
+	if err != nil {
+		msg += " " + err.Error()
+	}
+	e.result(false, msg, "")
+	return "", "", false
 }
 
 func renderComposeEnvFile(env map[string]string) string {

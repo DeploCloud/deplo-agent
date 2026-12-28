@@ -43,3 +43,30 @@ func TestStackFile_aFailedWriteKeepsTheOldOne(t *testing.T) {
 		})
 	}
 }
+
+// A stack Docker cannot read must not take the place of the one still running: neither a stop nor a delete reads it.
+func TestDeploy_aStackDockerCannotReadIsNotKept(t *testing.T) {
+	const old = "services: {web: {image: old}}\n"
+	for name, was := range map[string]string{"over a running one": old, "first deploy": ""} {
+		t.Run(name, func(t *testing.T) {
+			s := New(t.TempDir(), t.TempDir(), "/", "")
+			file := s.stackPath("web")
+			dockerOnPath(t, `case "$*" in *" config --quiet") echo "validating `+file+`: services.web.imagee false schema" >&2; exit 15 ;; esac`)
+			if was != "" {
+				mustWrite(t, file, was)
+			}
+			var said string
+			e := &emitter{send: func(ev *pb.DeployEvent) error { said += ev.GetResult().GetError(); return nil }}
+			req := &pb.DeployRequest{Slug: "web", SourceKind: pb.SourceKind_SOURCE_KIND_COMPOSE, ComposeYaml: "services: {web: {imagee: x}}\n"}
+			if _, _, ok := s.writeReadableStack(t.Context(), req, e); ok {
+				t.Fatal("a stack Docker cannot read was let through")
+			}
+			if said != "Docker can't read this Compose file: services.web.imagee false schema" {
+				t.Errorf("said %q", said)
+			}
+			if got := readFileOrEmpty(file); got != was || (was == "") == isFile(file) {
+				t.Errorf("the stack file holds %q", got)
+			}
+		})
+	}
+}

@@ -160,7 +160,7 @@ func (s *Service) destroyStack(ctx context.Context, ref *pb.StackRef) (*pb.Stack
 		reclaimed := s.reclaimVolumes(ctx, ref.GetReclaimVolumes())
 		if r2.Code == 0 {
 			removePreviewNetworks(ctx, previewNets)
-			s.removeWorkingCopy(slug)
+			s.removeStackFiles(slug)
 			return &pb.StackResult{Ok: true, Error: reclaimed}, nil
 		}
 		return &pb.StackResult{Ok: false, Error: strings.TrimSpace(r2.Stderr)}, nil
@@ -188,6 +188,11 @@ func (s *Service) destroyStack(ctx context.Context, ref *pb.StackRef) (*pb.Stack
 			s.removeStackFiles(slug)
 			return &pb.StackResult{Ok: true, Error: reclaimed}, nil
 		}
+		// A compose file Docker cannot read never comes down: what compose made goes by its label instead.
+		if err := removeProjectLeft(ctx, slug, ref.GetRemoveVolumes()); err == nil {
+			s.removeStackFiles(slug)
+			return &pb.StackResult{Ok: true, Error: s.reclaimVolumes(ctx, ref.GetReclaimVolumes())}, nil
+		}
 	}
 	if ref.GetRemoveVolumes() {
 		msg := r2.Stderr
@@ -213,6 +218,28 @@ func removeStackContainers(ctx context.Context, slug string) (dockercli.Result, 
 		args = append(args, splitLines(ls.Stdout)...)
 	}
 	return dockercli.Run(ctx, 60*time.Second, args...)
+}
+
+// removeProjectLeft removes the networks, and the volumes if asked to, that compose made for a stack.
+func removeProjectLeft(ctx context.Context, slug string, volumes bool) error {
+	kinds := []string{"network"}
+	if volumes {
+		kinds = append(kinds, "volume")
+	}
+	for _, kind := range kinds {
+		res, err := dockercli.Run(ctx, 30*time.Second, kind, "ls", "-q",
+			"--filter", "label=com.docker.compose.project=deplo-"+slug)
+		if names := splitLines(res.Stdout); err == nil && res.Code == 0 && len(names) > 0 {
+			res, err = dockercli.Run(ctx, 60*time.Second, append([]string{kind, "rm"}, names...)...)
+		}
+		if err != nil {
+			return err
+		}
+		if res.Code != 0 {
+			return errors.New(strings.TrimSpace(res.Stderr))
+		}
+	}
+	return nil
 }
 
 func (s *Service) removeStackFiles(slug string) {

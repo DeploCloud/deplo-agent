@@ -250,7 +250,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		// compose pull/build read the stack from disk. Written under the lock like every other write of it, and
 		// again by startStack.
 		unlock := s.lockStack(slug)
-		envFile, projectDir, ok := s.writeStackFiles(req, e)
+		envFile, projectDir, ok := s.writeReadableStack(ctx, req, e)
 		unlock()
 		if !ok {
 			return
