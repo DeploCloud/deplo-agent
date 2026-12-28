@@ -132,9 +132,11 @@ func (b *bandwidthState) keepApplied(ctx context.Context) {
 	b.keep(ctx, bandwidthEvery, "bandwidth rules", b.apply)
 }
 
-// StartQuota puts back what a restart lost: the bandwidth rules, and no team builder left running.
+// StartQuota puts back what a restart lost: the bandwidth rules, and no builder left running.
 func (s *Service) StartQuota(ctx context.Context) {
 	s.stopTeamBuilders(ctx)
+	// Removed, not stopped: the next build makes it again from the image this agent pins, its cache still there.
+	s.serverBuild.whenIdle("rm", "-f", serverBuilder)
 	if b := s.bandwidth(); len(b.teams()) > 0 {
 		if err := b.apply(ctx); err != nil {
 			log.Printf("deplo-agent: bandwidth rules: %v", err)

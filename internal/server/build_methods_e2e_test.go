@@ -58,9 +58,6 @@ func TestE2E_RailpackBuildsAnImageCleanupKnows(t *testing.T) {
 	if !dockercli.Available(ctx) {
 		t.Skip("docker not available")
 	}
-	if !dockercli.ImageExportOptsSupported(ctx) {
-		t.Skip("railpack's frontend needs the containerd image store (mergeop); this daemon uses the classic store")
-	}
 	s := New(t.TempDir(), t.TempDir(), "/", e2eToolsBase(t))
 
 	buildDir := t.TempDir()
@@ -175,9 +172,6 @@ func TestE2E_RailpackServesASinglePageApp(t *testing.T) {
 	if !dockercli.Available(ctx) {
 		t.Skip("docker not available")
 	}
-	if !dockercli.ImageExportOptsSupported(ctx) {
-		t.Skip("railpack's frontend needs the containerd image store (mergeop); this daemon uses the classic store")
-	}
 	const image, name = "deplo-agent-test/railpack-spa:e2e", "deplo-agent-test-railpack-spa"
 	t.Cleanup(func() {
 		_, _ = dockercli.Run(context.Background(), 30*time.Second, "rm", "-f", name)
@@ -242,9 +236,6 @@ func TestE2E_RailpackRunsQuotedInstallAndBuildCommands(t *testing.T) {
 	ctx := context.Background()
 	if !dockercli.Available(ctx) {
 		t.Skip("docker not available")
-	}
-	if !dockercli.ImageExportOptsSupported(ctx) {
-		t.Skip("railpack's frontend needs the containerd image store (mergeop); this daemon uses the classic store")
 	}
 	const image = "deplo-agent-test/railpack-quotes:e2e"
 	t.Cleanup(func() { _, _ = dockercli.Run(context.Background(), 60*time.Second, "rmi", "-f", image) })

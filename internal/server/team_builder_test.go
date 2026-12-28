@@ -155,12 +155,12 @@ func TestHoldTeamBuild_oneBuildAtATimeThenTheBuilderStops(t *testing.T) {
 
 func TestTeamBuildArgs_aimsDockerAndComposeAtTheTeamsBuilder(t *testing.T) {
 	name := "deplo-builder-" + testTeam
-	if got := teamBuildArgs([]string{"build", "--no-cache", "."}, testTeam); !slices.Equal(got,
+	if got := builderArgs([]string{"build", "--no-cache", "."}, name); !slices.Equal(got,
 		[]string{"buildx", "build", "--builder", name, "--no-cache", "."}) {
 		t.Fatalf("%q", got)
 	}
 	compose := []string{"compose", "-p", "deplo-web", "-f", "/s/web.yml", "build", "--pull"}
-	if got := teamBuildArgs(compose, testTeam); !slices.Equal(got,
+	if got := builderArgs(compose, name); !slices.Equal(got,
 		[]string{"compose", "-p", "deplo-web", "-f", "/s/web.yml", "build", "--builder", name, "--pull"}) {
 		t.Fatalf("%q", got)
 	}

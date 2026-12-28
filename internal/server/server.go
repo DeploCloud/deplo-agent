@@ -214,6 +214,8 @@ type Service struct {
 	logs       *serverLogs
 	// builds holds one build at a time per team with a quota, and its builder's idle stop.
 	builds teamBuilds
+	// serverBuild is railpack's builder on a server whose Docker keeps the classic image store.
+	serverBuild serverBuild
 }
 
 type stackLock struct {

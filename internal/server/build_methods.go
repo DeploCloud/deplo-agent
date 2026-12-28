@@ -243,10 +243,18 @@ func (s *Service) buildRailpack(ctx context.Context, req *pb.DeployRequest, buil
 		secretEnv = append(secretEnv, name+"="+known[name])
 	}
 
+	output := imageOutputArgs(ctx, req)
+	ownBuilder := req.GetTeamQuota() == nil && dockercli.ClassicImageStore(ctx)
+	if ownBuilder {
+		output = []string{"-t", req.GetImageRef(), "--load"}
+	}
 	args := railpackBuildArgs(railpackFrontend, planPath, buildDir, secretNames,
-		imageOutputArgs(ctx, req), req.GetNoBuildCache(), s.cacheNamespace(req.GetSlug()),
+		output, req.GetNoBuildCache(), s.cacheNamespace(req.GetSlug()),
 		s.secretsHash(secretEnv))
 	// No relabel pass: the frontend drops --label, and cleanup knows these images by their deplo/<slug>:dpl_ name.
+	if ownBuilder {
+		return s.runServerBuild(ctx, req, args, secretEnv, e, info.major("node"))
+	}
 	return s.runBuildKit(ctx, req, args, secretEnv, e, info.major("node"))
 }
 

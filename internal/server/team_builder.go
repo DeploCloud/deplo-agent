@@ -128,7 +128,7 @@ func (s *Service) removeTeamBuilder(ctx context.Context, team string) {
 	_, _ = dockercli.Run(ctx, 30*time.Second, "buildx", "rm", name)
 }
 
-// startTeamBuilder starts the build slice, then the builder in it, and names it to buildx in env's docker config.
+// startTeamBuilder starts the build slice, then the builder in it.
 func startTeamBuilder(ctx context.Context, team string, env []string) error {
 	slice, name := childSlice(team, "build"), teamBuilderName(team)
 	// Started before the builder, or the first build makes it a bare cgroup without its weight.
@@ -138,6 +138,12 @@ func startTeamBuilder(ctx context.Context, team string, env []string) error {
 	if err := systemctl(ctx, "set-property", "--runtime", slice, "CPUWeight=100"); err != nil {
 		return err
 	}
+	return startBuilder(ctx, name, env, func() []string { return teamBuilderRunArgs(team, slice, usernsRemapped(ctx)) })
+}
+
+// startBuilder brings the BuildKit container name up, made with runArgs when it is not there, and names it to buildx
+// in env's docker config.
+func startBuilder(ctx context.Context, name string, env []string, runArgs func() []string) error {
 	res, _ := dockercli.Run(ctx, 30*time.Second, "inspect", "--format", "{{.State.Running}}", name)
 	switch strings.TrimSpace(res.Stdout) {
 	case "true":
@@ -146,7 +152,7 @@ func startTeamBuilder(ctx context.Context, team string, env []string) error {
 			return fmt.Errorf("start %s: %v %s", name, err, strings.TrimSpace(r.Stderr))
 		}
 	default:
-		r, err := dockercli.Run(ctx, 10*time.Minute, teamBuilderRunArgs(team, slice, usernsRemapped(ctx))...)
+		r, err := dockercli.Run(ctx, 10*time.Minute, runArgs()...)
 		if err != nil || r.Code != 0 {
 			return fmt.Errorf("run %s: %v %s", name, err, strings.TrimSpace(r.Stderr))
 		}
@@ -181,8 +187,8 @@ func teamBuilderRunArgs(team, slice string, remapped bool) []string {
 		[]string{"--cgroup-parent=" + slice, "-v", name + ":/var/lib/buildkit", "--label", teamBuilderLabel + "=" + team, teamBuilderImage})
 }
 
-// teamBuildArgs aims a docker build or compose build at the team's builder.
-func teamBuildArgs(args []string, team string) []string {
+// builderArgs aims a docker build or compose build at a builder.
+func builderArgs(args []string, builder string) []string {
 	i := slices.Index(args, "build")
 	if i < 0 {
 		return args
@@ -191,7 +197,7 @@ func teamBuildArgs(args []string, team string) []string {
 	if i == 0 {
 		head = append(head, "buildx")
 	}
-	return append(append(head, "build", "--builder", teamBuilderName(team)), args[i+1:]...)
+	return append(append(head, "build", "--builder", builder), args[i+1:]...)
 }
 
 // runTeamBuild is a build of a team with a quota: one at a time per team, in its builder, its failures read from
@@ -228,7 +234,7 @@ func (s *Service) runTeamBuild(ctx context.Context, req *pb.DeployRequest, args,
 	}()
 	buildDir, teamDir := sliceDir(childSlice(team, "build")), sliceDir(teamSlice(team))
 	oom, forks := cgroupKey(buildDir, "memory.events", "oom_kill"), cgroupKey(teamDir, "pids.events", "max")
-	args = teamBuildArgs(args, team)
+	args = builderArgs(args, teamBuilderName(team))
 	e.log("command", "docker "+strings.Join(args, " "))
 	tail := &lineTail{max: 200}
 	code, err := dockercli.StreamEnv(ctx, buildTimeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)

@@ -346,6 +346,14 @@ var (
 	imageExportOK    bool
 )
 
+// ClassicImageStore reports that the daemon answered and keeps its images outside containerd's store.
+func ClassicImageStore(ctx context.Context) bool {
+	res, err := Run(ctx, 15*time.Second, "info", "--format", "{{json .DriverStatus}}")
+	return err == nil && res.Code == 0 && strings.TrimSpace(res.Stdout) != "" && !strings.Contains(res.Stdout, containerdStore)
+}
+
+const containerdStore = "io.containerd.snapshotter.v1"
+
 // ImageExportOptsSupported reports whether `docker build --output type=image,…` is available on this host - i.e.
 func ImageExportOptsSupported(ctx context.Context) bool {
 	imageExportMu.Lock()
@@ -357,7 +365,7 @@ func ImageExportOptsSupported(ctx context.Context) bool {
 	if err != nil || res.Code != 0 {
 		return false
 	}
-	if !strings.Contains(res.Stdout, "io.containerd.snapshotter.v1") {
+	if !strings.Contains(res.Stdout, containerdStore) {
 		imageExportKnown, imageExportOK = true, false
 		return false
 	}
