@@ -217,7 +217,7 @@ func TestStageSync_passesThatFollowCopyOnlyWhatChangedInsideABigFile(t *testing.
 		if s.bytes > max {
 			t.Fatalf("%s: wrote %d bytes, want at most %d", what, s.bytes, max)
 		}
-		s.since = time.Now().Add(-5 * time.Millisecond)
+		s.since = time.Now()
 		time.Sleep(20 * time.Millisecond)
 	}
 	db := filepath.Join(src, "db/app.db")
