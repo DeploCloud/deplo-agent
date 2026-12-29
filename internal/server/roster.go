@@ -111,13 +111,6 @@ func (r *roster) start(ctx context.Context) {
 	}()
 }
 
-// Entries returns a snapshot COPY of the roster, safe for the caller to hold and iterate while the events goroutine rebuilds underneath it.
-func (r *roster) Entries() []rosterEntry {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.copyEntries()
-}
-
 // copyEntries needs r.mu held.
 func (r *roster) copyEntries() []rosterEntry {
 	out := make([]rosterEntry, 0, len(r.entries))
@@ -138,25 +131,11 @@ func (r *roster) Snapshot() ([]rosterEntry, int) {
 	return r.copyEntries(), countRunning(r.entries)
 }
 
-// RunningCount reports how many Deplo-managed containers are in the running state.
-func (r *roster) RunningCount() int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return countRunning(r.entries)
-}
-
 // HostRunningCount reports EVERY running container on the host, matching what the unary Metrics RPC puts in the same field.
 func (r *roster) HostRunningCount() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.hostRunning
-}
-
-func (r *roster) cachedCgroup(id string) (string, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	p, ok := r.cgroups[id]
-	return p, ok
 }
 
 func countRunning(entries []rosterEntry) int {

@@ -186,3 +186,9 @@ func TestContainerNetworks_missingContainerIsAbsent(t *testing.T) {
 		t.Fatalf("got on=%v exists=%v for a container that does not exist", on, exists)
 	}
 }
+
+func resetImageExportProbe() {
+	imageExportMu.Lock()
+	defer imageExportMu.Unlock()
+	imageExportKnown, imageExportOK = false, false
+}

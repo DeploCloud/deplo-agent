@@ -381,12 +381,6 @@ func ImageExportOptsSupported(ctx context.Context) bool {
 	return imageExportOK
 }
 
-func resetImageExportProbe() {
-	imageExportMu.Lock()
-	defer imageExportMu.Unlock()
-	imageExportKnown, imageExportOK = false, false
-}
-
 // EnsureNetwork creates the named external network if it is missing, with opts before its name.
 func EnsureNetwork(ctx context.Context, name string, opts ...string) error {
 	if res, err := Run(ctx, 10*time.Second, "network", "inspect", name); err == nil && res.Code == 0 {

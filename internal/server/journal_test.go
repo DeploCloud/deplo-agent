@@ -135,3 +135,17 @@ func TestJournal_endsTheHalfRowAPowerCutLeft(t *testing.T) {
 		t.Fatalf("rows %q", got)
 	}
 }
+
+// lastKept is the end of the last span, or the newest day's last row with none noted; zero with neither.
+func (j *journal) lastKept() time.Time {
+	var last int64
+	for _, s := range j.spans() {
+		last = max(last, s[1])
+	}
+	if last > 0 {
+		return time.UnixMilli(last)
+	}
+	return j.lastRow()
+}
+
+func (j *journal) refused() int64 { return j.lost(0, 0) }
