@@ -20,13 +20,13 @@ import (
 func collectRestore() (*rsEmitter, func() *pb.RestoreResult) {
 	var res *pb.RestoreResult
 	return &rsEmitter{send: func(ev *pb.RestoreEvent) error {
-			if r := ev.GetResult(); r != nil {
-				res = r
-			}
-			return nil
-		}}, func() *pb.RestoreResult {
-			return res
+		if r := ev.GetResult(); r != nil {
+			res = r
 		}
+		return nil
+	}}, func() *pb.RestoreResult {
+		return res
+	}
 }
 
 func TestDatabaseBackupRestore_refuseAnotherProjectsContainer(t *testing.T) {

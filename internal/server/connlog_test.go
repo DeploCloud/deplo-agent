@@ -22,13 +22,13 @@ func TestConnIndex_attributesAFlowOutOfAContainerOnly(t *testing.T) {
 	was := loadConnIndex
 	loadConnIndex = func(context.Context) ([]subnet, map[netip.Addr]ctrInfo) {
 		return []subnet{
-				{netip.MustParsePrefix("172.18.0.0/16"), "deplo-env-a"},
-				{netip.MustParsePrefix("172.19.0.0/16"), "proxy_default"},
-				{netip.MustParsePrefix("172.17.0.0/16"), "bridge"},
-			}, map[netip.Addr]ctrInfo{
-				netip.MustParseAddr("172.18.0.2"): {name: "/deplo-web", app: testApp, slug: "web", team: testTeam},
-				netip.MustParseAddr("172.19.0.2"): {name: "/deplo-dns-cache", platform: true},
-			}
+			{netip.MustParsePrefix("172.18.0.0/16"), "deplo-env-a"},
+			{netip.MustParsePrefix("172.19.0.0/16"), "proxy_default"},
+			{netip.MustParsePrefix("172.17.0.0/16"), "bridge"},
+		}, map[netip.Addr]ctrInfo{
+			netip.MustParseAddr("172.18.0.2"): {name: "/deplo-web", app: testApp, slug: "web", team: testTeam},
+			netip.MustParseAddr("172.19.0.2"): {name: "/deplo-dns-cache", platform: true},
+		}
 	}
 	wasHost := connHostAddrs
 	connHostAddrs = func() map[netip.Addr]bool {
