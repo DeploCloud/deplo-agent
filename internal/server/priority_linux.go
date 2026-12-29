@@ -129,8 +129,7 @@ func takePriority(ctx context.Context, cgroup string) {
 		fmt.Fprintf(os.Stderr, "deplo-agent: docker commands run beside the agent: %s takes no process\n", cliSlice)
 	}
 	proxyFirst(ctx, traefikContainer)
-	res, err := dockercli.Run(ctx, 10*time.Second, "info", "--format", "{{.CgroupDriver}}")
-	if err != nil || res.Code != 0 || strings.TrimSpace(res.Stdout) != "systemd" {
+	if !dockerOnSystemd(ctx) {
 		return
 	}
 	if systemctl(ctx, "start", copySlice) != nil ||

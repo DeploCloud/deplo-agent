@@ -195,14 +195,7 @@ func (s *Service) writeComposeEnv(slug string, env map[string]string) (string, s
 }
 
 func composeUpArgs(project, stackFile, envFile, projectDir string, forceRecreate bool, extra []string) []string {
-	args := []string{"compose", "-p", project, "-f", stackFile}
-	if projectDir != "" {
-		args = append(args, "--project-directory", projectDir)
-	}
-	if envFile != "" {
-		args = append(args, "--env-file", envFile)
-	}
-	args = append(args, "up", "-d", "--remove-orphans")
+	args := append(composeBaseArgs(project, stackFile, envFile, projectDir), "up", "-d", "--remove-orphans")
 	if forceRecreate {
 		args = append(args, "--force-recreate")
 	}

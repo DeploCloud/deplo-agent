@@ -30,7 +30,7 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 	env := dockerConfigEnv(req)
 	steps := [][]string{
 		stackPullArgs(base),
-		append(append([]string{}, base...), "build",
+		append(slices.Clone(base), "build",
 			"--build-arg", "BUILDKIT_CACHE_MOUNT_NS="+s.cacheNamespace(req.GetSlug())),
 	}
 	if req.GetPullBaseImages() {
@@ -85,7 +85,7 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 }
 
 func stackPullArgs(base []string) []string {
-	return append(append([]string{}, base...), "pull", "--ignore-buildable", "--quiet")
+	return append(slices.Clone(base), "pull", "--ignore-buildable", "--quiet")
 }
 
 // prebuiltImages names the images every built service of the stack runs when this server already holds
@@ -146,7 +146,7 @@ func unreadableStack(stackFile, stderr string) string {
 }
 
 func composeImages(ctx context.Context, env, base []string) ([]string, error) {
-	res, err := dockercli.RunEnv(ctx, 2*time.Minute, env, append(append([]string{}, base...), "config", "--images")...)
+	res, err := dockercli.RunEnv(ctx, 2*time.Minute, env, append(slices.Clone(base), "config", "--images")...)
 	if err != nil || res.Code != 0 {
 		return nil, errors.New(unreadableStack(base[4], res.Stderr))
 	}
@@ -161,22 +161,21 @@ func admitStackImages(ctx context.Context, base []string, pull bool) error {
 		return err
 	}
 	if pull {
-		res, err := dockercli.Run(ctx, 10*time.Minute, append(append([]string{}, base...), "pull", "--ignore-buildable", "--quiet")...)
-		if err == nil && res.Code != 0 {
-			err = fmt.Errorf("docker compose pull: %s", strings.TrimSpace(res.Stderr))
-		}
-		if err != nil {
+		if err := pullStack(ctx, 10*time.Minute, stackPullArgs(base)); err != nil {
 			return err
 		}
 	}
 	return admitImages(ctx, images, func() error {
-		res, err := dockercli.Run(ctx, 2*time.Minute,
-			append(append([]string{}, base...), "pull", "--ignore-buildable", "--policy", "missing", "--quiet")...)
-		if err == nil && res.Code != 0 {
-			err = fmt.Errorf("docker compose pull: %s", strings.TrimSpace(res.Stderr))
-		}
-		return err
+		return pullStack(ctx, 2*time.Minute, append(slices.Clone(base), "pull", "--ignore-buildable", "--policy", "missing", "--quiet"))
 	})
+}
+
+func pullStack(ctx context.Context, timeout time.Duration, args []string) error {
+	res, err := dockercli.Run(ctx, timeout, args...)
+	if err == nil && res.Code != 0 {
+		err = fmt.Errorf("docker compose pull: %s", strings.TrimSpace(res.Stderr))
+	}
+	return err
 }
 
 // admitImages refuses an image that brings traefik.* labels. One that cannot be inspected is
