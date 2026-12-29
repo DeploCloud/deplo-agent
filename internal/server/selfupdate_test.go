@@ -199,6 +199,9 @@ func TestVersionNewerMatchesTheControlPlane(t *testing.T) {
 		{"v1.0.0", "0.9.0", true},
 		{"dev", "0.1.0", false},
 		{"0.1.0", "dev", false},
+		{"1.0.0-rc.9-0-gedfebbf", "1.0.0-rc.11", false},
+		{"1.0.0-rc.11-0-gf3547bb", "1.0.0-rc.9-0-gedfebbf", true},
+		{"1.0.0-rc.9-0-gedfebbf", "1.0.0", false},
 	}
 	for _, c := range cases {
 		if got := versionNewer(c.a, c.b); got != c.want {

@@ -234,7 +234,7 @@ func stageVerified(ctx context.Context, dir, pattern, what, url, wantSha256 stri
 
 var (
 	semverPattern  = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?`)
-	describeSuffix = regexp.MustCompile(`^\d+-g[0-9a-f]{4,}(-dirty)?$`)
+	describeSuffix = regexp.MustCompile(`(^|-)\d+-g[0-9a-f]{4,}(-dirty)?$`)
 )
 
 // versionNewer reports whether a outranks b by the control plane's isNewer (lib/version.ts);
@@ -254,9 +254,9 @@ func versionNewer(a, b string) bool {
 	return comparePre(preRelease(ma[4]), preRelease(mb[4])) > 0
 }
 
-// preRelease drops a `git describe` suffix (0.2.0-8-gb39f8a7), a build after the tag, not a canary.
+// preRelease drops a `git describe` suffix (0.2.0-8-gb39f8a7): a build after the tag ranks as its tag.
 func preRelease(p string) []string {
-	if p == "" || describeSuffix.MatchString(p) {
+	if p = describeSuffix.ReplaceAllString(p, ""); p == "" {
 		return nil
 	}
 	return strings.Split(p, ".")
