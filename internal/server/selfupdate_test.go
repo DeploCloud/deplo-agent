@@ -202,6 +202,10 @@ func TestVersionNewerMatchesTheControlPlane(t *testing.T) {
 		{"1.0.0-rc.9-0-gedfebbf", "1.0.0-rc.11", false},
 		{"1.0.0-rc.11-0-gf3547bb", "1.0.0-rc.9-0-gedfebbf", true},
 		{"1.0.0-rc.9-0-gedfebbf", "1.0.0", false},
+		// Released as rc13, without the dot: developer builds before rc.12 compare rc.N as text and refuse it.
+		{"1.0.0-rc.9-0-gedfebbf", "1.0.0-rc13", false},
+		{"1.0.0-rc13", "1.0.0-rc.12-0-gec68685", true},
+		{"1.0.0-rc13-0-gec68685", "1.0.0", false},
 	}
 	for _, c := range cases {
 		if got := versionNewer(c.a, c.b); got != c.want {
