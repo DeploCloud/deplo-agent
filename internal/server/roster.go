@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"log"
+	"maps"
 	"sync"
 	"time"
 
@@ -194,10 +195,7 @@ func (r *roster) streamEvents(ctx context.Context) error {
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
 		ev, ok := parseEventLine(sc.Text())
-		if !ok {
-			continue
-		}
-		if !r.relevant(ev) {
+		if !ok || !r.relevant(ev) {
 			continue
 		}
 		if ev.Action == "oom" {
@@ -291,10 +289,7 @@ func (r *roster) rebuild(ctx context.Context) {
 	}
 
 	r.mu.RLock()
-	known := make(map[string]string, len(r.cgroups))
-	for k, v := range r.cgroups {
-		known[k] = v
-	}
+	known := maps.Clone(r.cgroups)
 	r.mu.RUnlock()
 
 	cgroups := make(map[string]string, len(rows))
@@ -313,18 +308,18 @@ func (r *roster) rebuild(ctx context.Context) {
 	}
 
 	entries := buildRosterEntries(rows, details, cgroups)
-	ids2 := make(map[string]struct{}, len(entries))
+	managed := make(map[string]struct{}, len(entries))
 	for _, e := range entries {
-		ids2[e.ID] = struct{}{}
+		managed[e.ID] = struct{}{}
 	}
 	hostRunning, ok := r.hostCountFn(ctx)
 
 	r.mu.Lock()
 	r.entries = entries
-	r.ids = ids2
+	r.ids = managed
 	r.cgroups = cgroups
 	for id := range r.ooms {
-		if _, ok := ids2[id]; !ok {
+		if _, ok := managed[id]; !ok {
 			delete(r.ooms, id)
 		}
 	}

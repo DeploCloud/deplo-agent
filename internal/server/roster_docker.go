@@ -1,11 +1,12 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,40 +86,23 @@ func inspectRosterContainers(ctx context.Context, ids []string) (map[string]rost
 }
 
 func parseRosterPsLine(line string) (rosterPsRow, bool) {
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return rosterPsRow{}, false
-	}
 	var raw struct {
 		ID    string `json:"ID"`
 		Names string `json:"Names"`
 		State string `json:"State"`
 	}
-	if err := json.Unmarshal([]byte(line), &raw); err != nil {
+	if json.Unmarshal([]byte(line), &raw) != nil || raw.ID == "" {
 		return rosterPsRow{}, false
 	}
-	if raw.ID == "" {
-		return rosterPsRow{}, false
-	}
-	name := raw.Names
-	if i := strings.IndexByte(name, ','); i >= 0 {
-		name = name[:i]
-	}
+	name, _, _ := strings.Cut(raw.Names, ",")
 	return rosterPsRow{ID: raw.ID, Name: strings.TrimSpace(name), State: raw.State}, true
 }
 
 func parseRosterInspectLines(stdout string) map[string]rosterDetail {
 	out := map[string]rosterDetail{}
-	for _, line := range strings.Split(stdout, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
+	for _, line := range splitLines(stdout) {
 		var d rosterDetail
-		if err := json.Unmarshal([]byte(line), &d); err != nil {
-			continue
-		}
-		if d.ID == "" {
+		if json.Unmarshal([]byte(line), &d) != nil || d.ID == "" {
 			continue
 		}
 		d.Name = strings.TrimPrefix(d.Name, "/")
@@ -134,10 +118,6 @@ type dockerEvent struct {
 }
 
 func parseEventLine(line string) (dockerEvent, bool) {
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return dockerEvent{}, false
-	}
 	var raw struct {
 		Type  string `json:"Type"`
 		Act   string `json:"Action"`
@@ -155,20 +135,12 @@ func parseEventLine(line string) (dockerEvent, bool) {
 	if raw.Type != "" && raw.Type != "container" {
 		return dockerEvent{}, false
 	}
-	action := raw.Act
-	if action == "" {
-		action = raw.LegacyStatus
-	}
-	if i := strings.IndexByte(action, ':'); i >= 0 {
-		action = strings.TrimSpace(action[:i])
-	}
+	action, _, _ := strings.Cut(cmp.Or(raw.Act, raw.LegacyStatus), ":")
+	action = strings.TrimSpace(action)
 	if !isChurnAction(action) && action != "oom" {
 		return dockerEvent{}, false
 	}
-	id := raw.Actor.ID
-	if id == "" {
-		id = raw.LegacyID
-	}
+	id := cmp.Or(raw.Actor.ID, raw.LegacyID)
 	if id == "" {
 		return dockerEvent{}, false
 	}
@@ -215,11 +187,8 @@ func buildRosterEntries(rows []rosterPsRow, details map[string]rosterDetail, cgr
 		}
 		entries = append(entries, e)
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].Name != entries[j].Name {
-			return entries[i].Name < entries[j].Name
-		}
-		return entries[i].ID < entries[j].ID
+	slices.SortFunc(entries, func(a, b rosterEntry) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
 	})
 	return entries
 }
