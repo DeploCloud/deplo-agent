@@ -29,6 +29,7 @@ import (
 const (
 	panelStampFile = "panel"
 	setAsideRoot   = "set-aside"
+	setAsideLayout = "20060102T150405Z"
 	setAsideLeft   = "left.json"
 )
 
@@ -101,7 +102,7 @@ func exists(path string) bool {
 // is touched: those are listed in the folder for the owner.
 func (s *Service) setAside(ctx context.Context, now time.Time) (string, error) {
 	dir := s.agentDir
-	to := filepath.Join(dir, setAsideRoot, now.UTC().Format("20060102T150405Z"))
+	to := filepath.Join(dir, setAsideRoot, now.UTC().Format(setAsideLayout))
 	if err := os.MkdirAll(to, 0o700); err != nil {
 		return "", err
 	}
@@ -174,7 +175,7 @@ func setAsideNames(dir string) []string {
 	entries, _ := os.ReadDir(filepath.Join(dir, setAsideRoot))
 	var names []string
 	for _, e := range entries {
-		if _, err := time.Parse("20060102T150405Z", e.Name()); err == nil && e.IsDir() {
+		if _, err := time.Parse(setAsideLayout, e.Name()); err == nil && e.IsDir() {
 			names = append(names, e.Name())
 		}
 	}
@@ -218,7 +219,7 @@ func (s *Service) lastSetAside(ctx context.Context) (string, int64, []*pb.LeftWo
 		return "", 0, nil
 	}
 	last := names[len(names)-1]
-	at, _ := time.Parse("20060102T150405Z", last)
+	at, _ := time.Parse(setAsideLayout, last)
 	var list []*pb.LeftWorkload
 	seen := map[string]bool{}
 	for _, n := range names {

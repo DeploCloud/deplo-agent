@@ -2,7 +2,7 @@ package server
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -440,7 +440,7 @@ func restartContainer(ctx context.Context, id string) error {
 		return err
 	}
 	if res.Code != 0 {
-		return fmt.Errorf("%s", firstLine(res.Stderr))
+		return errors.New(firstLine(res.Stderr))
 	}
 	return nil
 }

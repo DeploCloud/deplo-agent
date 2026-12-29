@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,13 +149,8 @@ var dotenvEscape = strings.NewReplacer(
 )
 
 func sortedEnvLines(env map[string]string, encode func(string) string) string {
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var b strings.Builder
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(env)) {
 		b.WriteString(k)
 		b.WriteByte('=')
 		b.WriteString(encode(env[k]))

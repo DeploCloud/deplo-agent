@@ -255,14 +255,12 @@ func projectRoutes(ctx context.Context, project string) (map[string]bool, bool) 
 	}
 	out := map[string]bool{}
 	for _, line := range splitLines(res.Stdout) {
-		var all map[string]string
-		if json.Unmarshal([]byte(line), &all) != nil {
+		labels, ok := onlyTraefik(line)
+		if !ok {
 			return nil, false
 		}
-		for k, v := range all {
-			if strings.HasPrefix(k, "traefik.") {
-				out[k+"="+v] = true
-			}
+		for k, v := range labels {
+			out[k+"="+v] = true
 		}
 	}
 	return out, true
@@ -280,17 +278,17 @@ func traefikLabels(ctx context.Context, container string) (map[string]string, bo
 	if err != nil || res.Code != 0 {
 		return nil, false
 	}
-	var all map[string]string
-	if json.Unmarshal([]byte(strings.TrimSpace(res.Stdout)), &all) != nil {
+	return onlyTraefik(res.Stdout)
+}
+
+// onlyTraefik is the proxy's labels among a container's, given as JSON.
+func onlyTraefik(raw string) (map[string]string, bool) {
+	var labels map[string]string
+	if json.Unmarshal([]byte(raw), &labels) != nil {
 		return nil, false
 	}
-	out := map[string]string{}
-	for k, v := range all {
-		if strings.HasPrefix(k, "traefik.") {
-			out[k] = v
-		}
-	}
-	return out, true
+	maps.DeleteFunc(labels, func(k, _ string) bool { return !strings.HasPrefix(k, "traefik.") })
+	return labels, true
 }
 
 // stackReplicas is what each service of a stack declares through deploy.replicas; one that declares none is absent.

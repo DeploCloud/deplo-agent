@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -178,13 +179,8 @@ func setSlices(ctx context.Context, reload bool, props map[string]sliceProps) er
 			return status.Errorf(codes.Internal, "systemctl daemon-reload: %v", err)
 		}
 	}
-	names := make([]string, 0, len(props))
-	for n := range props {
-		names = append(names, n)
-	}
 	// The team before its children, so a child is never set under a parent that is not.
-	slices.SortFunc(names, func(a, b string) int { return len(a) - len(b) })
-	for _, n := range names {
+	for _, n := range slices.SortedFunc(maps.Keys(props), func(a, b string) int { return len(a) - len(b) }) {
 		p := props[n]
 		if p == nil {
 			p = defaultWorkload

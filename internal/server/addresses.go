@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -27,6 +28,12 @@ import (
 const addressUnit = "deplo-addresses.service"
 
 var nonlocalBind = []string{"/proc/sys/net/ipv4/ip_nonlocal_bind", "/proc/sys/net/ipv6/ip_nonlocal_bind"}
+
+func allowNonlocalBind() {
+	for _, f := range nonlocalBind {
+		_ = os.WriteFile(f, []byte("1"), 0o644)
+	}
+}
 
 // runIP runs the ip command; a var so tests can stand in for the host.
 var runIP = func(ctx context.Context, args ...string) (string, error) {
@@ -179,9 +186,7 @@ func (st *addressState) persist(ctx context.Context) error {
 		}
 		return systemctl(ctx, "daemon-reload")
 	}
-	for _, f := range nonlocalBind {
-		_ = os.WriteFile(f, []byte("1"), 0o644)
-	}
+	allowNonlocalBind()
 	ip, err := exec.LookPath("ip")
 	if err != nil {
 		ip = "/usr/sbin/ip"
@@ -200,12 +205,7 @@ func renderAddressUnit(ip string, addrs map[string]string) string {
 	w.WriteString("[Unit]\nDescription=Deplo dedicated addresses\nWants=network-online.target\n" +
 		"After=network-online.target\nBefore=docker.service\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n")
 	fmt.Fprintf(&w, "ExecStart=-/bin/sh -c 'echo 1 > %s; echo 1 > %s'\n", nonlocalBind[0], nonlocalBind[1])
-	keys := make([]string, 0, len(addrs))
-	for k := range addrs {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(addrs)) {
 		if a, err := netip.ParseAddr(k); err == nil && bridgeName.MatchString(addrs[k]) {
 			// "-": one interface gone at boot never keeps the others off.
 			fmt.Fprintf(&w, "ExecStart=-%s %s\n", ip, strings.Join(addrArgs(a, addrs[k]), " "))
@@ -223,9 +223,7 @@ func (s *Service) restoreAddresses(ctx context.Context) {
 	if len(st.addrs) == 0 {
 		return
 	}
-	for _, f := range nonlocalBind {
-		_ = os.WriteFile(f, []byte("1"), 0o644)
-	}
+	allowNonlocalBind()
 	have := hostAddrs()
 	for k, iface := range st.addrs {
 		a, err := netip.ParseAddr(k)

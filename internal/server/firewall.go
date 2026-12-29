@@ -50,19 +50,29 @@ func (s *Service) firewall() *firewallState {
 }
 
 func (s *Service) ApplyHostFirewall(ctx context.Context, req *pb.ApplyHostFirewallRequest) (*pb.ApplyHostFirewallResponse, error) {
-	f := s.firewall()
+	err := s.firewall().change(ctx, func(cfg *firewallConfig) {
+		cfg.BlockSMTP, cfg.GuardHost = req.GetBlockSmtp(), req.GetGuardHost()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &pb.ApplyHostFirewallResponse{}, nil
+}
+
+// change keeps the edited rules, applies them and goes on applying them.
+func (f *firewallState) change(ctx context.Context, edit func(*firewallConfig)) error {
 	f.mu.Lock()
-	f.cfg.BlockSMTP, f.cfg.GuardHost = req.GetBlockSmtp(), req.GetGuardHost()
+	edit(&f.cfg)
 	err := saveJSON(f.path, f.cfg)
 	f.mu.Unlock()
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "keep the firewall: %v", err)
+		return status.Errorf(codes.Internal, "keep the firewall: %v", err)
 	}
 	f.keep(context.WithoutCancel(ctx), bandwidthEvery, "container firewall", f.apply)
 	if err := f.apply(ctx); err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return status.Error(codes.Internal, err.Error())
 	}
-	return &pb.ApplyHostFirewallResponse{}, nil
+	return nil
 }
 
 func (s *Service) ApplyTeamSmtp(ctx context.Context, req *pb.ApplyTeamSmtpRequest) (*pb.ApplyTeamSmtpResponse, error) {
@@ -76,24 +86,18 @@ func (s *Service) ApplyTeamSmtp(ctx context.Context, req *pb.ApplyTeamSmtpReques
 			return nil, status.Errorf(codes.InvalidArgument, "%q is not a team network", n)
 		}
 	}
-	f := s.firewall()
-	f.mu.Lock()
-	if f.cfg.SMTPOpen == nil {
-		f.cfg.SMTPOpen = map[string][]string{}
-	}
-	if req.GetOpen() {
-		f.cfg.SMTPOpen[team] = nets
-	} else {
-		delete(f.cfg.SMTPOpen, team)
-	}
-	err := saveJSON(f.path, f.cfg)
-	f.mu.Unlock()
+	err := s.firewall().change(ctx, func(cfg *firewallConfig) {
+		if cfg.SMTPOpen == nil {
+			cfg.SMTPOpen = map[string][]string{}
+		}
+		if req.GetOpen() {
+			cfg.SMTPOpen[team] = nets
+		} else {
+			delete(cfg.SMTPOpen, team)
+		}
+	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "keep the firewall: %v", err)
-	}
-	f.keep(context.WithoutCancel(ctx), bandwidthEvery, "container firewall", f.apply)
-	if err := f.apply(ctx); err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, err
 	}
 	out := &pb.ApplyTeamSmtpResponse{}
 	if req.GetOpen() {

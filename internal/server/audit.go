@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -125,17 +124,7 @@ func auditInspect(ctx context.Context, ids []string) []auditContainer {
 		if len(f) != 4 {
 			continue
 		}
-		c := auditContainer{name: strings.TrimPrefix(f[0], "/"), pid: f[1], image: f[2], addrs: map[string][]netip.Addr{}}
-		var nets map[string]struct{ IPAddress, GlobalIPv6Address string }
-		_ = json.Unmarshal([]byte(f[3]), &nets)
-		for n, a := range nets {
-			for _, raw := range []string{a.IPAddress, a.GlobalIPv6Address} {
-				if ip, err := netip.ParseAddr(raw); err == nil {
-					c.addrs[n] = append(c.addrs[n], ip)
-				}
-			}
-		}
-		out = append(out, c)
+		out = append(out, auditContainer{name: strings.TrimPrefix(f[0], "/"), pid: f[1], image: f[2], addrs: networkAddrs(f[3])})
 	}
 	return out
 }

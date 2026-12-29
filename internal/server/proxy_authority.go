@@ -107,7 +107,7 @@ func (s *Service) settleProxyAuthority(ctx context.Context, composePath string) 
 	if len(gone) == 0 || s.agentDir == "" {
 		return
 	}
-	to := filepath.Join(s.agentDir, setAsideRoot, time.Now().UTC().Format("20060102T150405Z"))
+	to := filepath.Join(s.agentDir, setAsideRoot, time.Now().UTC().Format(setAsideLayout))
 	raw, _ := json.MarshalIndent(gone, "", "  ")
 	if err = os.MkdirAll(to, 0o700); err == nil {
 		err = writeFileAtomic(filepath.Join(to, "acme.json"), raw, 0o600)

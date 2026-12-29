@@ -22,7 +22,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/atomicfile"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
@@ -73,9 +72,7 @@ func (s *Service) bandwidth() *bandwidthState {
 	s.bwOnce.Do(func() {
 		b := &bandwidthState{reapplier: newReapplier(), path: filepath.Join(s.dataBase, "quota", "bandwidth.json"),
 			rules: map[string]bandwidthRule{}}
-		if raw, err := os.ReadFile(b.path); err == nil {
-			_ = json.Unmarshal(raw, &b.rules)
-		}
+		loadJSON(b.path, &b.rules)
 		s.bw = b
 	})
 	return s.bw
@@ -84,11 +81,7 @@ func (s *Service) bandwidth() *bandwidthState {
 func (b *bandwidthState) teams() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := make([]string, 0, len(b.rules))
-	for t := range b.rules {
-		out = append(out, t)
-	}
-	return out
+	return slices.Collect(maps.Keys(b.rules))
 }
 
 // countsWorkloads needs b.mu held.
@@ -118,14 +111,6 @@ func (b *bandwidthState) containerStarted() {
 	})
 }
 
-func (b *bandwidthState) save() error {
-	raw, _ := json.Marshal(b.rules)
-	if err := os.MkdirAll(filepath.Dir(b.path), 0o700); err != nil {
-		return err
-	}
-	return atomicfile.Write(b.path, raw, 0o600)
-}
-
 // keepApplied applies the rules again every minute and on a kick: it follows a new network, a proxy that came back
 // with another address and a reboot, which empties the kernel's table.
 func (b *bandwidthState) keepApplied(ctx context.Context) {
@@ -153,8 +138,7 @@ func (s *Service) ApplyTeamBandwidth(ctx context.Context, req *pb.ApplyTeamBandw
 	if req.GetBandwidthMbit() < 0 {
 		return nil, status.Error(codes.InvalidArgument, "bandwidth cannot be negative")
 	}
-	nets := slices.Sorted(slices.Values(req.GetNetworks()))
-	nets = slices.Compact(nets)
+	nets := slices.Compact(slices.Sorted(slices.Values(req.GetNetworks())))
 	for _, n := range nets {
 		if !dockercli.IsTenantNetwork(n) {
 			return nil, status.Errorf(codes.InvalidArgument, "%q is not a team network", n)
@@ -172,7 +156,7 @@ func (s *Service) ApplyTeamBandwidth(ctx context.Context, req *pb.ApplyTeamBandw
 	b := s.bandwidth()
 	b.mu.Lock()
 	b.rules[team] = bandwidthRule{Mbit: req.GetBandwidthMbit(), Networks: nets, Workloads: workloads}
-	err := b.save()
+	err := saveJSON(b.path, b.rules)
 	b.mu.Unlock()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "save the bandwidth rule: %v", err)
@@ -200,7 +184,7 @@ func (s *Service) RemoveTeamBandwidth(ctx context.Context, req *pb.RemoveTeamBan
 	b := s.bandwidth()
 	b.mu.Lock()
 	delete(b.rules, team)
-	err := b.save()
+	err := saveJSON(b.path, b.rules)
 	b.mu.Unlock()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "save the bandwidth rules: %v", err)
@@ -263,18 +247,15 @@ func (b *bandwidthState) apply(ctx context.Context) error {
 			return nil
 		}
 	}
-	if err != nil {
-		if have == nil {
-			return err
-		}
-		// Something else changed the table: start it again, with counters from 0 (a new counter_id).
-		if _, derr := runNft(ctx, "delete table "+bwTable+"\n"); derr != nil {
-			return err
-		}
-		_, err = runNft(ctx, renderBandwidth(b.rules, bridges, proxy, addrs, nil))
+	if err == nil || have == nil {
 		return err
 	}
-	return nil
+	// Something else changed the table: start it again, with counters from 0 (a new counter_id).
+	if _, derr := runNft(ctx, "delete table "+bwTable+"\n"); derr != nil {
+		return err
+	}
+	_, err = runNft(ctx, renderBandwidth(b.rules, bridges, proxy, addrs, nil))
+	return err
 }
 
 // nftObject is a chain, counter or limit of the table as the kernel lists it.
@@ -337,24 +318,29 @@ func networkBridges(ctx context.Context, nets []string) (map[string]string, bool
 // did not answer.
 func teamBridges(ctx context.Context, nets []string) (map[string]string, map[string][]netip.Addr, bool) {
 	bridges, answered := networkBridges(ctx, nets)
-	proxy := map[string][]netip.Addr{}
 	if len(nets) == 0 {
-		return bridges, proxy, answered
+		return bridges, nil, answered
 	}
 	res, err := dockercli.Run(ctx, 20*time.Second, "inspect", "--format", "{{json .NetworkSettings.Networks}}", traefikContainer)
 	if err != nil || res.Code != 0 {
-		return bridges, proxy, answered && err == nil && res.Code > 0
+		return bridges, nil, answered && err == nil && res.Code > 0
 	}
+	return bridges, networkAddrs(res.Stdout), answered
+}
+
+// networkAddrs is a container's addresses by network, from `{{json .NetworkSettings.Networks}}`.
+func networkAddrs(raw string) map[string][]netip.Addr {
 	var on map[string]struct{ IPAddress, GlobalIPv6Address string }
-	_ = json.Unmarshal([]byte(strings.TrimSpace(res.Stdout)), &on)
+	_ = json.Unmarshal([]byte(raw), &on)
+	out := map[string][]netip.Addr{}
 	for n, a := range on {
-		for _, raw := range []string{a.IPAddress, a.GlobalIPv6Address} {
-			if ip, err := netip.ParseAddr(raw); err == nil {
-				proxy[n] = append(proxy[n], ip)
+		for _, s := range []string{a.IPAddress, a.GlobalIPv6Address} {
+			if ip, err := netip.ParseAddr(s); err == nil {
+				out[n] = append(out[n], ip)
 			}
 		}
 	}
-	return bridges, proxy, answered
+	return out
 }
 
 // workloadAddrs is, by network, the App or database behind each address of a running container; a preview is its App's.
@@ -377,18 +363,15 @@ func workloadAddrs(ctx context.Context) map[string]map[netip.Addr]string {
 		if quotaID.MatchString(f[1]) {
 			id = f[1]
 		}
-		var on map[string]struct{ IPAddress, GlobalIPv6Address string }
-		if !quotaID.MatchString(id) || json.Unmarshal([]byte(f[2]), &on) != nil {
+		if !quotaID.MatchString(id) {
 			continue
 		}
-		for n, a := range on {
-			for _, raw := range []string{a.IPAddress, a.GlobalIPv6Address} {
-				if ip, err := netip.ParseAddr(raw); err == nil {
-					if out[n] == nil {
-						out[n] = map[netip.Addr]string{}
-					}
-					out[n][ip] = id
-				}
+		for n, ips := range networkAddrs(f[2]) {
+			if out[n] == nil {
+				out[n] = map[netip.Addr]string{}
+			}
+			for _, ip := range ips {
+				out[n][ip] = id
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"sort"
@@ -34,10 +35,7 @@ func (s *Service) ListInstances(ctx context.Context, req *pb.ListInstancesReques
 	out := make([]*pb.ConsoleInstance, 0, len(cs))
 	for _, c := range cs {
 		d := details[c.Name]
-		state := d.State
-		if state == "" {
-			state = c.State
-		}
+		state := cmp.Or(d.State, c.State)
 		service := serviceOf(req.GetSlug(), c.Name)
 		out = append(out, &pb.ConsoleInstance{
 			Name:          c.Name,

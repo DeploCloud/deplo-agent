@@ -175,21 +175,10 @@ var missingStart = []*regexp.Regexp{
 
 // sampleReady inspects the app's container, or every container of its stack.
 func sampleReady(ctx context.Context, slug, container string, stack bool) []readySample {
-	targets := []string{container}
 	if stack {
-		res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-aq", "--filter", "label=deplo.slug="+slug)
-		if err != nil || res.Code != 0 {
-			return nil
-		}
-		if targets = splitLines(res.Stdout); len(targets) == 0 {
-			return nil
-		}
+		return sampleLabelled(ctx, "deplo.slug="+slug)
 	}
-	res, err := dockercli.Run(ctx, 15*time.Second, append([]string{"inspect", "-f", readyInspectTemplate}, targets...)...)
-	if err != nil {
-		return nil
-	}
-	return parseReadySamples(res.Stdout)
+	return sampleContainers(ctx, container)
 }
 
 // sampleApps samples every app's containers with one question to Docker, by slug. nil when Docker did not answer it.
@@ -217,15 +206,22 @@ func sampleApps(ctx context.Context) map[string][]readySample {
 
 // sampleProject inspects every container of a compose project: the copies of a replicated app.
 func sampleProject(ctx context.Context, project string) []readySample {
-	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-aq", "--filter", "label=com.docker.compose.project="+project)
+	return sampleLabelled(ctx, "com.docker.compose.project="+project)
+}
+
+func sampleLabelled(ctx context.Context, label string) []readySample {
+	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-aq", "--filter", "label="+label)
 	if err != nil || res.Code != 0 {
 		return nil
 	}
-	targets := splitLines(res.Stdout)
-	if len(targets) == 0 {
+	return sampleContainers(ctx, splitLines(res.Stdout)...)
+}
+
+func sampleContainers(ctx context.Context, ids ...string) []readySample {
+	if len(ids) == 0 {
 		return nil
 	}
-	res, err = dockercli.Run(ctx, 15*time.Second, append([]string{"inspect", "-f", readyInspectTemplate}, targets...)...)
+	res, err := dockercli.Run(ctx, 15*time.Second, append([]string{"inspect", "-f", readyInspectTemplate}, ids...)...)
 	if err != nil {
 		return nil
 	}

@@ -1,7 +1,8 @@
 package server
 
 import (
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -31,14 +32,9 @@ func reservedEnvName(k string) bool {
 }
 
 func buildEnvKeys(env map[string]string) []string {
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		if validRailpackSecret.MatchString(k) && !reservedEnvName(k) {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	return keys
+	return filterKeys(slices.Sorted(maps.Keys(env)), func(k string) bool {
+		return validRailpackSecret.MatchString(k) && !reservedEnvName(k)
+	})
 }
 
 func envKV(env map[string]string, keys []string) []string {
