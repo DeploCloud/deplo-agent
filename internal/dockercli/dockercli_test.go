@@ -14,7 +14,7 @@ func TestStream_cancellationReportsClearError(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 		cancel()
 	}()
-	_, err := Stream(ctx, 30*time.Second, func(string) {}, "", "logs", "-f", "deplo-nonexistent-cancel-test")
+	_, err := Stream(ctx, 30*time.Second, func(string) {}, nil, "logs", "-f", "deplo-nonexistent-cancel-test")
 	if err == nil {
 		t.Skip("command completed before cancellation (no docker / fast error path)")
 	}

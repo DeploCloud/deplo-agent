@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Run executes `docker <args>` to completion, returning combined output and the exit code.
+// Result is what a finished docker command printed and its exit code.
 type Result struct {
 	Stdout string
 	Stderr string
@@ -55,7 +55,7 @@ func RunEnvTail(ctx context.Context, timeout time.Duration, max int, extraEnv []
 	return capture(ctx, timeout, extraEnv, true, NewTailBuf(max), NewTailBuf(max), args...)
 }
 
-// RunEnv is Run with extra "KEY=VALUE" host-process env layered on (e.g.
+// RunEnv is Run with extraEnv ("KEY=VALUE") for the docker process, and with secrets masked in its error.
 func RunEnv(ctx context.Context, timeout time.Duration, extraEnv []string, args ...string) (Result, error) {
 	return capture(ctx, timeout, extraEnv, true, &strings.Builder{}, &strings.Builder{}, args...)
 }

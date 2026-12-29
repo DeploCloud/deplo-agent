@@ -129,7 +129,7 @@ func (s *Service) buildAndInstall(ctx context.Context, dir, version, commit stri
 		limit += max(swap, 0)
 	}
 	tail := &lineTail{max: 200}
-	code, err := dockercli.StreamEnv(ctx, buildTimeout, func(l string) { tail.add(l); fmt.Fprintln(log, l) },
+	code, err := dockercli.Stream(ctx, buildTimeout, func(l string) { tail.add(l); fmt.Fprintln(log, l) },
 		[]string{"DOCKER_BUILDKIT=1"}, args...)
 	release()
 	if err != nil {

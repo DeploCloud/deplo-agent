@@ -38,13 +38,7 @@ func TraefikRunning(ctx context.Context) bool {
 	if err != nil || res.Code != 0 {
 		return false
 	}
-	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
-		low := strings.ToLower(line)
-		if strings.Contains(low, "traefik") {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(strings.ToLower(res.Stdout), "traefik")
 }
 
 // IsRunning reports whether a named container is in the running state.
@@ -56,7 +50,7 @@ func IsRunning(ctx context.Context, name string) bool {
 	return strings.TrimSpace(res.Stdout) == "true"
 }
 
-// State returns (exists, runtimeState) for a container, e.g.
+// State says whether a container exists, and Docker's own word for its state, such as "running".
 func State(ctx context.Context, name string) (bool, string) {
 	res, err := Run(ctx, 5*time.Second, "inspect", "-f", "{{.State.Status}}", name)
 	if err != nil || res.Code != 0 {

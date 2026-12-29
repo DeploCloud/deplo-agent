@@ -70,7 +70,7 @@ func (s *Service) warmRailpackOnce(ctx context.Context) error {
 		return err
 	}
 	// cacheonly: the layers land in the cache and no image is written for cleanup to find.
-	code, err := dockercli.StreamEnv(ctx, 20*time.Minute, func(string) {}, []string{"DOCKER_BUILDKIT=1"},
+	code, err := dockercli.Stream(ctx, 20*time.Minute, func(string) {}, []string{"DOCKER_BUILDKIT=1"},
 		"build", "--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend, "-f", plan, "--output", "type=cacheonly", site)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("docker build exited %d", code)

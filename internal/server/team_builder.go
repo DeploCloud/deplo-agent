@@ -237,7 +237,7 @@ func (s *Service) runTeamBuild(ctx context.Context, req *pb.DeployRequest, args,
 	args = builderArgs(args, teamBuilderName(team))
 	e.log("command", "docker "+strings.Join(args, " "))
 	tail := &lineTail{max: 200}
-	code, err := dockercli.StreamEnv(ctx, buildTimeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
+	code, err := dockercli.Stream(ctx, buildTimeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
 	if err != nil {
 		e.result(false, buildRunError(what, err), "")
 		return false

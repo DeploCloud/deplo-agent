@@ -383,7 +383,7 @@ func (s *Service) fromSource(ctx context.Context, req *pb.DeployRequest, dir, co
 
 func pullImage(ctx context.Context, req *pb.DeployRequest, e *emitter) error {
 	e.log("command", "docker pull "+req.GetImageRef())
-	code, err := dockercli.StreamEnv(ctx, 10*time.Minute, func(l string) { e.log("info", l) },
+	code, err := dockercli.Stream(ctx, 10*time.Minute, func(l string) { e.log("info", l) },
 		dockerConfigEnv(req), "pull", req.GetImageRef())
 	if err != nil {
 		return fmt.Errorf("docker pull: %w", err)

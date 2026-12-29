@@ -58,7 +58,7 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 			limit, timeout = l, buildTimeout
 		}
 		tail := &lineTail{max: 200}
-		code, err := dockercli.StreamEnv(ctx, timeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
+		code, err := dockercli.Stream(ctx, timeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
 		if err != nil {
 			msg := "docker " + verb + ": " + err.Error()
 			if verb == "build" {

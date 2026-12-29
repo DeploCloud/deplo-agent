@@ -13,7 +13,7 @@ import (
 	"github.com/DeploCloud/deplo-agent/internal/hostinfo"
 )
 
-// SetAgentDir tells the service where the agent's own data lives (the installer's $AGENT_DATA, i.e.
+// SetAgentDir tells the service where the agent's own data lives: the installer's $AGENT_DATA.
 func (s *Service) SetAgentDir(dir string) { s.agentDir = dir }
 
 // HostInfo answers what this host IS - see the proto.

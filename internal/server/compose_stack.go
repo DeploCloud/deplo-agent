@@ -62,7 +62,7 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, standIn b
 	e.log("command", upLog)
 	tail := &lineTail{max: 50}
 	forks := teamForks(req)
-	code, err := dockercli.StreamEnv(ctx, 15*time.Minute, func(l string) { tail.add(l); e.log("info", l) },
+	code, err := dockercli.Stream(ctx, 15*time.Minute, func(l string) { tail.add(l); e.log("info", l) },
 		dockerConfigEnv(req), composeArgs...)
 	if err != nil {
 		e.result(false, "compose up: "+err.Error(), "")

@@ -336,7 +336,7 @@ func (s *Service) streamBuild(ctx context.Context, req *pb.DeployRequest, args [
 	limit, release := capBuildSteps()
 	defer release()
 	tail := &lineTail{max: 200}
-	code, err := dockercli.StreamEnv(ctx, buildTimeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
+	code, err := dockercli.Stream(ctx, buildTimeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
 	if err != nil {
 		e.result(false, buildRunError("docker build", err), "")
 		return false

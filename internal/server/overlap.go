@@ -89,7 +89,7 @@ func (s *Service) startStandIn(ctx context.Context, req *pb.DeployRequest, live 
 		// The stand-in never runs a late service: the live stack's own serves, or starts once it is ready.
 		args := withoutLate(append(base, "up", "-d", "--remove-orphans"),
 			lateServices(req.GetStandInComposeYaml(), req.GetStartAfterReady()))
-		code, err := dockercli.StreamEnv(ctx, 15*time.Minute, func(l string) { e.log("info", l) },
+		code, err := dockercli.Stream(ctx, 15*time.Minute, func(l string) { e.log("info", l) },
 			dockerConfigEnv(req), args...)
 		return err == nil && code == 0
 	}()

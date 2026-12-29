@@ -36,7 +36,7 @@ func ClassicImageStore(ctx context.Context) bool {
 
 const containerdStore = "io.containerd.snapshotter.v1"
 
-// ImageExportOptsSupported reports whether `docker build --output type=image,…` is available on this host - i.e.
+// ImageExportOptsSupported reports whether `docker build --output type=image` works here: buildx on containerd's store.
 func ImageExportOptsSupported(ctx context.Context) bool {
 	imageExportMu.Lock()
 	defer imageExportMu.Unlock()

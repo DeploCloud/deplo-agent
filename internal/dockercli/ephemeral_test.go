@@ -31,7 +31,7 @@ func TestEphemeralTagsOnlyRunRmAndExec(t *testing.T) {
 func TestCancelledExecStopsTheMarkedProcess(t *testing.T) {
 	runs := map[string]func(*testing.T, context.Context){
 		"Stream": func(t *testing.T, ctx context.Context) {
-			if _, err := Stream(ctx, time.Minute, func(string) {}, "", "exec", "db", "sleep"); err == nil {
+			if _, err := Stream(ctx, time.Minute, func(string) {}, nil, "exec", "db", "sleep"); err == nil {
 				t.Error("expected the cancel to surface")
 			}
 		},
