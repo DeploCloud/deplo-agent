@@ -70,7 +70,7 @@ It writes `gen/*.pb.go` HERE and `../deplo/lib/agent/gen/*.ts` THERE, where the 
 Needs `protoc`, `protoc-gen-go` and `protoc-gen-go-grpc` on PATH, plus a sibling `../deplo` checkout
 that has run `bun install` (ts-proto comes from its `node_modules`; override with
 `DEPLO_REPO=/path/to/deplo`). Without the TS plugin the script fails before it writes anything. **Use
-the tool versions CI pins** (protoc 29.3, protoc-gen-go v1.36.3, protoc-gen-go-grpc v1.6.2): its
+the tool versions CI pins** (protoc 37.1, protoc-gen-go v1.36.12, protoc-gen-go-grpc v1.6.2): its
 `proto` job regenerates `gen/` with them and fails on any drift. Commit `gen/` here and
 `lib/agent/gen/` there, together.
 

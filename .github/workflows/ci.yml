@@ -171,8 +171,8 @@ jobs:
           bun-version: latest
       - name: The committed stubs are what proto/*.proto generates
         env:
-          PROTOC_VERSION: "29.3"
-          PROTOC_SHA256: 3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a
+          PROTOC_VERSION: "37.1"
+          PROTOC_SHA256: 46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP/proto"
@@ -180,10 +180,10 @@ jobs:
           curl -fsSL -o "$t/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
           echo "$PROTOC_SHA256  $t/protoc.zip" | sha256sum -c -
           unzip -q "$t/protoc.zip" -d "$t/protoc"
-          GOBIN="$t/bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.3
+          GOBIN="$t/bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
           GOBIN="$t/bin" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
           # The TS side needs ts-proto where a control-plane checkout keeps it; only the Go side is checked here.
-          (cd "$t/deplo" && echo '{}' > package.json && bun add ts-proto@2.23.13 > /dev/null)
+          (cd "$t/deplo" && echo '{}' > package.json && bun add ts-proto@2.25.14 > /dev/null)
           PATH="$t/protoc/bin:$t/bin:$PATH" DEPLO_REPO="$t/deplo" bash proto/generate.sh
           # -N: a stub of a new proto file that was never committed shows up as drift too.
           git add -N gen/
@@ -208,4 +208,4 @@ jobs:
       # the pin above. The advisory database is fetched at run time, so an older
       # binary still reports today's CVEs.
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
