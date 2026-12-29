@@ -174,24 +174,14 @@ func goneBuiltImage(ctx context.Context, composeYaml string) (string, error) {
 	return "", nil
 }
 
-func restoreConfig(
-	slug string,
-	p *pb.ProjectDescriptor,
-	snap projectSnapshot,
-	proven bool,
-	untrusted bool,
-) *pb.RerouteRequest {
+// restoreConfig is the stack to bring back up: a proven archive's own, else what the panel sent, else the archive's
+// unless it is untrusted.
+func restoreConfig(slug string, p *pb.ProjectDescriptor, snap projectSnapshot, proven, untrusted bool) *pb.RerouteRequest {
 	pick := func(fromArchive, fromControlPlane string) string {
-		if proven && fromArchive != "" {
+		if proven && fromArchive != "" || fromControlPlane == "" && !untrusted {
 			return fromArchive
 		}
-		if fromControlPlane != "" {
-			return fromControlPlane
-		}
-		if untrusted {
-			return ""
-		}
-		return fromArchive
+		return fromControlPlane
 	}
 	compose := retargetStackNetwork(pick(snap.compose, p.GetComposeYaml()), p.GetNetwork())
 
@@ -268,26 +258,38 @@ func (b *budgetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeNames []string, r io.Reader, e *rsEmitter) (projectSnapshot, error) {
-	snap := projectSnapshot{env: map[string]string{}}
+// projectUnpacker puts a project archive back entry by entry. Each volume and folder is wiped at its first entry: one
+// the backup does not hold has its only copy here.
+type projectUnpacker struct {
+	e       *rsEmitter
+	volumes *volumeStreams
+	wiped   map[string]bool // volumes
 
+	filesRoot  string
+	filesWiped bool
+	srcDir     string
+	srcWiped   []string
+
+	drops tarDrops
+	snap  projectSnapshot
+}
+
+func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeNames []string, r io.Reader, e *rsEmitter) (projectSnapshot, error) {
+	u := &projectUnpacker{
+		e: e, wiped: map[string]bool{}, filesRoot: s.filesRoot(slug), srcDir: s.srcDir(slug),
+		snap: projectSnapshot{env: map[string]string{}},
+	}
 	for _, vol := range volumeNames {
 		if vol == "" {
 			continue
 		}
 		if err := validateVolumeName(vol); err != nil {
-			return snap, err
+			return u.snap, err
 		}
 	}
+	u.volumes = newVolumeStreams(ctx, volumeNames)
+	defer u.volumes.closeAll()
 
-	filesRoot, filesWiped := s.filesRoot(slug), false
-	srcDir, srcWiped := s.srcDir(slug), []string{}
-
-	vstreams := newVolumeStreams(ctx, volumeNames)
-	defer vstreams.closeAll()
-
-	wiped := map[string]bool{}
-	var drops tarDrops
 	tr := tar.NewReader(r)
 	for {
 		hdr, err := tr.Next()
@@ -295,139 +297,161 @@ func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeN
 			break
 		}
 		if err != nil {
-			return snap, fmt.Errorf("read archive: %w", err)
+			return u.snap, fmt.Errorf("read archive: %w", err)
 		}
-		name := filepath.ToSlash(hdr.Name)
-		switch {
-		case strings.HasPrefix(name, "volumes/"):
-			rest := strings.TrimPrefix(name, "volumes/")
-			vol, inner, ok := strings.Cut(rest, "/")
-			if !ok || inner == "" && hdr.Typeflag != tar.TypeDir {
-				continue
-			}
-			w, ok := vstreams.writerFor(vol)
-			if !ok {
-				continue
-			}
-			if hasDotDot(inner) {
-				return snap, fmt.Errorf("archive volume entry %q contains a path traversal", inner)
-			}
-			// Only what the backup holds: a volume the App got since has its only copy here.
-			if !wiped[vol] {
-				e.log("info", "Wiping volume "+vol)
-				if err := wipeVolume(ctx, vol); err != nil {
-					return snap, fmt.Errorf("wipe volume %q: %w", vol, err)
-				}
-				wiped[vol] = true
-			}
-			switch hdr.Typeflag {
-			case tar.TypeReg, tar.TypeDir:
-			case tar.TypeSymlink, tar.TypeLink:
-				if !linkStaysInside(inner, hdr.Linkname, hdr.Typeflag == tar.TypeLink) {
-					drops.add(inner, true)
-					continue
-				}
-			default:
-				drops.add(inner, false)
-				continue
-			}
-			// The volume's own folder keeps the owner its App writes with.
-			if hdr.Name = inner; inner == "" {
-				hdr.Name = "./"
-			}
-			if err := w.WriteHeader(hdr); err != nil {
-				return snap, fmt.Errorf("write volume entry: %w", err)
-			}
-			if hdr.Typeflag == tar.TypeReg {
-				if _, err := io.Copy(w, tr); err != nil {
-					return snap, fmt.Errorf("write volume data: %w", err)
-				}
-			}
-		case strings.HasPrefix(name, "files/"):
-			rel := strings.TrimPrefix(name, "files/")
-			// Like a volume: files this backup does not hold have their only copy here.
-			if !filesWiped {
-				if err := os.RemoveAll(filesRoot); err != nil {
-					return snap, fmt.Errorf("wipe files dir: %w", err)
-				}
-				filesWiped = true
-			}
-			if link := hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink; link && !linkStaysInside(rel, hdr.Linkname, hdr.Typeflag == tar.TypeLink) {
-				drops.add(rel, true)
-				continue
-			}
-			if err := extractToDir(filesRoot, rel, hdr, tr); err != nil {
-				return snap, fmt.Errorf("extract files: %w", err)
-			}
-		case strings.HasPrefix(name, "src/"):
-			rel := path.Clean(strings.TrimPrefix(name, "src/"))
-			if hasDotDot(rel) || path.IsAbs(rel) {
-				return snap, fmt.Errorf("archive folder entry %q contains a path traversal", name)
-			}
-			// Each archived folder opens with its own entry, so an entry in none of those before is the next one.
-			if !insideAny(srcWiped, rel) {
-				e.log("info", "Wiping the app's folder ./"+rel)
-				if err := wipeSourceFolder(srcDir, rel); err != nil {
-					return snap, fmt.Errorf("wipe the app's folder %q: %w", rel, err)
-				}
-				srcWiped = append(srcWiped, rel)
-				snap.sourceFolders = true
-			}
-			if link := hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink; link && !linkStaysInside(rel, hdr.Linkname, hdr.Typeflag == tar.TypeLink) {
-				drops.add(rel, true)
-				continue
-			}
-			if err := extractToDir(srcDir, rel, hdr, tr); err != nil {
-				return snap, fmt.Errorf("extract the app's folder: %w", err)
-			}
-		case name == "snapshot/compose.yml":
-			b, err := readSnapshotEntry(tr, name)
-			if err != nil {
-				return snap, err
-			}
-			snap.compose = string(b)
-		case name == "snapshot/env.json":
-			b, err := readSnapshotEntry(tr, name)
-			if err != nil {
-				return snap, err
-			}
-			if err := json.Unmarshal(b, &snap.env); err != nil {
-				return snap, fmt.Errorf("read the backed-up variables: %w", err)
-			}
-		// An archive from before env.json: its values lost their line breaks when they were written.
-		case name == "snapshot/env":
-			b, err := readSnapshotEntry(tr, name)
-			if err != nil {
-				return snap, err
-			}
-			snap.env = parseEnvFile(string(b))
-		case strings.HasPrefix(name, "snapshot/mounts/"):
-			b, err := readSnapshotEntry(tr, name)
-			if err != nil {
-				return snap, err
-			}
-			snap.mounts = append(snap.mounts, &pb.MountFile{
-				Path:    strings.TrimPrefix(name, "snapshot/mounts/"),
-				Content: string(b),
-			})
+		if err := u.entry(ctx, hdr, tr); err != nil {
+			return u.snap, err
 		}
 	}
 
-	if err := vstreams.finish(e); err != nil {
-		return snap, err
+	if err := u.volumes.finish(e); err != nil {
+		return u.snap, err
 	}
 	for _, vol := range volumeNames {
-		if vol != "" && !wiped[vol] {
+		if vol != "" && !u.wiped[vol] {
 			e.log("info", "Left volume "+vol+" as it is: this backup does not hold it")
 		}
 	}
-	if left, _ := os.ReadDir(filesRoot); !filesWiped && len(left) > 0 {
+	if left, _ := os.ReadDir(u.filesRoot); !u.filesWiped && len(left) > 0 {
 		e.log("info", "Left the app's files as they are: this backup does not hold them")
 	}
-	if n := drops.links + drops.special; n > 0 {
-		e.log("warn", fmt.Sprintf("Left out %d links or special files that cannot be put back: %s", n, strings.Join(drops.names, ", ")))
+	if n := u.drops.links + u.drops.special; n > 0 {
+		e.log("warn", fmt.Sprintf("Left out %d links or special files that cannot be put back: %s", n, strings.Join(u.drops.names, ", ")))
 	}
-	return snap, nil
+	return u.snap, nil
+}
+
+func (u *projectUnpacker) entry(ctx context.Context, hdr *tar.Header, r io.Reader) error {
+	kind, rest, ok := strings.Cut(filepath.ToSlash(hdr.Name), "/")
+	if !ok {
+		return nil
+	}
+	switch kind {
+	case "volumes":
+		return u.volumeEntry(ctx, rest, hdr, r)
+	case "files":
+		return u.filesEntry(rest, hdr, r)
+	case "src":
+		return u.sourceEntry(rest, hdr, r)
+	case "snapshot":
+		return u.snapshotEntry(rest, r)
+	}
+	return nil
+}
+
+func (u *projectUnpacker) volumeEntry(ctx context.Context, name string, hdr *tar.Header, r io.Reader) error {
+	vol, inner, ok := strings.Cut(name, "/")
+	if !ok || inner == "" && hdr.Typeflag != tar.TypeDir {
+		return nil
+	}
+	w, ok := u.volumes.writerFor(vol)
+	if !ok {
+		return nil
+	}
+	if hasDotDot(inner) {
+		return fmt.Errorf("archive volume entry %q contains a path traversal", inner)
+	}
+	if !u.wiped[vol] {
+		u.e.log("info", "Wiping volume "+vol)
+		if err := wipeVolume(ctx, vol); err != nil {
+			return fmt.Errorf("wipe volume %q: %w", vol, err)
+		}
+		u.wiped[vol] = true
+	}
+	switch hdr.Typeflag {
+	case tar.TypeReg, tar.TypeDir, tar.TypeSymlink, tar.TypeLink:
+		if u.dropsLink(inner, hdr) {
+			return nil
+		}
+	default:
+		u.drops.add(inner, false)
+		return nil
+	}
+	// The volume's own folder keeps the owner its App writes with.
+	hdr.Name = cmp.Or(inner, "./")
+	if err := w.WriteHeader(hdr); err != nil {
+		return fmt.Errorf("write volume entry: %w", err)
+	}
+	if hdr.Typeflag == tar.TypeReg {
+		if _, err := io.Copy(w, r); err != nil {
+			return fmt.Errorf("write volume data: %w", err)
+		}
+	}
+	return nil
+}
+
+// dropsLink leaves out, and counts, a link that points outside what is restored.
+func (u *projectUnpacker) dropsLink(name string, hdr *tar.Header) bool {
+	hard := hdr.Typeflag == tar.TypeLink
+	if !hard && hdr.Typeflag != tar.TypeSymlink || linkStaysInside(name, hdr.Linkname, hard) {
+		return false
+	}
+	u.drops.add(name, true)
+	return true
+}
+
+func (u *projectUnpacker) filesEntry(rel string, hdr *tar.Header, r io.Reader) error {
+	if !u.filesWiped {
+		if err := os.RemoveAll(u.filesRoot); err != nil {
+			return fmt.Errorf("wipe files dir: %w", err)
+		}
+		u.filesWiped = true
+	}
+	if u.dropsLink(rel, hdr) {
+		return nil
+	}
+	if err := extractToDir(u.filesRoot, rel, hdr, r); err != nil {
+		return fmt.Errorf("extract files: %w", err)
+	}
+	return nil
+}
+
+func (u *projectUnpacker) sourceEntry(name string, hdr *tar.Header, r io.Reader) error {
+	rel := path.Clean(name)
+	if hasDotDot(rel) || path.IsAbs(rel) {
+		return fmt.Errorf("archive folder entry %q contains a path traversal", "src/"+name)
+	}
+	// Each archived folder opens with its own entry, so an entry in none of those before is the next one.
+	if !insideAny(u.srcWiped, rel) {
+		u.e.log("info", "Wiping the app's folder ./"+rel)
+		if err := wipeSourceFolder(u.srcDir, rel); err != nil {
+			return fmt.Errorf("wipe the app's folder %q: %w", rel, err)
+		}
+		u.srcWiped = append(u.srcWiped, rel)
+		u.snap.sourceFolders = true
+	}
+	if u.dropsLink(rel, hdr) {
+		return nil
+	}
+	if err := extractToDir(u.srcDir, rel, hdr, r); err != nil {
+		return fmt.Errorf("extract the app's folder: %w", err)
+	}
+	return nil
+}
+
+func (u *projectUnpacker) snapshotEntry(name string, r io.Reader) error {
+	mount, isMount := strings.CutPrefix(name, "mounts/")
+	if !isMount && name != "compose.yml" && name != "env.json" && name != "env" {
+		return nil
+	}
+	b, err := readSnapshotEntry(r, "snapshot/"+name)
+	if err != nil {
+		return err
+	}
+	switch {
+	case isMount:
+		u.snap.mounts = append(u.snap.mounts, &pb.MountFile{Path: mount, Content: string(b)})
+	case name == "compose.yml":
+		u.snap.compose = string(b)
+	case name == "env.json":
+		if err := json.Unmarshal(b, &u.snap.env); err != nil {
+			return fmt.Errorf("read the backed-up variables: %w", err)
+		}
+	// An archive from before env.json: its values lost their line breaks when they were written.
+	case name == "env":
+		u.snap.env = parseEnvFile(string(b))
+	}
+	return nil
 }
 
 func retargetStackNetwork(composeYaml, network string) string {
@@ -445,8 +469,7 @@ func retargetStackNetwork(composeYaml, network string) string {
 		if !inNetworks || !strings.HasPrefix(trimmed, "name:") {
 			continue
 		}
-		value := strings.TrimSpace(strings.TrimPrefix(trimmed, "name:"))
-		value = strings.Trim(value, `"'`)
+		value := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "name:")), `"'`)
 		if !dockercli.IsTenantNetwork(value) || value == network {
 			continue
 		}

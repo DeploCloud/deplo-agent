@@ -62,7 +62,8 @@ func (s *Service) backupProject(ctx context.Context, p *pb.ProjectDescriptor, de
 	e.done(dest.key, written)
 }
 
-// archiveHere says the archive is written on this server's disk too.
+// writeProjectArchive writes the App's stack, volumes and files; archiveHere says the archive lands on this server's
+// disk too.
 func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescriptor, tw *tar.Writer, e *bkEmitter, archiveHere bool) error {
 	// First in the archive: a restore reads the stack before it touches any data.
 	if err := writeSnapshot(p, tw, e); err != nil {
@@ -197,16 +198,21 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 	}
 
 	if p.GetIncludeFiles() {
-		root := s.filesRoot(p.GetSlug())
-		if st, err := os.Stat(root); err == nil && st.IsDir() {
-			e.log("info", "Archiving project files")
-			if err := addDirToTar(tw, root, "files"); err != nil {
-				return fmt.Errorf("archive files: %w", err)
-			}
+		return s.archiveFiles(p, tw, e)
+	}
+	return nil
+}
+
+func (s *Service) archiveFiles(p *pb.ProjectDescriptor, tw *tar.Writer, e *bkEmitter) error {
+	root := s.filesRoot(p.GetSlug())
+	if st, err := os.Stat(root); err == nil && st.IsDir() {
+		e.log("info", "Archiving project files")
+		if err := addDirToTar(tw, root, "files"); err != nil {
+			return fmt.Errorf("archive files: %w", err)
 		}
-		if err := s.archiveSourceFolders(p, tw, e); err != nil {
-			return fmt.Errorf("archive the app's ./ folders: %w", err)
-		}
+	}
+	if err := s.archiveSourceFolders(p, tw, e); err != nil {
+		return fmt.Errorf("archive the app's ./ folders: %w", err)
 	}
 	return nil
 }
@@ -274,8 +280,13 @@ func (s *Service) archiveVolume(ctx context.Context, argv []string, vol string, 
 		pw.CloseWithError(err)
 		done <- err
 	}()
+	giveUp := func(err error) error {
+		_ = pr.CloseWithError(err)
+		stop()
+		<-done
+		return err
+	}
 	tr := tar.NewReader(pr)
-	prefix := "volumes/" + vol
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -284,29 +295,19 @@ func (s *Service) archiveVolume(ctx context.Context, argv []string, vol string, 
 			return <-done
 		}
 		if err != nil {
-			_ = pr.CloseWithError(err)
-			stop()
-			<-done
-			return err
+			return giveUp(err)
 		}
-		name := strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
-		hdr.Name = prefix + "/" + name
+		hdr.Name = "volumes/" + vol + "/" + strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
 		if hdr.Typeflag == tar.TypeDir {
 			hdr.Name = strings.TrimRight(hdr.Name, "/") + "/"
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
-			_ = pr.CloseWithError(err)
-			stop()
-			<-done
-			return err
+			return giveUp(err)
 		}
 		if hdr.Typeflag == tar.TypeReg {
 			e.volumeFiles++
 			if _, err := io.Copy(tw, tr); err != nil {
-				_ = pr.CloseWithError(err)
-				stop()
-				<-done
-				return err
+				return giveUp(err)
 			}
 		}
 	}
