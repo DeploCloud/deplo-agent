@@ -1,11 +1,11 @@
 module github.com/DeploCloud/deplo-agent
 
-go 1.26.12
+go 1.27.5
 
 require (
 	filippo.io/age v1.4.0
-	github.com/chromedp/cdproto v0.162.4
-	github.com/chromedp/chromedp v0.24.8
+	github.com/chromedp/cdproto v0.162.7
+	github.com/chromedp/chromedp v0.25.0
 	github.com/coder/websocket v1.8.17
 	github.com/creack/pty v1.1.24
 	github.com/minio/minio-go/v7 v7.4.1
@@ -33,6 +33,6 @@ require (
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261221170044-6871568f69e5 // indirect
 	gopkg.in/ini.v1 v1.68.0 // indirect
 )
