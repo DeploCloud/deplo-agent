@@ -168,6 +168,8 @@ func (s *Service) bringUpTraefik(ctx context.Context, path string, restartOnly b
 		proxyFirst(ctx, traefikContainer)
 		return nil
 	}
+	// What a cut recreate left stopped would keep the next one from starting every service.
+	_, _ = dockercli.Run(ctx, 60*time.Second, "compose", "-f", path, "rm", "-f")
 	args := []string{"compose", "-f", path, "up", "-d", "--remove-orphans", "--timeout", "3"}
 	// The old proxy refuses every new visitor while it drains: 3 s, not Docker's 10.
 	if !sidecarsOnly(path+".bak", path) {
@@ -178,7 +180,7 @@ func (s *Service) bringUpTraefik(ctx context.Context, path string, restartOnly b
 		return fmt.Errorf("could not apply the Traefik configuration: %v", err)
 	}
 	if res.Code != 0 {
-		return fmt.Errorf("could not apply the Traefik configuration: %s", firstLine(res.Stderr))
+		return fmt.Errorf("could not apply the Traefik configuration: %s", lastLine(res.Stderr))
 	}
 	// The new proxy comes level with the agent on the CPU at once (c43: 3.6 s to its routes on one core).
 	proxyFirst(ctx, traefikContainer)
