@@ -2,13 +2,14 @@ package server
 
 import (
 	"context"
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 func cacheRec(size string, age time.Duration, now time.Time) buildCacheRecord {
@@ -272,6 +273,7 @@ func TestDockerCleanup_buildCacheCeiling_failureReachesTheRun(t *testing.T) {
 		t.Error("the age prune's total must survive the ceiling's failure")
 	}
 }
+
 func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 	h := newFixture(t)
 	h.install(t)

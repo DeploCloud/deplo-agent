@@ -1,11 +1,10 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/room"
 	"log"
 	"os"
 	"path/filepath"
@@ -13,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/room"
 )
 
 type buildCacheRecord struct {
@@ -24,15 +26,12 @@ type buildCacheRecord struct {
 }
 
 func readBuildCacheRecords(ctx context.Context) ([]buildCacheRecord, error) {
-	res, err := dockerQuery(ctx, cleanupQueryTimeout, "system", "df", "-v", "--format", "{{json .BuildCache}}")
+	out, err := queryStdout(ctx, "system df -v", "system", "df", "-v", "--format", "{{json .BuildCache}}")
 	if err != nil {
 		return nil, err
 	}
-	if res.Code != 0 {
-		return nil, errors.New(dockerErr("system df -v", res))
-	}
 	var records []buildCacheRecord
-	if out := strings.TrimSpace(res.Stdout); out != "" && out != "null" {
+	if out = strings.TrimSpace(out); out != "" && out != "null" {
 		if err := json.Unmarshal([]byte(out), &records); err != nil {
 			return nil, errors.New("read the build cache: " + err.Error())
 		}
@@ -82,6 +81,7 @@ func isStaleBuildDir(name string) bool {
 	}
 	return false
 }
+
 func sweepStaleBuildDirs(p cleanupParams, r *pb.CleanupScopeResult) {
 	if p.buildTmpDir == "" {
 		return
@@ -107,47 +107,32 @@ func sweepStaleBuildDirs(p cleanupParams, r *pb.CleanupScopeResult) {
 				continue
 			}
 		}
-		r.ReclaimedBytes += size
-		addItem(r, name)
-		r.ItemsRemoved++
+		addItem(r, name, size)
 	}
 }
+
 func pruneBuildCache(ctx context.Context, p cleanupParams) *pb.CleanupScopeResult {
 	r := &pb.CleanupScopeResult{Scope: pb.CleanupScope_CLEANUP_SCOPE_BUILD_CACHE}
 
 	var estimate int64
-	enumFailure := func() string {
-		records, err := readBuildCacheRecords(ctx)
-		if err != nil {
-			return err.Error()
+	records, listErr := readBuildCacheRecords(ctx)
+	for _, rec := range records {
+		if rec.InUse == "true" || !olderThan(cmp.Or(rec.LastUsedAt, rec.CreatedAt), p.cutoff) {
+			continue
 		}
-		for _, rec := range records {
-			if rec.InUse == "true" {
-				continue
-			}
-			at := rec.LastUsedAt
-			if at == "" {
-				at = rec.CreatedAt
-			}
-			if !olderThan(at, p.cutoff) {
-				continue
-			}
-			estimate += parseHumanSize(rec.Size)
-			addItem(r, rec.ID)
-			r.ItemsRemoved++
-		}
-		return ""
-	}()
+		estimate += parseHumanSize(rec.Size)
+		addItem(r, rec.ID, 0)
+	}
 
 	if p.dryRun {
-		if enumFailure != "" {
-			r.Error = enumFailure
+		if listErr != nil {
+			r.Error = listErr.Error()
 		}
 		r.ReclaimedBytes = estimate
 		return r
 	}
-	if enumFailure != "" {
-		log.Printf("deplo-agent: build-cache enumeration failed (%s); pruning anyway", enumFailure)
+	if listErr != nil {
+		log.Printf("deplo-agent: build-cache enumeration failed (%s); pruning anyway", listErr)
 	}
 
 	args := []string{"builder", "prune", "--force"}
@@ -166,25 +151,17 @@ func pruneBuildCache(ctx context.Context, p cleanupParams) *pb.CleanupScopeResul
 		return failedScope(r, dockerErr("builder prune", pres))
 	}
 	total, totalKnown := parsePrunedTotal(pres.Stdout)
+	if !totalKnown {
+		total = estimate
+	}
 	if totalKnown && total == 0 {
-		r.ReclaimedBytes = 0
-		r.ItemsRemoved = 0
-		r.Items = nil
-		enforceBuildCacheCeiling(ctx, p, r)
-		return r
-	}
-	if totalKnown {
-		r.ReclaimedBytes = total
-	} else {
-		r.ReclaimedBytes = estimate
-	}
-	if r.ItemsRemoved == 0 {
-		ids := prunedCacheRecordIDs(pres.Stdout)
-		for _, id := range ids {
-			addItem(r, id)
+		r.ItemsRemoved, r.Items = 0, nil
+	} else if r.ItemsRemoved == 0 {
+		for _, id := range prunedCacheRecordIDs(pres.Stdout) {
+			addItem(r, id, 0)
 		}
-		r.ItemsRemoved = int32(len(ids))
 	}
+	r.ReclaimedBytes = total
 	enforceBuildCacheCeiling(ctx, p, r)
 	return r
 }
@@ -227,8 +204,7 @@ func enforceBuildCacheCeiling(ctx context.Context, p cleanupParams, r *pb.Cleanu
 	}
 	r.ReclaimedBytes += freed
 	for _, id := range prunedCacheRecordIDs(res.Stdout) {
-		addItem(r, id)
-		r.ItemsRemoved++
+		addItem(r, id, 0)
 	}
 }
 
@@ -244,11 +220,7 @@ func ceilingEvictionAge(records []buildCacheRecord, ceiling int64, now time.Time
 	for _, rec := range records {
 		size := parseHumanSize(rec.Size)
 		total += size
-		at := rec.LastUsedAt
-		if at == "" {
-			at = rec.CreatedAt
-		}
-		t, ok := parseDockerTime(at)
+		t, ok := parseDockerTime(cmp.Or(rec.LastUsedAt, rec.CreatedAt))
 		if !ok {
 			continue
 		}

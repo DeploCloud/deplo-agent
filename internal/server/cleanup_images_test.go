@@ -3,13 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"slices"
 	"strings"
 	"testing"
 	"text/template"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 // The dangling-images scope prunes untagged layers.
@@ -142,6 +143,7 @@ func TestDockerCleanup_unusedAppImages_forgedSlugCannotEvict(t *testing.T) {
 		t.Fatalf("argv = %q, want none - a foreign image evicted the app's own generation", got)
 	}
 }
+
 func TestRepoOf(t *testing.T) {
 	for ref, want := range map[string]string{
 		"deplo/shop:dpl_abc123":            "deplo/shop",

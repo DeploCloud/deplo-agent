@@ -3,13 +3,14 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
+	"strings"
+	"time"
+
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"log"
-	"strings"
-	"time"
 )
 
 const (
@@ -30,10 +31,24 @@ const (
 var removeObject = func(ctx context.Context, args ...string) (dockercli.Result, error) {
 	return dockercli.Run(ctx, cleanupTimeout, args...)
 }
+
 var dockerQuery = func(ctx context.Context, timeout time.Duration, args ...string) (dockercli.Result, error) {
 	return dockercli.Run(ctx, timeout, args...)
 }
+
 var dockerAvailable = dockercli.Available
+
+// queryStdout is what a docker query printed; an exit code other than 0 is an error, named after what.
+func queryStdout(ctx context.Context, what string, args ...string) (string, error) {
+	res, err := dockerQuery(ctx, cleanupQueryTimeout, args...)
+	if err != nil {
+		return "", err
+	}
+	if res.Code != 0 {
+		return "", errors.New(dockerErr(what, res))
+	}
+	return res.Stdout, nil
+}
 
 type cleanupParams struct {
 	dryRun           bool
@@ -69,8 +84,8 @@ func (s *Service) DockerCleanup(ctx context.Context, req *pb.DockerCleanupReques
 
 	params := cleanupParams{
 		dryRun:           req.GetDryRun(),
-		minAgeHours:      int(req.GetMinAgeHours()),
-		keepImagesPerApp: int(req.GetKeepImagesPerApp()),
+		minAgeHours:      max(int(req.GetMinAgeHours()), 0),
+		keepImagesPerApp: max(int(req.GetKeepImagesPerApp()), 1),
 		dataDir:          s.dataDir,
 		stackDir:         s.stackDir,
 		buildTmpDir:      s.buildTmpDir,
@@ -88,19 +103,10 @@ func (s *Service) DockerCleanup(ctx context.Context, req *pb.DockerCleanupReques
 			params.liveNetworks[n] = true
 		}
 	}
-	if params.minAgeHours < 0 {
-		params.minAgeHours = 0
-	}
-	if params.keepImagesPerApp < 1 {
-		params.keepImagesPerApp = 1
-	}
 	if raw := req.GetKeepPerSlug(); len(raw) > 0 {
 		params.keepPerSlug = make(map[string]int, len(raw))
 		for slug, n := range raw {
-			if n < 1 {
-				n = 1
-			}
-			params.keepPerSlug[slug] = int(n)
+			params.keepPerSlug[slug] = int(max(n, 1))
 		}
 	}
 	if params.minAgeHours > 0 {
@@ -112,12 +118,15 @@ func (s *Service) DockerCleanup(ctx context.Context, req *pb.DockerCleanupReques
 	var idx *containerIndex
 	var idxErr error
 	var idxBuilt bool
-	requireIndex := func() (*containerIndex, error) {
+	withIndex := func(scope pb.CleanupScope, clean func(context.Context, cleanupParams, *containerIndex) *pb.CleanupScopeResult) *pb.CleanupScopeResult {
 		if !idxBuilt {
 			idx, idxErr = buildContainerIndex(ctx)
 			idxBuilt = true
 		}
-		return idx, idxErr
+		if idxErr != nil {
+			return skippedScope(scope, idxErr)
+		}
+		return clean(ctx, params, idx)
 	}
 
 	resp := &pb.DockerCleanupResponse{Ok: true}
@@ -133,44 +142,19 @@ func (s *Service) DockerCleanup(ctx context.Context, req *pb.DockerCleanupReques
 		case pb.CleanupScope_CLEANUP_SCOPE_BUILD_CACHE:
 			r = cleanBuildCache(ctx, params)
 		case pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES:
-			index, err := requireIndex()
-			if err != nil {
-				r = skippedScope(scope, err)
-			} else {
-				r = cleanDanglingImages(ctx, params, index)
-			}
+			r = withIndex(scope, cleanDanglingImages)
 		case pb.CleanupScope_CLEANUP_SCOPE_ORPHAN_BUILDKIT_CACHE:
-			index, err := requireIndex()
-			if err != nil {
-				r = skippedScope(scope, err)
-			} else {
-				r = cleanOrphanBuildkitCache(ctx, params, index)
-			}
+			r = withIndex(scope, cleanOrphanBuildkitCache)
 		case pb.CleanupScope_CLEANUP_SCOPE_UNUSED_APP_IMAGES:
-			index, err := requireIndex()
-			if err != nil {
-				r = skippedScope(scope, err)
-			} else {
-				r = cleanUnusedAppImages(ctx, params, index)
-			}
+			r = withIndex(scope, cleanUnusedAppImages)
 		case pb.CleanupScope_CLEANUP_SCOPE_LEFTOVER_APP_FILES:
 			r = cleanLeftoverAppFiles(params)
 		case pb.CleanupScope_CLEANUP_SCOPE_LEFTOVER_NETWORKS:
 			r = cleanLeftoverNetworks(ctx, params)
 		case pb.CleanupScope_CLEANUP_SCOPE_ORPHAN_VOLUMES:
-			index, err := requireIndex()
-			if err != nil {
-				r = skippedScope(scope, err)
-			} else {
-				r = cleanOrphanVolumes(ctx, params, index)
-			}
+			r = withIndex(scope, cleanOrphanVolumes)
 		case pb.CleanupScope_CLEANUP_SCOPE_UNUSED_PULLED_IMAGES:
-			index, err := requireIndex()
-			if err != nil {
-				r = skippedScope(scope, err)
-			} else {
-				r = cleanUnusedPulledImages(ctx, params, index)
-			}
+			r = withIndex(scope, cleanUnusedPulledImages)
 		default:
 			return nil, status.Errorf(codes.InvalidArgument,
 				"unknown cleanup scope %q (this agent only implements the allow-listed scopes)", scope.String())
@@ -178,12 +162,8 @@ func (s *Service) DockerCleanup(ctx context.Context, req *pb.DockerCleanupReques
 
 		resp.Results = append(resp.Results, r)
 		resp.ReclaimedBytes += r.GetReclaimedBytes()
-		if r.GetError() != "" || r.GetSkipped() {
+		if message := r.GetError(); message != "" {
 			resp.Ok = false
-			message := r.GetError()
-			if message == "" {
-				message = "scope was skipped"
-			}
 			if resp.Error != "" {
 				resp.Error += "; "
 			}
@@ -203,6 +183,7 @@ func (s *Service) DockerCleanup(ctx context.Context, req *pb.DockerCleanupReques
 		verb, items, len(resp.GetResults()), resp.GetReclaimedBytes())
 	return resp, nil
 }
+
 func skippedScope(scope pb.CleanupScope, err error) *pb.CleanupScopeResult {
 	return &pb.CleanupScopeResult{
 		Scope:   scope,
@@ -217,31 +198,25 @@ type containerIndex struct {
 }
 
 func buildContainerIndex(ctx context.Context) (*containerIndex, error) {
-	res, err := dockerQuery(ctx, cleanupQueryTimeout, "ps", "-aq")
+	out, err := queryStdout(ctx, "ps -aq", "ps", "-aq")
 	if err != nil {
 		return nil, err
 	}
-	if res.Code != 0 {
-		return nil, errors.New(dockerErr("ps -aq", res))
-	}
 
 	idx := &containerIndex{images: map[string]bool{}, volumes: map[string]bool{}}
-	ids := splitLines(res.Stdout)
+	ids := splitLines(out)
 	if len(ids) == 0 {
 		return idx, nil
 	}
 
 	args := append([]string{"inspect", "--format",
 		`{{.Image}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}},{{end}}{{end}}`}, ids...)
-	res, err = dockerQuery(ctx, cleanupQueryTimeout, args...)
+	out, err = queryStdout(ctx, "inspect", args...)
 	if err != nil {
 		return nil, err
 	}
-	if res.Code != 0 {
-		return nil, errors.New(dockerErr("inspect", res))
-	}
 
-	for _, line := range splitLines(res.Stdout) {
+	for _, line := range splitLines(out) {
 		image, vols, _ := strings.Cut(line, "|")
 		if image = strings.TrimSpace(image); image != "" {
 			idx.images[image] = true

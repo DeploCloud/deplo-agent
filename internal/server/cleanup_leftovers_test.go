@@ -2,12 +2,13 @@ package server
 
 import (
 	"context"
-	pb "github.com/DeploCloud/deplo-agent/gen"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
 func seedFilesDir(t *testing.T, stackDir, slug, name, body string) string {
@@ -25,6 +26,7 @@ func seedFilesDir(t *testing.T, stackDir, slug, name, body string) string {
 	}
 	return dir
 }
+
 func TestDockerCleanup_leftoverAppFiles_removesOnlyTheUnknown(t *testing.T) {
 	h := newFixture(t)
 	h.install(t)
