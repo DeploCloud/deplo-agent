@@ -69,7 +69,7 @@ func TestSanitizeSecretNames(t *testing.T) {
 func TestRailpackBuildArgs(t *testing.T) {
 	names := []string{"RAILPACK_NODE_VERSION", "RAILPACK_BUILD_CMD"}
 	args := railpackBuildArgs(
-		"ghcr.io/railwayapp/railpack-frontend:v0.43.0",
+		"ghcr.io/railwayapp/railpack-frontend:v0.46.2",
 		"/tmp/plan/railpack-plan.json", "/tmp/ctx", names,
 		[]string{"-t", "deplo/cwars:dpl_abc"}, false, "ns123", "hash456",
 	)
@@ -79,7 +79,7 @@ func TestRailpackBuildArgs(t *testing.T) {
 	}
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"build --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.43.0",
+		"build --build-arg BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v0.46.2",
 		"-f /tmp/plan/railpack-plan.json",
 		"--secret id=RAILPACK_NODE_VERSION,env=RAILPACK_NODE_VERSION",
 		"--secret id=RAILPACK_BUILD_CMD,env=RAILPACK_BUILD_CMD",
@@ -178,7 +178,7 @@ func TestBuildRailpackPrepareGetsTheTokenAndOnlyTheSetValues(t *testing.T) {
 			t.Errorf("the GitHub token reached the %s", what)
 		}
 	}
-	if !strings.Contains(string(dockerArgs), "--secret id=API_URL,env=API_URL") || !strings.Contains(string(dockerArgs), "railpack-frontend:v0.43.0") {
+	if !strings.Contains(string(dockerArgs), "--secret id=API_URL,env=API_URL") || !strings.Contains(string(dockerArgs), "railpack-frontend:v0.46.2") {
 		t.Errorf("build argv: %s", dockerArgs)
 	}
 }

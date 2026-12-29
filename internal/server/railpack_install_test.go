@@ -22,14 +22,14 @@ func TestRailpackDownloadURL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "https://github.com/railwayapp/railpack/releases/download/v0.43.0/railpack-v0.43.0-" + asset + ".tar.gz"; url != want {
+		if want := "https://github.com/railwayapp/railpack/releases/download/v0.46.2/railpack-v0.46.2-" + asset + ".tar.gz"; url != want {
 			t.Fatalf("%s: %s, want %s", arch, url, want)
 		}
 	}
 	if _, err := railpackAssetURL(railpackVersion, "linux", "386"); err == nil {
 		t.Fatal("an arch railpack does not publish must be refused")
 	}
-	if !strings.HasPrefix(railpackFrontend, "ghcr.io/railwayapp/railpack-frontend:v0.43.0@sha256:") {
+	if !strings.HasPrefix(railpackFrontend, "ghcr.io/railwayapp/railpack-frontend:v0.46.2@sha256:") {
 		t.Fatalf("frontend %s does not match the CLI", railpackFrontend)
 	}
 }
