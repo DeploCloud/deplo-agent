@@ -81,6 +81,11 @@ func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigReques
 		}, nil
 	}
 
+	// An update of the agent waits for this, and a restart that cuts it anyway is finished by FinishProxyApply.
+	defer s.working()()
+	marker := path + proxyApplying
+	defer func() { _ = os.Remove(marker) }()
+
 	if !req.GetRestartOnly() {
 		yaml := req.GetComposeYaml()
 		if strings.TrimSpace(yaml) == "" {
@@ -101,6 +106,7 @@ func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigReques
 		}
 		_ = os.Chmod(path+".bak", 0o600)
 	}
+	_ = os.WriteFile(marker, nil, 0o600)
 
 	if err := s.startProxy(ctx, path, req.GetRestartOnly()); err != nil {
 		if !req.GetRestartOnly() {
@@ -123,6 +129,26 @@ func (s *Service) TraefikConfig(ctx context.Context, req *pb.TraefikConfigReques
 	return &pb.TraefikConfigResponse{Ok: true, ComposeYaml: readFileOrEmpty(path)}, nil
 }
 
+// proxyApplying ends the name of the file that stands beside the proxy's config while it is being applied.
+const proxyApplying = ".applying"
+
+// FinishProxyApply brings the proxy up again when the agent, or the server, stopped while applying its config.
+func (s *Service) FinishProxyApply(ctx context.Context) {
+	path := s.traefikCompose()
+	if path == "" {
+		return
+	}
+	marker := path + proxyApplying
+	if _, err := os.Stat(marker); err != nil {
+		return
+	}
+	if err := s.startProxy(ctx, path, false); err != nil {
+		fmt.Fprintf(os.Stderr, "deplo-agent: the proxy's interrupted change could not be finished: %v\n", err)
+		return
+	}
+	_ = os.Remove(marker)
+}
+
 func (s *Service) applyTraefik(ctx context.Context, path string, restartOnly bool) error {
 	if s.traefikApply != nil {
 		return s.traefikApply(ctx, path, restartOnly)
@@ -142,6 +168,8 @@ func (s *Service) bringUpTraefik(ctx context.Context, path string, restartOnly b
 		proxyFirst(ctx, traefikContainer)
 		return nil
 	}
+	// What a cut recreate left stopped would keep the next one from starting every service.
+	_, _ = dockercli.Run(ctx, 60*time.Second, "compose", "-f", path, "rm", "-f")
 	args := []string{"compose", "-f", path, "up", "-d", "--remove-orphans", "--timeout", "3"}
 	// The old proxy refuses every new visitor while it drains: 3 s, not Docker's 10.
 	if !sidecarsOnly(path+".bak", path) {
@@ -152,7 +180,7 @@ func (s *Service) bringUpTraefik(ctx context.Context, path string, restartOnly b
 		return fmt.Errorf("could not apply the Traefik configuration: %v", err)
 	}
 	if res.Code != 0 {
-		return fmt.Errorf("could not apply the Traefik configuration: %s", firstLine(res.Stderr))
+		return fmt.Errorf("could not apply the Traefik configuration: %s", lastLine(res.Stderr))
 	}
 	// The new proxy comes level with the agent on the CPU at once (c43: 3.6 s to its routes on one core).
 	proxyFirst(ctx, traefikContainer)

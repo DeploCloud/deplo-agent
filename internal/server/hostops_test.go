@@ -175,6 +175,39 @@ func TestTraefikConfigWritesAndKeepsABackup(t *testing.T) {
 }
 
 // The config can carry the private key of a TLS certificate the operator pasted in, and the .bak is a copy of the same secret.
+func TestTraefikConfigCutHalfwayIsFinishedAtTheNextStart(t *testing.T) {
+	svc, path := serviceWithTraefik(t, "services: {}\n")
+	applied := 0
+	svc.traefikApply = func(context.Context, string, bool) error {
+		applied++
+		if svc.busy() == nil {
+			t.Error("the agent may update itself while the proxy is being changed")
+		}
+		if _, err := os.Stat(path + proxyApplying); err != nil {
+			t.Errorf("nothing says the change is under way: %v", err)
+		}
+		return nil
+	}
+	if _, err := svc.TraefikConfig(context.Background(), &pb.TraefikConfigRequest{ComposeYaml: "services:\n  traefik: {}\n"}); err != nil {
+		t.Fatal(err)
+	}
+	svc.traefikApply = func(context.Context, string, bool) error { applied++; return nil }
+	svc.FinishProxyApply(context.Background())
+	if applied != 1 {
+		t.Fatalf("a change that ended was applied again: %d", applied)
+	}
+
+	// The agent died before it could take the mark away.
+	if err := os.WriteFile(path+proxyApplying, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc.FinishProxyApply(context.Background())
+	svc.FinishProxyApply(context.Background())
+	if applied != 2 {
+		t.Errorf("a cut change was applied %d times at the next starts, want 1", applied-1)
+	}
+}
+
 func TestTraefikConfigIsNotWorldReadable(t *testing.T) {
 	svc, path := serviceWithTraefik(t, "services:\n  traefik:\n    image: traefik:v3.7\n")
 	svc.traefikApply = func(context.Context, string, bool) error { return nil }

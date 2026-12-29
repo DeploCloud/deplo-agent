@@ -18,8 +18,13 @@ func TestBringUpTraefik_theOldProxyDrainsThreeSeconds(t *testing.T) {
 	}
 	s := New(t.TempDir(), t.TempDir(), "/", t.TempDir())
 	_ = s.bringUpTraefik(context.Background(), path, false)
+	cleared := false
 	for _, l := range argv() {
+		cleared = cleared || l == "compose -f "+path+" rm -f"
 		if strings.HasPrefix(l, "compose -f "+path+" up") {
+			if !cleared {
+				t.Error("what a cut recreate left behind is still there")
+			}
 			if !strings.HasSuffix(l, "--timeout 3") {
 				t.Fatalf("the proxy is recreated with %q", l)
 			}
@@ -71,5 +76,11 @@ func TestBringUpTraefik_recreatesTheProxyOnlyWhenItChanged(t *testing.T) {
 				t.Fatalf("force-recreate %v, want %v: %v", got, c.recreate, argv())
 			}
 		})
+	}
+}
+
+func TestLastLine_isTheReasonAfterTheProgress(t *testing.T) {
+	if got := lastLine(" Container a Stopping \nError: port 80 is taken\n"); got != "Error: port 80 is taken" {
+		t.Fatalf("got %q", got)
 	}
 }
