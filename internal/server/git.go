@@ -38,8 +38,14 @@ func (s *Service) materializeGit(
 		return "", "", func() {}, fmt.Errorf("the git URL could not be read, so nothing was cloned")
 	}
 
+	fetchURL, fetchAuth, err := followGitRedirects(ctx, cloneURL, authHeader)
+	if err != nil {
+		cleanup()
+		return "", "", func() {}, err
+	}
+
 	if commit := strings.TrimSpace(g.GetCommit()); commit != "" {
-		if err := fetchCommit(ctx, e, dir, cloneURL, display, authHeader, commit); err != nil {
+		if err := fetchCommit(ctx, e, dir, fetchURL, display, fetchAuth, commit); err != nil {
 			cleanup()
 			return "", "", func() {}, err
 		}
@@ -48,7 +54,7 @@ func (s *Service) materializeGit(
 		if b := strings.TrimSpace(g.GetBranch()); b != "" {
 			args = append(args, "--branch", b, "--single-branch")
 		}
-		args = append(args, "--", cloneURL, dir)
+		args = append(args, "--", fetchURL, dir)
 
 		branchNote := ""
 		if b := strings.TrimSpace(g.GetBranch()); b != "" {
@@ -56,7 +62,7 @@ func (s *Service) materializeGit(
 		}
 		e.log("command", "git clone "+display+branchNote)
 
-		if err := runGit(ctx, e, "", authHeader, args...); err != nil {
+		if err := runGit(ctx, e, "", fetchAuth, args...); err != nil {
 			cleanup()
 			return "", "", func() {}, err
 		}
@@ -139,7 +145,11 @@ func cloneSubmodules(ctx context.Context, e *emitter, dir, parentURL, authHeader
 			return fmt.Errorf("submodule %s is not on %s: Deplo clones submodules only from the repository's own server", name, parent.Host)
 		}
 		resolved[name] = u
-		if err := runGit(ctx, e, dir, "", "config", "submodule."+name+".url", u); err != nil {
+		from, _, err := followGitRedirects(ctx, u, authHeader)
+		if err != nil {
+			return err
+		}
+		if err := runGit(ctx, e, dir, "", "config", "submodule."+name+".url", from); err != nil {
 			return err
 		}
 	}
@@ -288,7 +298,8 @@ func gitCommand(ctx context.Context, scope, authHeader string, args ...string) (
 	if err != nil {
 		return nil, nil, err
 	}
-	cmd = dockercli.Command(ctx, "git", args...)
+	// followGitRedirects already followed them, under a guard git does not have.
+	cmd = dockercli.Command(ctx, "git", append([]string{"-c", "http.followRedirects=false"}, args...)...)
 	cmd.Env = gitEnv(home, scope, authHeader)
 	return cmd, func() { _ = os.RemoveAll(home) }, nil
 }

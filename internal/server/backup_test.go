@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"google.golang.org/grpc/metadata"
@@ -99,7 +100,7 @@ func TestRestoreArgv_overwriteFlags(t *testing.T) {
 		wantTool string
 		wantDrop string
 	}{
-		{"postgres", "pg_restore", "--clean"},
+		{"postgres", "sh", ""},
 		{"mysql", "mysql", ""},
 		{"mariadb", "mariadb", ""},
 		{"mongodb", "sh", ""},
@@ -121,22 +122,13 @@ func TestRestoreArgv_overwriteFlags(t *testing.T) {
 			if tc.wantDrop != "" && !containsToken(argv, tc.wantDrop) {
 				t.Errorf("restore argv for %s missing overwrite flag %q: %v", tc.dbType, tc.wantDrop, argv)
 			}
+			if tc.dbType == "postgres" && !strings.Contains(strings.Join(argv, " "), "pg_restore --clean --if-exists") {
+				t.Errorf("postgres restore must drop before restoring: %v", argv)
+			}
 			if tc.dbType == "mongodb" && !strings.Contains(strings.Join(argv, " "), "mongorestore --archive --drop") {
 				t.Errorf("mongodb restore must drop before restoring: %v", argv)
 			}
 		})
-	}
-}
-
-// postgres restore --if-exists must accompany --clean (so dropping a not-yet- present object on a fresh DB is not a fatal error).
-func TestRestoreArgv_postgresIfExists(t *testing.T) {
-	argv, _, _ := restoreArgv(&pb.DatabaseDescriptor{Container: "c", DbType: "postgres", DbName: "d", User: "u"})
-	if !containsToken(argv, "--clean") || !containsToken(argv, "--if-exists") {
-		t.Errorf("postgres restore must pass --clean --if-exists, got %v", argv)
-	}
-	// A restore cut halfway must leave the database as it was, not with its tables dropped.
-	if !containsToken(argv, "--single-transaction") || !containsToken(argv, "--exit-on-error") {
-		t.Errorf("postgres restore must run in one transaction, got %v", argv)
 	}
 }
 
@@ -247,19 +239,6 @@ func TestValidateVolumeName(t *testing.T) {
 	}
 }
 
-func TestEnvFileRoundTrip(t *testing.T) {
-	in := map[string]string{"FOO": "bar", "EMPTY": "", "WITH_EQ": "a=b=c"}
-	got := parseEnvFile(renderEnvFile(in))
-	for k, v := range in {
-		if got[k] != v {
-			t.Errorf("round-trip %q: want %q got %q", k, v, got[k])
-		}
-	}
-	if len(got) != len(in) {
-		t.Errorf("round-trip changed key count: want %d got %d (%v)", len(in), len(got), got)
-	}
-}
-
 func TestParseEnvFile_skipsJunk(t *testing.T) {
 	got := parseEnvFile("FOO=1\n\nno_equals_here\nBAR=2\r\n")
 	if got["FOO"] != "1" || got["BAR"] != "2" {
@@ -309,6 +288,59 @@ func TestTarDirRoundTrip(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dst, "sub", "b.txt")); string(b) != "beta" {
 		t.Errorf("sub/b.txt round-trip mismatch: %q", b)
+	}
+}
+
+// An App that is not root still writes its files after a restore or a move: owners and modes come back.
+func TestTarDirRoundTrip_keepsOwnersAndModes(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("only root may give a file away")
+	}
+	src := t.TempDir()
+	dir, file := filepath.Join(src, "data"), filepath.Join(src, "data", "grafana.db")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{src, dir, file} {
+		if err := os.Chown(p, 472, 473); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(file, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := addDirToTar(tw, src, "files"); err != nil {
+		t.Fatal(err)
+	}
+	tw.Close()
+
+	dst := filepath.Join(t.TempDir(), "files")
+	for tr := tar.NewReader(&buf); ; {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := extractToDir(dst, strings.TrimPrefix(hdr.Name, "files/"), hdr, tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for rel, mode := range map[string]os.FileMode{".": 0o755, "data": 0o700, "data/grafana.db": 0o666} {
+		fi, err := os.Stat(filepath.Join(dst, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := fi.Sys().(*syscall.Stat_t)
+		if st.Uid != 472 || st.Gid != 473 || fi.Mode().Perm() != mode {
+			t.Errorf("%s came back as %d:%d %v", rel, st.Uid, st.Gid, fi.Mode().Perm())
+		}
 	}
 }
 
@@ -590,7 +622,7 @@ func TestMysqlDumpScript_flags(t *testing.T) {
 		name, logBin, help string
 		want, dontWant     []string
 	}{
-		{"binlog on, source-data", "1", "--source-data", []string{"--single-transaction", "--add-drop-table", "--source-data=2", "--databases mydb"}, []string{"--master-data"}},
+		{"binlog on, source-data", "1", "--source-data", []string{"--single-transaction", "--add-drop-table", "--source-data=2", "--routines", "--events", "--databases mydb"}, []string{"--master-data"}},
 		{"binlog on, master-data only", "1", "--master-data", []string{"--single-transaction", "--master-data=2"}, []string{"--source-data"}},
 		{"binlog off", "0", "--source-data", []string{"--single-transaction", "--add-drop-table"}, []string{"--source-data", "--master-data"}},
 	}
@@ -623,5 +655,26 @@ echo "$@"`)
 				}
 			}
 		})
+	}
+}
+
+type onWrite func()
+
+func (f onWrite) Write(p []byte) (int, error) { f(); return len(p), nil }
+
+// A session or a cache file the running app deletes while its files are read must not fail the backup.
+func TestAddDirToTar_goesOnPastAFileThatVanishes(t *testing.T) {
+	src := t.TempDir()
+	for _, n := range []string{"a", "b", "c"} {
+		if err := os.WriteFile(filepath.Join(src, n), []byte(n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tw := tar.NewWriter(onWrite(func() { _ = os.Remove(filepath.Join(src, "b")) }))
+	if err := addDirToTar(tw, src, "files"); err != nil {
+		t.Fatalf("addDirToTar: %v", err)
+	}
+	if err := addDirToTar(tw, filepath.Join(src, "gone"), "files"); err == nil {
+		t.Fatal("a missing folder passed for an empty one")
 	}
 }

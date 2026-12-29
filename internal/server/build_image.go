@@ -42,7 +42,7 @@ func (s *Service) buildDockerfile(ctx context.Context, req *pb.DeployRequest, df
 		}
 		envKeys := dockerfileBuildEnv(dfPath, req)
 		args := appendBuildArgKeys(s.buildArgv(req), envKeys)
-		args = append(args, imageOutputArgs(ctx, req.GetImageRef())...)
+		args = append(args, imageOutputArgs(ctx, req)...)
 		args = append(args, labels...)
 		args = append(args, buildDir)
 		return s.runBuild(ctx, req, args, envKV(req.GetEnv(), envKeys), e)
@@ -68,7 +68,8 @@ func (s *Service) buildDockerfile(ctx context.Context, req *pb.DeployRequest, df
 	if dp, ierr := safepath.Inside(buildDir, dockerfilePath); ierr == nil {
 		dockerfilePath = dp
 	}
-	if _, err := os.Stat(dockerfilePath); err != nil {
+	// Inside answers a path that does not exist with buildDir itself.
+	if fi, err := os.Stat(dockerfilePath); err != nil || fi.IsDir() {
 		e.result(false, fmt.Sprintf("No Dockerfile at %q in the build context", df.GetDockerfilePath()), "")
 		return false
 	}
@@ -79,7 +80,7 @@ func (s *Service) buildDockerfile(ctx context.Context, req *pb.DeployRequest, df
 	}
 	envKeys := dockerfileBuildEnv(dockerfilePath, req)
 	args = appendBuildArgKeys(args, envKeys)
-	args = append(args, imageOutputArgs(ctx, req.GetImageRef())...)
+	args = append(args, imageOutputArgs(ctx, req)...)
 	args = append(args, labels...)
 	args = append(args, contextDir)
 	return s.runBuild(ctx, req, args, envKV(req.GetEnv(), envKeys), e)

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,15 +40,6 @@ const (
 // Looks counts every look a copy took, so a test can tell a copy is paced.
 var Looks atomic.Int64
 
-// first counts the copies every paced one waits for: a stopped App's last changes, down until they land (c46).
-var first atomic.Int32
-
-// First makes every paced copy wait at its looks, at most maxWait each, until release is called.
-func First() (release func()) {
-	first.Add(1)
-	return sync.OnceFunc(func() { first.Add(-1) })
-}
-
 // Vars so tests drive the clock, the waits and what the Apps waited.
 var (
 	now   = time.Now
@@ -56,7 +48,11 @@ var (
 	appsWaited = func() map[string]int64 {
 		out := map[string]int64{}
 		for _, g := range appGroups() {
-			out[g] = waited(filepath.Join(g, "cpu.pressure")) + waited(filepath.Join(g, "io.pressure"))
+			out[g] = waited(filepath.Join(g, "io.pressure"))
+			// A team held at its own CPU quota waits whatever the copy does.
+			if !strings.HasPrefix(g, quotaRoot) {
+				out[g] += waited(filepath.Join(g, "cpu.pressure"))
+			}
 		}
 		return out
 	}
@@ -68,6 +64,9 @@ var groups struct {
 	list []string
 }
 
+// quotaRoot holds the Apps of the teams with a quota.
+const quotaRoot = "/sys/fs/cgroup/deplo.slice/"
+
 // appGroups is every container's cgroup, systemd's and cgroupfs's way; the copies' own run in deplocopy.slice.
 func appGroups() []string {
 	groups.Lock()
@@ -75,7 +74,9 @@ func appGroups() []string {
 	if time.Since(groups.at) > 5*time.Second {
 		a, _ := filepath.Glob("/sys/fs/cgroup/system.slice/docker-*.scope")
 		b, _ := filepath.Glob("/sys/fs/cgroup/docker/*")
-		groups.list, groups.at = append(a, b...), time.Now()
+		c, _ := filepath.Glob(quotaRoot + "deplo-t.slice/*/docker-*.scope")
+		d, _ := filepath.Glob(quotaRoot + "deplo-t.slice/*/*/docker-*.scope")
+		groups.list, groups.at = slices.Concat(a, b, c, d), time.Now()
 	}
 	return groups.list
 }
@@ -140,12 +141,6 @@ func (p *Pacer) Moved(n int) {
 			sleep(wait)
 			t, st = now(), appsWaited()
 		}
-	}
-	if first.Load() > 0 {
-		for end := time.Now().Add(maxWait); first.Load() > 0 && time.Now().Before(end); {
-			time.Sleep(10 * time.Millisecond)
-		}
-		t, st = now(), appsWaited()
 	}
 	p.last, p.stall = t, st
 }

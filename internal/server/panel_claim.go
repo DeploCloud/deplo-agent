@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 const (
 	panelStampFile = "panel"
 	setAsideRoot   = "set-aside"
+	setAsideLayout = "20060102T150405Z"
 	setAsideLeft   = "left.json"
 )
 
@@ -100,15 +102,23 @@ func exists(path string) bool {
 // is touched: those are listed in the folder for the owner.
 func (s *Service) setAside(ctx context.Context, now time.Time) (string, error) {
 	dir := s.agentDir
-	to := filepath.Join(dir, setAsideRoot, now.UTC().Format("20060102T150405Z"))
+	to := filepath.Join(dir, setAsideRoot, now.UTC().Format(setAsideLayout))
 	if err := os.MkdirAll(to, 0o700); err != nil {
 		return "", err
 	}
-	left := leftApps(ctx)
 	for _, p := range panelOwned {
 		if err := os.Rename(filepath.Join(dir, p), filepath.Join(to, p)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
+	}
+	// Docker can still be starting. Without the list a cleanup would take these Apps' data for leftovers.
+	left, err := leftApps(ctx)
+	for i := 0; err != nil && i < 4; i++ {
+		time.Sleep(listAgainAfter)
+		left, err = leftApps(ctx)
+	}
+	if err != nil {
+		return "", err
 	}
 	raw, _ := json.MarshalIndent(left, "", "  ")
 	return to, writeFileAtomic(filepath.Join(to, setAsideLeft), raw, 0o600)
@@ -165,7 +175,7 @@ func setAsideNames(dir string) []string {
 	entries, _ := os.ReadDir(filepath.Join(dir, setAsideRoot))
 	var names []string
 	for _, e := range entries {
-		if _, err := time.Parse("20060102T150405Z", e.Name()); err == nil && e.IsDir() {
+		if _, err := time.Parse(setAsideLayout, e.Name()); err == nil && e.IsDir() {
 			names = append(names, e.Name())
 		}
 	}
@@ -173,12 +183,14 @@ func setAsideNames(dir string) []string {
 	return names
 }
 
+// listAgainAfter is the pause between two tries to list the Apps another Deplo left; tests shorten it.
+var listAgainAfter = 5 * time.Second
+
 // leftApps is another Deplo's App containers and volumes on this host: every stack's.
-func leftApps(ctx context.Context) []*pb.LeftWorkload {
+func leftApps(ctx context.Context) ([]*pb.LeftWorkload, error) {
 	objs, err := listAppObjects(ctx)
 	if err != nil {
-		log.Printf("deplo-agent: could not list the Apps another Deplo left: %v", err)
-		return nil
+		return nil, fmt.Errorf("list the Apps another Deplo left: %w", err)
 	}
 	theirs := map[string]bool{}
 	for _, o := range objs {
@@ -186,7 +198,7 @@ func leftApps(ctx context.Context) []*pb.LeftWorkload {
 			theirs[o.app] = true
 		}
 	}
-	return matching(objs, theirs)
+	return matching(objs, theirs), nil
 }
 
 func matching(objs []appObject, slugs map[string]bool) []*pb.LeftWorkload {
@@ -207,7 +219,7 @@ func (s *Service) lastSetAside(ctx context.Context) (string, int64, []*pb.LeftWo
 		return "", 0, nil
 	}
 	last := names[len(names)-1]
-	at, _ := time.Parse("20060102T150405Z", last)
+	at, _ := time.Parse(setAsideLayout, last)
 	var list []*pb.LeftWorkload
 	seen := map[string]bool{}
 	for _, n := range names {
@@ -244,6 +256,11 @@ func (s *Service) leftSlugs() []string {
 		return nil
 	}
 	_, _, list := s.lastSetAside(context.Background())
+	// A set-aside that could not list them waits for the next start: until then every App here may be theirs.
+	if stamp := readStamp(s.agentDir); stamp != "" && stamp != panelOf(s.agentDir) {
+		all, _ := leftApps(context.Background())
+		list = append(list, all...)
+	}
 	for _, l := range list {
 		out = append(out, l.GetApp())
 	}

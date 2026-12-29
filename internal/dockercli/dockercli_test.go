@@ -14,7 +14,7 @@ func TestStream_cancellationReportsClearError(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 		cancel()
 	}()
-	_, err := Stream(ctx, 30*time.Second, func(string) {}, "", "logs", "-f", "deplo-nonexistent-cancel-test")
+	_, err := Stream(ctx, 30*time.Second, func(string) {}, nil, "logs", "-f", "deplo-nonexistent-cancel-test")
 	if err == nil {
 		t.Skip("command completed before cancellation (no docker / fast error path)")
 	}
@@ -114,6 +114,7 @@ func TestRedactArgs(t *testing.T) {
 		{[]string{"exec", "c", "redis-cli", "-a", "topsecret", "PING"}, "exec c redis-cli -a *** PING"},
 		{[]string{"exec", "c", "mongodump", "-p", "pw", "--archive"}, "exec c mongodump -p *** --archive"},
 		{[]string{"exec", "-e", "PGHOST=db", "c"}, "exec -e PGHOST=db c"},
+		{[]string{"exec", "c", "sh", "-c", "u=$1\npg_restore", "sh", "app"}, "exec c sh -c <script> sh app"},
 	}
 	for _, tc := range cases {
 		if got := redactArgs(tc.in); got != tc.want {
@@ -159,8 +160,8 @@ func TestNonEmptyLines(t *testing.T) {
 	}
 }
 
-// Server is the ONE `docker version` Hello pays for; the two readers it replaced must keep answering exactly what they did.
-func TestServer_matchesAvailableAndServerVersion(t *testing.T) {
+// Server is the ONE `docker version` Hello pays for; it must answer what Available does.
+func TestServer_matchesAvailable(t *testing.T) {
 	ctx := context.Background()
 	if !Available(ctx) {
 		t.Skip("docker not available")
@@ -168,9 +169,6 @@ func TestServer_matchesAvailableAndServerVersion(t *testing.T) {
 	v, ok := Server(ctx)
 	if !ok || v == "" {
 		t.Fatalf("Server() = %q, %v on a host where docker answers", v, ok)
-	}
-	if got := ServerVersion(ctx); got != v {
-		t.Fatalf("ServerVersion() = %q, Server() = %q", got, v)
 	}
 	if strings.ContainsAny(v, " \n\t") {
 		t.Fatalf("version %q is not trimmed", v)
@@ -187,4 +185,10 @@ func TestContainerNetworks_missingContainerIsAbsent(t *testing.T) {
 	if exists || on != nil {
 		t.Fatalf("got on=%v exists=%v for a container that does not exist", on, exists)
 	}
+}
+
+func resetImageExportProbe() {
+	imageExportMu.Lock()
+	defer imageExportMu.Unlock()
+	imageExportKnown, imageExportOK = false, false
 }

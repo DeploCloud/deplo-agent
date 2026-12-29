@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
@@ -79,11 +80,7 @@ func (s *Service) ImportFiles(stream pb.Agent_ImportFilesServer) error {
 	}
 
 	pr, pw := io.Pipe()
-	gz, gzErr := newGunzipPump(pw)
-	if gzErr != nil {
-		_ = pw.CloseWithError(gzErr)
-		return sendFilesResult(stream, false, fmt.Sprintf("import files %q: %v", slug, gzErr))
-	}
+	gz := newGunzipPump(pw)
 
 	recvDone := make(chan error, 1)
 	wiped := false
@@ -130,13 +127,8 @@ func (s *Service) ImportFiles(stream pb.Agent_ImportFilesServer) error {
 			extractErr = terr
 			break
 		}
-		name := th.Name
-		const prefix = "files/"
-		if len(name) < len(prefix) || name[:len(prefix)] != prefix {
-			continue
-		}
-		rel := name[len(prefix):]
-		if rel == "" {
+		rel, ok := strings.CutPrefix(th.Name, "files/")
+		if !ok {
 			continue
 		}
 		if eerr := extractToDir(root, rel, th, tr); eerr != nil {

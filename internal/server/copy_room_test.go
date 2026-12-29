@@ -108,3 +108,18 @@ func TestImportVolume_aCopyStopsAtATenthFree(t *testing.T) {
 		t.Fatalf("a copy into a full disk: ok=%v %q\n%s", st.result.GetOk(), st.result.GetError(), strings.Join(argv(), "\n"))
 	}
 }
+
+func TestImportHostPath_aCopyStopsAtATenthFree(t *testing.T) {
+	dockerOnPath(t, `case "$*" in *"-xf -"*) cat > /dev/null ;; esac`)
+	fullDisk(t, 1<<30-1, 10<<30)
+	st := &fakeHostPathImportStream{ctx: t.Context(), in: []*pb.HostPathChunk{
+		{Frame: &pb.HostPathChunk_Header_{Header: &pb.HostPathChunk_Header{Path: filepath.Join(t.TempDir(), "uploads")}}},
+		{Frame: &pb.HostPathChunk_Data{Data: []byte("data")}},
+	}}
+	if err := New(t.TempDir(), t.TempDir(), "/", "").ImportHostPath(st); err != nil {
+		t.Fatal(err)
+	}
+	if st.result.GetOk() || !strings.Contains(st.result.GetError(), room.Marker) {
+		t.Fatalf("a copy into a full disk: ok=%v %q", st.result.GetOk(), st.result.GetError())
+	}
+}

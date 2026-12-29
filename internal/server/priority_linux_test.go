@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestTakePriority_putsTheAgentsServiceFirst(t *testing.T) {
@@ -42,29 +40,6 @@ func TestVolumeHelperRun_aCopyRunsLast(t *testing.T) {
 	t.Cleanup(func() { copyParent.Store("") })
 	if argv := volumeHelperRun(t.Context(), volumeHelperImage, "true"); !slices.Contains(argv, "--cgroup-parent="+copySlice) {
 		t.Fatalf("a helper runs outside the copy slice: %q", argv)
-	}
-}
-
-// A copy yields the disk, never the CPU: a thread at nice 19 that holds Go's only scheduler slot on a 1-core server
-// holds up every goroutine behind it, a lease renewal's included.
-func TestAtLowPriority_yieldsTheDiskButNeverTheCPU(t *testing.T) {
-	var prio, class int
-	_ = atLowPriority(func() error {
-		tid := unix.Gettid()
-		p, err := unix.Getpriority(unix.PRIO_PROCESS, tid)
-		if err != nil {
-			return err
-		}
-		r, _, _ := unix.Syscall(unix.SYS_IOPRIO_GET, 1, uintptr(tid), 0)
-		prio, class = p, int(r>>13)
-		return nil
-	})
-	// The kernel answers 20 - nice.
-	if mine, _ := unix.Getpriority(unix.PRIO_PROCESS, 0); prio != mine {
-		t.Fatalf("a copy runs at nice %d, the agent at nice %d", 20-prio, 20-mine)
-	}
-	if class != 3 {
-		t.Fatalf("a copy's disk class is %d, want idle (3)", class)
 	}
 }
 
@@ -140,5 +115,25 @@ func TestCopierFirst_weighsTheCopierLikeTheAgentWhileItsAppIsPaused(t *testing.T
 	back()
 	if weight(scope) != "1" || weight(slice) != "10" {
 		t.Fatalf("after the pause the copier weighs %s in a slice of %s", weight(scope), weight(slice))
+	}
+}
+
+// The pass an App of 300,000 files is paused for read them all from the disk again under the slice's 256 MB (5.4 s).
+func TestCopierRoom_liftsTheMemoryCapAndPutsItBack(t *testing.T) {
+	slice := filepath.Join(t.TempDir(), copySlice)
+	scope := filepath.Join(slice, "docker-cop999.scope")
+	mustWrite(t, filepath.Join(slice, "memory.high"), "268435456\n")
+	mustWrite(t, filepath.Join(scope, "memory.high"), "max\n")
+	read := func(d string) string {
+		b, _ := os.ReadFile(filepath.Join(d, "memory.high"))
+		return strings.TrimSpace(string(b))
+	}
+	back := copierRoom(scope)
+	if read(slice) != "max" {
+		t.Fatalf("the cap stayed at %s", read(slice))
+	}
+	back()
+	if read(slice) != "268435456" || read(scope) != "max" {
+		t.Fatalf("after: %s in a slice of %s", read(scope), read(slice))
 	}
 }

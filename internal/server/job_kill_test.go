@@ -4,6 +4,8 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 func TestKillMarkedProcessesStopsTheWholeTree(t *testing.T) {
@@ -15,7 +17,7 @@ func TestKillMarkedProcessesStopsTheWholeTree(t *testing.T) {
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
 	time.Sleep(200 * time.Millisecond)
 
-	killMarkedProcesses("testjob-"+t.Name(), 2*time.Second)
+	dockercli.KillMarked("testjob-"+t.Name(), 2*time.Second)
 
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -24,10 +26,10 @@ func TestKillMarkedProcessesStopsTheWholeTree(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the shell is still alive after the kill")
 	}
-	if left := killMarkedProcesses("testjob-"+t.Name(), 0); left != 0 {
+	if left := dockercli.KillMarked("testjob-"+t.Name(), 0); left != 0 {
 		t.Fatalf("%d marked processes survived", left)
 	}
-	if n := killMarkedProcesses("someone-else", 0); n != 0 {
+	if n := dockercli.KillMarked("someone-else", 0); n != 0 {
 		t.Fatalf("killed %d processes of another job", n)
 	}
 }

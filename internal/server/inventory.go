@@ -46,7 +46,7 @@ var (
 		if dir == "" {
 			dir = os.TempDir()
 		}
-		free, _ := storeFreeBytes(dir)
+		free, _ := diskSpace(dir)
 		return free
 	}
 	inventoryCanCap = func() bool {
@@ -168,7 +168,7 @@ func (s *Service) InventoryImage(ctx context.Context, req *pb.InventoryImageRequ
 func (s *Service) inventory(ctx context.Context, id string) (*pb.InventoryImageResponse, error) {
 	res, err := dockercli.Run(ctx, 30*time.Second, "image", "inspect", "-f", `{"size":{{json .Size}},"wd":{{json .Config.WorkingDir}}}`, id)
 	if err != nil || res.Code != 0 {
-		return inventoryStatus(pb.InventoryStatus_INVENTORY_STATUS_FAILED, "inspect the image: "+strings.TrimSpace(res.Stderr)), nil
+		return inventoryStatus(pb.InventoryStatus_INVENTORY_STATUS_FAILED, "inspect the image: "+combineErr(err, res.Stderr)), nil
 	}
 	var img struct {
 		Size int64  `json:"size"`

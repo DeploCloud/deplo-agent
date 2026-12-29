@@ -38,6 +38,18 @@ func Probe(args []string) int {
 	return 1
 }
 
+// probedPort is the port a container's health check waits for when that check is Deplo's own probe, else 0.
+func probedPort(test []string) int32 {
+	if len(test) != 4 || test[0] != "CMD" || test[1] != probeDir+"/"+probeFile || test[2] != "probe" {
+		return 0
+	}
+	port, err := strconv.ParseUint(test[3], 10, 16)
+	if err != nil {
+		return 0
+	}
+	return int32(port)
+}
+
 // PlaceProbe puts this binary at <stack dir>/.deplo-probe/deplo-agent, the folder a container's probe mounts.
 // Renamed into place, so a check that runs meanwhile reads the old binary or the new one, never half of one.
 func (s *Service) PlaceProbe() error {

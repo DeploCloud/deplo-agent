@@ -19,10 +19,12 @@ import (
 const readyInspectTemplate = `{"id":{{json .ID}},"name":{{json .Name}},` +
 	`"service":{{json (index .Config.Labels "com.docker.compose.service")}},` +
 	`"project":{{json (index .Config.Labels "com.docker.compose.project")}},` +
+	`"slug":{{json (index .Config.Labels "deplo.slug")}},` +
 	`"status":{{json .State.Status}},"restarts":{{json .RestartCount}},"created":{{json .Created}},` +
 	`"startedAt":{{json .State.StartedAt}},"pid":{{json .State.Pid}},` +
 	`"exitCode":{{json .State.ExitCode}},"oomKilled":{{json .State.OOMKilled}},` +
 	`"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}},` +
+	`"healthTest":{{if .Config.Healthcheck}}{{json .Config.Healthcheck.Test}}{{else}}null{{end}},` +
 	`"restartPolicy":{{json .HostConfig.RestartPolicy.Name}},` +
 	`"ip":"{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"}`
 
@@ -125,8 +127,8 @@ func failureHint(v readyVerdict, lines []string) string {
 		return hint
 	}
 	if strings.HasSuffix(v.err, "(exit code 0)") {
-		return "It finishes right after it starts instead of running a server: the Start command in " +
-			"Settings -> Build & output must start one that keeps running"
+		return "It finishes right after it starts instead of running a server: it needs an image, or a Start command in " +
+			"Settings -> Deployments, that keeps running"
 	}
 	return ""
 }
@@ -136,7 +138,7 @@ func startHint(exitCode int, lines []string) string {
 	joined := strings.Join(lines, "\n")
 	text := strings.ToLower(joined)
 	if exitCode == 127 || strings.Contains(text, "command not found") || strings.Contains(text, "executable file not found") {
-		return "The start command runs a program that is not in the image: check the Start command in Settings -> Build & output."
+		return "The start command runs a program that is not in the image: check the Start command in Settings -> Deployments."
 	}
 	if m := pyModuleMissing.FindStringSubmatch(joined); m != nil {
 		mod, _, _ := strings.Cut(m[1], ".")
@@ -145,7 +147,7 @@ func startHint(exitCode int, lines []string) string {
 				"to requirements.txt, or update that package."
 		}
 		return "The app imports " + mod + ", which is not installed: add it to requirements.txt if it is a package, " +
-			"or check the Start command in Settings -> Build & output."
+			"or check the Start command in Settings -> Deployments."
 	}
 	for _, re := range missingStart {
 		m := re.FindStringSubmatch(joined)
@@ -154,9 +156,9 @@ func startHint(exitCode int, lines []string) string {
 			continue
 		case !strings.Contains(m[1], "/"):
 			return "The app runs " + m[1] + ", a program its image does not have: add the package that provides it " +
-				"(for a Railpack build, list it in RAILPACK_DEPLOY_APT_PACKAGES), or change the Start command in Settings -> Build & output."
+				"(for a Railpack build, list it in RAILPACK_DEPLOY_APT_PACKAGES), or change the Start command in Settings -> Deployments."
 		default:
-			return "The start command runs " + strings.TrimPrefix(m[1], "/app/") + ", which is not in the app: check the Start command in Settings -> Build & output."
+			return "The start command runs " + strings.TrimPrefix(m[1], "/app/") + ", which is not in the app: check the Start command in Settings -> Deployments."
 		}
 	}
 	return ""
@@ -173,47 +175,78 @@ var missingStart = []*regexp.Regexp{
 
 // sampleReady inspects the app's container, or every container of its stack.
 func sampleReady(ctx context.Context, slug, container string, stack bool) []readySample {
-	targets := []string{container}
 	if stack {
-		res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-aq", "--filter", "label=deplo.slug="+slug)
-		if err != nil || res.Code != 0 {
-			return nil
-		}
-		if targets = splitLines(res.Stdout); len(targets) == 0 {
-			return nil
-		}
+		return sampleLabelled(ctx, "deplo.slug="+slug)
 	}
-	res, err := dockercli.Run(ctx, 15*time.Second, append([]string{"inspect", "-f", readyInspectTemplate}, targets...)...)
-	if err != nil {
+	return sampleContainers(ctx, container)
+}
+
+// sampleApps samples every app's containers with one question to Docker, by slug. nil when Docker did not answer it.
+func sampleApps(ctx context.Context) map[string][]readySample {
+	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-aq", "--filter", "label=deplo.slug")
+	if err != nil || res.Code != 0 {
 		return nil
 	}
-	return parseReadySamples(res.Stdout)
+	out := map[string][]readySample{}
+	ids := splitLines(res.Stdout)
+	if len(ids) == 0 {
+		return out
+	}
+	// A container gone since the listing fails the call and leaves the others' rows. A call cut short by its deadline
+	// (one container Docker hangs on) says nothing about any app.
+	res, err = dockercli.Run(ctx, 15*time.Second, append([]string{"inspect", "-f", readyInspectTemplate}, ids...)...)
+	if err != nil || res.Code < 0 {
+		return nil
+	}
+	for _, c := range parseSamples(res.Stdout) {
+		out[c.slug] = append(out[c.slug], c)
+	}
+	return out
 }
 
 // sampleProject inspects every container of a compose project: the copies of a replicated app.
 func sampleProject(ctx context.Context, project string) []readySample {
-	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-aq", "--filter", "label=com.docker.compose.project="+project)
+	return sampleLabelled(ctx, "com.docker.compose.project="+project)
+}
+
+func sampleLabelled(ctx context.Context, label string) []readySample {
+	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-aq", "--filter", "label="+label)
 	if err != nil || res.Code != 0 {
 		return nil
 	}
-	targets := splitLines(res.Stdout)
-	if len(targets) == 0 {
+	return sampleContainers(ctx, splitLines(res.Stdout)...)
+}
+
+func sampleContainers(ctx context.Context, ids ...string) []readySample {
+	if len(ids) == 0 {
 		return nil
 	}
-	res, err = dockercli.Run(ctx, 15*time.Second, append([]string{"inspect", "-f", readyInspectTemplate}, targets...)...)
+	res, err := dockercli.Run(ctx, 15*time.Second, append([]string{"inspect", "-f", readyInspectTemplate}, ids...)...)
 	if err != nil {
 		return nil
 	}
 	return parseReadySamples(res.Stdout)
 }
 
+// parseReadySamples adds what each running container listens on.
 func parseReadySamples(out string) []readySample {
+	samples := parseSamples(out)
+	for i, c := range samples {
+		if c.status == "running" {
+			samples[i].listeners = containerListeners(c.pid)
+		}
+	}
+	return samples
+}
+
+func parseSamples(out string) []readySample {
 	var samples []readySample
 	for _, line := range splitLines(out) {
 		var raw struct {
-			ID, Name, Service, Project, Status, Created, StartedAt, Health, RestartPolicy, IP string
-			Restarts, Pid, ExitCode                                                           int
-			OOMKilled                                                                         bool
+			ID, Name, Service, Project, Slug, Status, Created, StartedAt, Health, RestartPolicy, IP string
+			Restarts, Pid, ExitCode                                                                 int
+			OOMKilled                                                                               bool
+			HealthTest                                                                              []string
 		}
 		if json.Unmarshal([]byte(line), &raw) != nil || raw.ID == "" {
 			continue
@@ -223,14 +256,11 @@ func parseReadySamples(out string) []readySample {
 		if started.Year() <= 1 {
 			started = time.Time{}
 		}
-		c := readySample{id: raw.ID, name: strings.TrimPrefix(raw.Name, "/"), service: raw.Service, project: raw.Project, status: raw.Status,
+		c := readySample{id: raw.ID, name: strings.TrimPrefix(raw.Name, "/"), service: raw.Service, project: raw.Project, slug: raw.Slug, status: raw.Status,
 			restarts: raw.Restarts, created: created, startedAt: started, pid: raw.Pid, exitCode: raw.ExitCode,
-			oomKilled: raw.OOMKilled, health: raw.Health, restartPolicy: raw.RestartPolicy}
+			oomKilled: raw.OOMKilled, health: raw.Health, probePort: probedPort(raw.HealthTest), restartPolicy: raw.RestartPolicy}
 		if ips := strings.Fields(raw.IP); len(ips) > 0 {
 			c.ip = ips[0]
-		}
-		if c.status == "running" {
-			c.listeners = containerListeners(c.pid)
 		}
 		samples = append(samples, c)
 	}

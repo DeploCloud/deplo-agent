@@ -29,6 +29,9 @@ message StartJobRequest {
   // Reaches the container through a 0600 `--env-file`, never argv or the docker client's
   // environment. A name must be an identifier, and a value must hold no line break.
   repeated CronEnvVar env = 9;
+  // The handle, chosen by the caller so a start whose answer was lost can still be polled, and
+  // sent twice runs once. 24 hex digits; empty => the agent mints one.
+  string job_id = 10;
 }
 
 message StartJobResponse {
@@ -52,9 +55,7 @@ message PollJobResponse {
   bool timed_out = 6;          // killed at timeout_seconds rather than exiting
   int64 started_at_unix = 7;
   int64 finished_at_unix = 8;  // 0 while running
-  // The agent stopped the job itself because this member's cluster lease ran out.
-  // The control plane records the run as lost with its server and never retries it.
-  bool fenced = 9;
+  reserved 9;
 }
 
 message KillJobRequest { string job_id = 1; }

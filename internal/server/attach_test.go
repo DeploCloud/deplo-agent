@@ -53,6 +53,7 @@ type attachStream struct {
 	ctx            context.Context
 	opened         atomic.Bool
 	returned, late atomic.Bool
+	paste          []byte
 }
 
 func (s *attachStream) Context() context.Context { return s.ctx }
@@ -60,6 +61,10 @@ func (s *attachStream) Context() context.Context { return s.ctx }
 func (s *attachStream) Recv() (*pb.AttachInput, error) {
 	if !s.opened.Swap(true) {
 		return &pb.AttachInput{Frame: &pb.AttachInput_Open{Open: &pb.AttachOpen{Container: "web", ProjectId: "prj_1"}}}, nil
+	}
+	if data := s.paste; data != nil {
+		s.paste = nil
+		return &pb.AttachInput{Frame: &pb.AttachInput_Data{Data: data}}, nil
 	}
 	<-s.ctx.Done()
 	return nil, s.ctx.Err()
@@ -87,5 +92,21 @@ func TestAttach_sendsNothingOnceItReturned(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if !st.opened.Load() || st.late.Load() {
 		t.Fatalf("opened %v, sent after Attach returned %v", st.opened.Load(), st.late.Load())
+	}
+}
+
+// Every console closed on an App that reads no input left its docker attach running on the server.
+func TestAttach_endsWhileTheAppReadsNothing(t *testing.T) {
+	dockerOnPath(t, `case "$*" in *deplo.project*) echo prj_1;; *) echo true;; esac`)
+	bin, args := attachBin, attachArgs
+	attachBin, attachArgs = "sleep", func(string) []string { return []string{"5"} }
+	t.Cleanup(func() { attachBin, attachArgs = bin, args })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	began := time.Now()
+	_ = New(t.TempDir(), t.TempDir(), "/", "").Attach(&attachStream{ctx: ctx, paste: make([]byte, 1<<20)})
+	if took := time.Since(began); took > 3*time.Second {
+		t.Fatalf("the session ended %s after it was closed", took)
 	}
 }

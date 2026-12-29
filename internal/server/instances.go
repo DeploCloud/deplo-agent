@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"sort"
@@ -34,10 +35,7 @@ func (s *Service) ListInstances(ctx context.Context, req *pb.ListInstancesReques
 	out := make([]*pb.ConsoleInstance, 0, len(cs))
 	for _, c := range cs {
 		d := details[c.Name]
-		state := d.State
-		if state == "" {
-			state = c.State
-		}
+		state := cmp.Or(d.State, c.State)
 		service := serviceOf(req.GetSlug(), c.Name)
 		out = append(out, &pb.ConsoleInstance{
 			Name:          c.Name,
@@ -88,6 +86,10 @@ func listProjectContainers(ctx context.Context, projectID string) ([]containerRo
 	if err != nil {
 		return nil, err
 	}
+	// An empty list means nothing is left here: the panel forgets what it was taking down.
+	if res.Code != 0 {
+		return nil, status.Error(codes.Unavailable, dockerErr("ps", res))
+	}
 	rows := []containerRow{}
 	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
 		line = strings.TrimSpace(line)
@@ -100,6 +102,9 @@ func listProjectContainers(ctx context.Context, projectID string) ([]containerRo
 			State string `json:"State"`
 		}
 		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			continue
+		}
+		if standInLeaves(raw.Names) {
 			continue
 		}
 		rows = append(rows, containerRow{Name: raw.Names, Image: raw.Image, State: raw.State})

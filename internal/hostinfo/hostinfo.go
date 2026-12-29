@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -38,11 +37,8 @@ func Collect(dataDir string) Info {
 	if dataDir == "" {
 		dataDir = "/"
 	}
-	info := Info{
-		MemTotalBytes: memTotal(),
-		OSPretty:      osPretty(),
-		UptimeSec:     uptimeSec(),
-	}
+	info := Info{OSPretty: osPretty(), UptimeSec: hostmetrics.UptimeSec()}
+	info.MemTotalBytes, _ = hostmetrics.Memory()
 	// Used here counts root's reserve, so total minus used is what a deploy may still write.
 	_, total, avail := hostmetrics.Disk(dataDir)
 	info.DiskUsedBytes, info.DiskTotalBytes = total-avail, total
@@ -187,34 +183,4 @@ func zoneFromPath(p string) string {
 		return ""
 	}
 	return strings.TrimPrefix(p[i+len(marker):], "/")
-}
-
-func memTotal() int64 {
-	f, err := os.Open("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) >= 2 && fields[0] == "MemTotal:" {
-			kb, _ := strconv.ParseInt(fields[1], 10, 64)
-			return kb * 1024
-		}
-	}
-	return 0
-}
-
-func uptimeSec() int64 {
-	b, err := os.ReadFile("/proc/uptime")
-	if err != nil {
-		return 0
-	}
-	fields := strings.Fields(string(b))
-	if len(fields) == 0 {
-		return 0
-	}
-	v, _ := strconv.ParseFloat(fields[0], 64)
-	return int64(v)
 }

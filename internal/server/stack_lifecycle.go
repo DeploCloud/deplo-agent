@@ -4,19 +4,25 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v3"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
+
+// stackUpTimeout bounds a start or an up, which waits for every service another one needs healthy first.
+const stackUpTimeout = 5 * time.Minute
 
 // StopStack stops a compose-managed stack, or just the named services (falls back to
 // the bare container only when stopping the whole stack).
@@ -32,12 +38,18 @@ func (s *Service) StopStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRes
 		}
 	}
 	defer s.lockStack(slug)()
+	if len(services) == 0 {
+		s.dropLeftStandIn(slug)
+	}
 	return s.stopLocked(ctx, slug, services), nil
 }
 
 // stopLocked is StopStack for a caller that holds the stack's lock.
 func (s *Service) stopLocked(ctx context.Context, slug string, services []string) *pb.StackResult {
-	res, err := dockercli.Run(ctx, time.Minute, s.composeCtl(slug, append([]string{"stop"}, services...)...)...)
+	defer s.running.kick() // a stopped stack must not start again with Docker
+	stack, _ := os.ReadFile(s.stackPath(slug))
+	limit := stopLimit(string(stack))
+	res, err := dockercli.Run(ctx, limit, s.composeCtl(slug, append([]string{"stop"}, services...)...)...)
 	if err == nil && res.Code == 0 {
 		return &pb.StackResult{Ok: true}
 	}
@@ -45,12 +57,33 @@ func (s *Service) stopLocked(ctx context.Context, slug string, services []string
 	if len(services) > 0 {
 		return &pb.StackResult{Ok: false, Error: stackFailure(res, err, dockercli.Result{}, nil)}
 	}
-	r2, err2 := dockercli.Run(ctx, 30*time.Second, "stop", "deplo-"+slug)
+	r2, err2 := dockercli.Run(ctx, limit, "stop", "deplo-"+slug)
 	if err2 == nil && r2.Code == 0 {
 		return &pb.StackResult{Ok: true}
 	}
 	return &pb.StackResult{Ok: false, Error: stackFailure(res, err, r2, err2)}
 }
+
+// stopLimit is how long a stop of the stack may take: a minute, and every stop_grace_period it asks for,
+// since services that depend on each other stop one after the other.
+func stopLimit(composeYaml string) time.Duration {
+	var doc struct {
+		Services map[string]struct {
+			Grace string `yaml:"stop_grace_period"`
+		} `yaml:"services"`
+	}
+	limit := time.Minute
+	_ = yaml.Unmarshal([]byte(composeYaml), &doc)
+	for _, svc := range doc.Services {
+		if d, err := time.ParseDuration(svc.Grace); err == nil && d > 0 {
+			limit += d
+		}
+	}
+	return min(limit, maxStopWait)
+}
+
+// maxStopWait bounds a stop whatever the stack asks for: it holds the stack's lock.
+const maxStopWait = time.Hour
 
 // stopForRestore stops the stack before its data is replaced; it fails while any of it still runs.
 func (s *Service) stopForRestore(ctx context.Context, slug string) error {
@@ -75,7 +108,7 @@ func (s *Service) StartStack(ctx context.Context, ref *pb.StackRef) (*pb.StackRe
 		return nil, err
 	}
 	defer s.lockStack(slug)()
-	return s.startLocked(ctx, slug)
+	return s.startLocked(context.WithoutCancel(ctx), slug)
 }
 
 // startLocked is StartStack for a caller that holds the stack's lock.
@@ -93,7 +126,7 @@ func (s *Service) startLocked(ctx context.Context, slug string) (*pb.StackResult
 	if late := lateServices(string(stack), nil); len(late) > 0 {
 		res, err = s.startHolding(ctx, slug, late)
 	} else {
-		res, err = dockercli.Run(ctx, time.Minute, s.composeCtl(slug, "start")...)
+		res, err = dockercli.Run(ctx, stackUpTimeout, s.composeCtl(slug, "start")...)
 	}
 	if err == nil && res.Code == 0 {
 		return &pb.StackResult{Ok: true}, nil
@@ -112,6 +145,7 @@ func (s *Service) DestroyStack(ctx context.Context, ref *pb.StackRef) (*pb.Stack
 		return nil, err
 	}
 	defer s.lockStack(slug)()
+	s.dropLeftStandIn(slug)
 	return s.destroyStack(ctx, ref)
 }
 
@@ -127,7 +161,7 @@ func (s *Service) destroyStack(ctx context.Context, ref *pb.StackRef) (*pb.Stack
 		reclaimed := s.reclaimVolumes(ctx, ref.GetReclaimVolumes())
 		if r2.Code == 0 {
 			removePreviewNetworks(ctx, previewNets)
-			s.removeWorkingCopy(slug)
+			s.removeStackFiles(slug)
 			return &pb.StackResult{Ok: true, Error: reclaimed}, nil
 		}
 		return &pb.StackResult{Ok: false, Error: strings.TrimSpace(r2.Stderr)}, nil
@@ -149,6 +183,17 @@ func (s *Service) destroyStack(ctx context.Context, ref *pb.StackRef) (*pb.Stack
 	}
 	if r2.Code == 0 {
 		removePreviewNetworks(ctx, previewNets)
+		// With the containers gone nothing holds the volumes: what the first down left can go now.
+		if res, err := dockercli.Run(ctx, 90*time.Second, downArgs...); err == nil && res.Code == 0 {
+			reclaimed = s.reclaimVolumes(ctx, ref.GetReclaimVolumes())
+			s.removeStackFiles(slug)
+			return &pb.StackResult{Ok: true, Error: reclaimed}, nil
+		}
+		// A compose file Docker cannot read never comes down: what compose made goes by its label instead.
+		if err := removeProjectLeft(ctx, slug, ref.GetRemoveVolumes()); err == nil {
+			s.removeStackFiles(slug)
+			return &pb.StackResult{Ok: true, Error: s.reclaimVolumes(ctx, ref.GetReclaimVolumes())}, nil
+		}
 	}
 	if ref.GetRemoveVolumes() {
 		msg := r2.Stderr
@@ -176,11 +221,33 @@ func removeStackContainers(ctx context.Context, slug string) (dockercli.Result, 
 	return dockercli.Run(ctx, 60*time.Second, args...)
 }
 
+// removeProjectLeft removes the networks, and the volumes if asked to, that compose made for a stack.
+func removeProjectLeft(ctx context.Context, slug string, volumes bool) error {
+	kinds := []string{"network"}
+	if volumes {
+		kinds = append(kinds, "volume")
+	}
+	for _, kind := range kinds {
+		res, err := dockercli.Run(ctx, 30*time.Second, kind, "ls", "-q",
+			"--filter", "label=com.docker.compose.project=deplo-"+slug)
+		if names := splitLines(res.Stdout); err == nil && res.Code == 0 && len(names) > 0 {
+			res, err = dockercli.Run(ctx, 60*time.Second, append([]string{kind, "rm"}, names...)...)
+		}
+		if err != nil {
+			return err
+		}
+		if res.Code != 0 {
+			return errors.New(strings.TrimSpace(res.Stderr))
+		}
+	}
+	return nil
+}
+
 func (s *Service) removeStackFiles(slug string) {
 	s.restartWatch().forget(slug)
 	_ = os.Remove(s.stackPath(slug))
 	_ = os.Remove(s.legacyEnvPath(slug))
-	_ = os.Remove(filepath.Join(s.stackDir, "files", slug, ".env"))
+	_ = os.Remove(filepath.Join(s.filesRoot(slug), ".env"))
 	_ = os.RemoveAll(s.filesRoot(slug))
 	s.removeWorkingCopy(slug)
 }
@@ -227,7 +294,7 @@ func (s *Service) Reroute(ctx context.Context, req *pb.RerouteRequest) (*pb.Stac
 var composeServiceName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
 
 // rerouteLocked is Reroute for a caller that holds the stack's lock.
-func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*pb.StackResult, error) {
+func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (out *pb.StackResult, _ error) {
 	slug := req.GetSlug()
 	name := "deplo-" + slug
 
@@ -241,15 +308,24 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	if err := os.MkdirAll(s.stackDir, 0o755); err != nil {
 		return &pb.StackResult{Ok: false, Error: "create stack dir: " + err.Error()}, nil
 	}
-	if err := ensureTenantNetwork(ctx, req.GetNetwork()); err != nil {
+	if err := s.ensureTenantNetwork(ctx, req.GetNetwork()); err != nil {
 		return &pb.StackResult{Ok: false, Error: "ensure network: " + err.Error()}, nil
 	}
 
 	stackFile := s.stackPath(slug)
-	if err := os.Chmod(stackFile, 0o600); err != nil && !os.IsNotExist(err) {
-		return nil, err
+	was, readErr := os.ReadFile(stackFile)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return &pb.StackResult{Ok: false, Error: "read stack file: " + readErr.Error()}, nil
 	}
-	if err := os.WriteFile(stackFile, []byte(req.GetComposeYaml()), 0o600); err != nil {
+	// The panel reads this file back to tell what still has to change: one that never came up must not stay in it.
+	defer func() {
+		if readErr == nil && !out.GetOk() {
+			if err := writeFileAtomic(stackFile, was, 0o600); err != nil {
+				log.Printf("deplo-agent: put the stack file of %s back: %v", slug, err)
+			}
+		}
+	}()
+	if err := writeFileAtomic(stackFile, []byte(req.GetComposeYaml()), 0o600); err != nil {
 		return &pb.StackResult{Ok: false, Error: "write stack file: " + err.Error()}, nil
 	}
 
@@ -267,6 +343,9 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 		if envFile, projectDir, err = s.writeComposeEnv(slug, req.GetEnv()); err != nil {
 			return &pb.StackResult{Ok: false, Error: "write env file: " + err.Error()}, nil
 		}
+	} else if root := s.filesRoot(slug); isFile(filepath.Join(root, ".env")) {
+		// A stack deployed with no variables still finds its relative configs, secrets and env files here.
+		envFile, projectDir = os.DevNull, root
 	}
 	if err := admitStackImages(ctx, composeBaseArgs(name, stackFile, envFile, projectDir), req.GetPullImages()); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
@@ -274,6 +353,8 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	if err := s.stripSourceLinks(slug); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
 	}
+	// Past here a caller that goes away must not leave the App half recreated.
+	ctx = context.WithoutCancel(ctx)
 	// Again, after the pulls: the stack still running could have swapped a link in since.
 	if err := s.checkStackBinds(slug, req.GetComposeYaml(), req.GetFilesBindSources()); err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil
@@ -286,7 +367,7 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 		}
 		args := append(composeBaseArgs(name, stackFile, envFile, projectDir), "up", "-d", "--no-deps")
 		args = append(append(args, sanitizeComposeArgs(req.GetComposeUpArgs())...), only...)
-		res, err := dockercli.Run(ctx, 120*time.Second, args...)
+		res, err := dockercli.Run(ctx, stackUpTimeout, args...)
 		if err != nil {
 			return &pb.StackResult{Ok: false, Error: err.Error()}, nil
 		}
@@ -295,10 +376,10 @@ func (s *Service) rerouteLocked(ctx context.Context, req *pb.RerouteRequest) (*p
 	held := heldBack(ctx, name, lateServices(req.GetComposeYaml(), nil))
 	composeArgs := withoutLate(composeUpArgs(name, stackFile, envFile, projectDir, false, req.GetComposeUpArgs()), held)
 
-	res, err := dockercli.Run(ctx, 120*time.Second, composeArgs...)
+	res, err := dockercli.Run(ctx, stackUpTimeout, composeArgs...)
 	if err == nil && res.Code == 0 && len(held) > 0 {
 		// ponytail: a reroute carries no ready check, so "ready" here is the rest of the stack being up.
-		res, err = dockercli.Run(ctx, 120*time.Second, lateUp(composeBaseArgs(name, stackFile, envFile, projectDir), held)...)
+		res, err = dockercli.Run(ctx, stackUpTimeout, lateUp(composeBaseArgs(name, stackFile, envFile, projectDir), held)...)
 	}
 	if err != nil {
 		return &pb.StackResult{Ok: false, Error: err.Error()}, nil

@@ -3,43 +3,46 @@ package server
 import (
 	"context"
 	"encoding/json"
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 // The dangling-images scope prunes untagged layers.
-func TestDockerCleanup_danglingImagesArgv_neverAll(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		minAgeHours int32
-		want        string
-	}{
-		{"with an age filter", 168, "image prune --force --filter until=168h"},
-		{"without one", 0, "image prune --force"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newFixture(t)
-			h.install(t)
-			if _, err := newService(t).DockerCleanup(context.Background(), &pb.DockerCleanupRequest{
-				Scopes:      []pb.CleanupScope{pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES},
-				MinAgeHours: tc.minAgeHours,
-			}); err != nil {
-				t.Fatalf("DockerCleanup: %v", err)
-			}
-			got := h.argv()
-			if len(got) != 1 || got[0] != tc.want {
-				t.Fatalf("argv = %q, want [%q]", got, tc.want)
-			}
-			for _, a := range got {
-				if strings.Contains(a, " -a") || strings.Contains(a, "--all") {
-					t.Fatalf("image prune must never be -a/--all, got %q", a)
-				}
-			}
-		})
+// `docker image prune` breaks the pulls running beside it, so a dangling image goes by itself.
+func TestDockerCleanup_danglingImages_oneByOne(t *testing.T) {
+	now, old := time.Now().Format(time.RFC3339Nano), time.Now().Add(-30*24*time.Hour).Format(time.RFC3339Nano)
+	digest := "shop@sha256:" + strings.Repeat("e", 64)
+	h := newFixture(t)
+	h.danglingImages = []string{"idle", "young", "inuse", "bydigest", "justpulled"}
+	h.imageRows = map[string]string{
+		"idle":       "sha256:idle|||" + old + "|500000000||||",
+		"young":      "sha256:young|||" + now + "|1||||",
+		"inuse":      "sha256:aaa|||" + old + "|1||||",
+		"bydigest":   "sha256:bydigest|||" + old + "|700|||0001-01-01T00:00:00Z||" + digest + ",",
+		"justpulled": "sha256:justpulled|||" + old + "|1|||" + now + "||",
+	}
+	h.install(t)
+
+	resp, err := newService(t).DockerCleanup(context.Background(), &pb.DockerCleanupRequest{
+		Scopes:      []pb.CleanupScope{pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES},
+		MinAgeHours: 24,
+	})
+	if err != nil {
+		t.Fatalf("DockerCleanup: %v", err)
+	}
+	want := []string{"rmi sha256:idle", "rmi " + digest}
+	if got := h.argv(); !slices.Equal(got, want) {
+		t.Fatalf("argv = %q, want %q", got, want)
+	}
+	r := resultFor(t, resp, pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES)
+	if r.GetItemsRemoved() != 2 || r.GetReclaimedBytes() != 500000700 {
+		t.Errorf("result = %d items, %d bytes", r.GetItemsRemoved(), r.GetReclaimedBytes())
 	}
 }
 
@@ -140,6 +143,7 @@ func TestDockerCleanup_unusedAppImages_forgedSlugCannotEvict(t *testing.T) {
 		t.Fatalf("argv = %q, want none - a foreign image evicted the app's own generation", got)
 	}
 }
+
 func TestRepoOf(t *testing.T) {
 	for ref, want := range map[string]string{
 		"deplo/shop:dpl_abc123":            "deplo/shop",
@@ -269,30 +273,6 @@ func TestDockerCleanup_unusedAppImages_keepPerSlugFloorsAtOne(t *testing.T) {
 	}
 }
 
-// items_removed for dangling images is a post-prune OBSERVATION, not our pre-flight guess: an image whose timestamp we cannot parse is never a CANDIDATE of ours (olderThan refuses it), but once docker's own filter removes it the diff counts it anyway.
-func TestDockerCleanup_danglingCount_isPostPruneDiff(t *testing.T) {
-	h := newFixture(t)
-	h.danglingImages = []string{"ddd1111", "xxx2222"}
-	h.imageRows["xxx2222"] = "sha256:xxx|<no value>|<no value>|not-a-timestamp|700000000"
-	h.install(t)
-
-	resp, err := newService(t).DockerCleanup(context.Background(), &pb.DockerCleanupRequest{
-		Scopes:      []pb.CleanupScope{pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES},
-		MinAgeHours: 168,
-	})
-	if err != nil {
-		t.Fatalf("DockerCleanup: %v", err)
-	}
-	r := resultFor(t, resp, pb.CleanupScope_CLEANUP_SCOPE_DANGLING_IMAGES)
-	if r.GetItemsRemoved() != 2 {
-		t.Errorf("items_removed = %d, want 2 (the post-prune diff, not the 1-candidate guess)",
-			r.GetItemsRemoved())
-	}
-	if r.GetReclaimedBytes() != 1500000000 {
-		t.Errorf("reclaimed_bytes = %d, want docker's own total", r.GetReclaimedBytes())
-	}
-}
-
 // A compose stack builds one image per SERVICE under one deplo.slug, and the map is keyed by slug alone - so an app's number has to apply to each of its services independently, exactly as the scalar always did.
 func TestDockerCleanup_unusedAppImages_keepPerSlugAppliesPerService(t *testing.T) {
 	h := newFixture(t)
@@ -371,7 +351,7 @@ func TestDockerCleanup_unusedPulledImages_allowList(t *testing.T) {
 			strings.Split(tags, ",")[0] + "|" + managed + "|\"" + lastTag + "\"|" + tags + "|" + repoOf(strings.Split(tags, ",")[0]) + "@sha256:" + strings.Repeat("a", 64)
 	}
 	for _, tag := range []string{"kanboard/kanboard:latest", "louislam/uptime-kuma:2", "louislam/uptime-kuma:2.1.0",
-		"ghcr.io/railwayapp/railpack-frontend:v0.43.0"} {
+		"ghcr.io/railwayapp/railpack-frontend:v0.46.2"} {
 		h.registryRefs[tag] = true
 		h.registryRefs[repoOf(tag)+"@sha256:"+strings.Repeat("a", 64)] = true
 	}
@@ -380,7 +360,7 @@ func TestDockerCleanup_unusedPulledImages_allowList(t *testing.T) {
 	h.imageRows["p2"] = row("p2", "", old, "louislam/uptime-kuma:2,louislam/uptime-kuma:2.1.0")
 	h.imageRows["p3"] = row("p3", "true", old, "deplo/web:dpl_1")
 	h.imageRows["p4"] = row("p4", "", fresh, "nginx:alpine")
-	h.imageRows["p5"] = row("p5", "", old, "ghcr.io/railwayapp/railpack-frontend:v0.43.0")
+	h.imageRows["p5"] = row("p5", "", old, "ghcr.io/railwayapp/railpack-frontend:v0.46.2")
 	h.imageRows["p6"] = row("aaa", "", old, "postgres:16-alpine")
 	h.install(t)
 

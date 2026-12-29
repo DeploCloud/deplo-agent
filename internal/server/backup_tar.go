@@ -8,9 +8,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -35,34 +37,52 @@ func validateVolumeName(name string) error {
 	return nil
 }
 
-// addDirToTar reads through an os.Root: an app's container can swap a file for a link mid-walk (AGT-03).
+// addDirToTar archives all of root under prefix.
 func addDirToTar(tw *tar.Writer, root, prefix string) error {
+	_, err := addPathToTar(tw, root, ".", prefix)
+	return err
+}
+
+// addPathToTar archives start, a folder or a file below root, and counts its files. It reads through an os.Root:
+// an app's container can swap a file for a link mid-walk (AGT-03).
+func addPathToTar(tw *tar.Writer, root, start, prefix string) (files int, err error) {
 	r, err := os.OpenRoot(root)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer r.Close()
+	baseUID, baseGID, _ := usernsRoot(context.Background())
+	// The ids as a container sees them: the server that extracts may remap them differently, or not at all.
+	owned := func(hdr *tar.Header, fi fs.FileInfo) *tar.Header {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			hdr.Uid, hdr.Gid = max(int(st.Uid)-baseUID, 0), max(int(st.Gid)-baseGID, 0)
+		}
+		return hdr
+	}
 	fsys := r.FS()
-	return fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(fsys, start, func(p string, d fs.DirEntry, err error) (ferr error) {
+		// The app runs while its files are read: one it deletes meanwhile is not in the backup, and no reason to fail it.
+		defer func() {
+			if p != start && errors.Is(ferr, fs.ErrNotExist) {
+				ferr = nil
+			}
+		}()
 		if err != nil {
 			return err
-		}
-		if p == "." {
-			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
-		name := prefix + "/" + p
+		name := path.Join(prefix, p)
 		switch {
 		case info.IsDir():
-			return tw.WriteHeader(&tar.Header{
+			return tw.WriteHeader(owned(&tar.Header{
 				Name:     name + "/",
-				Mode:     0o755,
+				Mode:     int64(info.Mode().Perm()),
 				Typeflag: tar.TypeDir,
 				ModTime:  info.ModTime(),
-			})
+			}, info))
 		case info.Mode().IsRegular():
 			f, err := openRegular(r, p, os.O_RDONLY, 0)
 			if errors.Is(err, errNotRegular) {
@@ -78,25 +98,39 @@ func addDirToTar(tw *tar.Writer, root, prefix string) error {
 			if err != nil {
 				return err
 			}
-			hdr := &tar.Header{
+			hdr := owned(&tar.Header{
 				Name:     name,
 				Mode:     int64(fi.Mode().Perm()),
 				Size:     fi.Size(),
 				Typeflag: tar.TypeReg,
 				ModTime:  fi.ModTime(),
-			}
+			}, fi)
 			if err := tw.WriteHeader(hdr); err != nil {
 				return err
 			}
+			files++
 			n, err := io.CopyN(tw, f, hdr.Size)
 			if err == io.EOF {
 				_, err = io.CopyN(tw, zeroReader{}, hdr.Size-n)
 			}
 			return err
+		case info.Mode()&fs.ModeSymlink != 0:
+			to, err := r.Readlink(p)
+			if err != nil {
+				return err
+			}
+			return tw.WriteHeader(owned(&tar.Header{
+				Name:     name,
+				Linkname: to,
+				Mode:     0o777,
+				Typeflag: tar.TypeSymlink,
+				ModTime:  info.ModTime(),
+			}, info))
 		default:
 			return nil
 		}
 	})
+	return files, err
 }
 
 func addBytesToTar(tw *tar.Writer, name string, content []byte) error {
@@ -122,7 +156,13 @@ func extractToDir(root, rel string, hdr *tar.Header, r io.Reader) error {
 		return fmt.Errorf("archive entry %q escapes the target dir", rel)
 	}
 	name := strings.TrimPrefix(filepath.Clean("/"+rel), "/")
-	if hdr.Typeflag != tar.TypeDir && hdr.Typeflag != tar.TypeReg {
+	switch hdr.Typeflag {
+	case tar.TypeDir, tar.TypeReg:
+	case tar.TypeSymlink:
+		if name == "" || !linkStaysInside(name, hdr.Linkname, false) {
+			return nil
+		}
+	default:
 		return nil
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -136,14 +176,24 @@ func extractToDir(root, rel string, hdr *tar.Header, r io.Reader) error {
 	defer dir.Close()
 	if hdr.Typeflag == tar.TypeDir {
 		if name == "" {
-			return nil
+			name = "."
+		} else if err := dir.MkdirAll(name, 0o755); err != nil {
+			return err
 		}
-		return dir.MkdirAll(name, 0o755)
+		giveBack(dir, name, hdr)
+		return nil
 	}
 	if parent := filepath.Dir(name); parent != "." {
 		if err := dir.MkdirAll(parent, 0o755); err != nil {
 			return err
 		}
+	}
+	if hdr.Typeflag == tar.TypeSymlink {
+		if err := dir.Symlink(hdr.Linkname, name); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		lchownBack(dir, name, hdr)
+		return nil
 	}
 	f, err := openRegular(dir, name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777))
 	if errors.Is(err, errNotRegular) {
@@ -153,15 +203,37 @@ func extractToDir(root, rel string, hdr *tar.Header, r io.Reader) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(f, r)
-	return err
+	if _, err := io.Copy(f, r); err != nil {
+		return err
+	}
+	giveBack(dir, name, hdr)
+	return nil
+}
+
+// giveBack puts back who owns an extracted entry and its mode: an App that is not root writes its files by them.
+func giveBack(dir *os.Root, name string, hdr *tar.Header) {
+	lchownBack(dir, name, hdr)
+	_ = dir.Chmod(name, os.FileMode(hdr.Mode&0o777))
+}
+
+// maxContainerID is the last id Docker maps: an uploaded archive must not name one outside, which is a user of the host.
+const maxContainerID = 65535
+
+func lchownBack(dir *os.Root, name string, hdr *tar.Header) {
+	if hdr.Uid < 0 || hdr.Gid < 0 || hdr.Uid > maxContainerID || hdr.Gid > maxContainerID {
+		return
+	}
+	uid, gid, _ := usernsRoot(context.Background())
+	if uid, gid = uid+hdr.Uid, gid+hdr.Gid; uid != 0 || gid != 0 {
+		_ = dir.Lchown(name, uid, gid)
+	}
 }
 
 func wipeVolume(ctx context.Context, vol string) error {
 	if err := validateVolumeName(vol); err != nil {
 		return err
 	}
-	code, err := dockercli.Stream(ctx, 5*time.Minute, func(string) {}, "",
+	code, err := dockercli.Stream(ctx, restoreExtractTimeout, func(string) {}, nil,
 		volumeHelperRun(ctx, "-v", vol+":/v", volumeHelperImage,
 			// A glob that matches nothing already exits 0, so a non-zero exit is a file that stayed.
 			"sh", "-c", `rm -rf /v/..?* /v/.[!.]* /v/* && [ -z "$(ls -A /v)" ]`)...)

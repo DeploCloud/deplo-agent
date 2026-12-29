@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,7 +61,8 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, standIn b
 	}
 	e.log("command", upLog)
 	tail := &lineTail{max: 50}
-	code, err := dockercli.StreamEnv(ctx, 15*time.Minute, func(l string) { tail.add(l); e.log("info", l) },
+	forks := teamForks(req)
+	code, err := dockercli.Stream(ctx, 15*time.Minute, func(l string) { tail.add(l); e.log("info", l) },
 		dockerConfigEnv(req), composeArgs...)
 	if err != nil {
 		e.result(false, "compose up: "+err.Error(), "")
@@ -67,7 +70,10 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, standIn b
 	}
 	if code != 0 {
 		msg := fmt.Sprintf("docker compose up failed (exit %d)", code)
-		if hint := startHint(0, tail.lines); hint != "" {
+		if processLimitHit(req, forks) {
+			e.quotaFailure = pb.QuotaFailure_QUOTA_FAILURE_PROCESSES
+			msg += ". " + processesMessage
+		} else if hint := startHint(0, tail.lines); hint != "" {
 			msg += ". " + hint
 		}
 		e.result(false, msg, "")
@@ -78,12 +84,8 @@ func (s *Service) upLocked(ctx context.Context, req *pb.DeployRequest, standIn b
 
 func (s *Service) writeStackFiles(req *pb.DeployRequest, e *emitter) (envFile, projectDir string, ok bool) {
 	stackFile := s.stackPath(req.GetSlug())
-	if err := os.WriteFile(stackFile, []byte(req.GetComposeYaml()), 0o600); err != nil {
+	if err := writeFileAtomic(stackFile, []byte(req.GetComposeYaml()), 0o600); err != nil {
 		e.result(false, "write stack file: "+err.Error(), "")
-		return "", "", false
-	}
-	if err := os.Chmod(stackFile, 0o600); err != nil {
-		e.result(false, "secure stack file: "+err.Error(), "")
 		return "", "", false
 	}
 	if !isStack(req) {
@@ -100,11 +102,36 @@ func (s *Service) writeStackFiles(req *pb.DeployRequest, e *emitter) (envFile, p
 	return envFile, projectDir, true
 }
 
-func renderEnvFile(env map[string]string) string {
-	return sortedEnvLines(env, func(v string) string {
-		v = strings.ReplaceAll(v, "\r\n", " ")
-		return strings.ReplaceAll(v, "\n", " ")
-	})
+// writeReadableStack is writeStackFiles for a stack Docker can read. One it cannot never stays on disk: the release
+// still running would neither stop nor start, and a delete would leave its data behind.
+func (s *Service) writeReadableStack(ctx context.Context, req *pb.DeployRequest, e *emitter) (envFile, projectDir string, ok bool) {
+	stackFile := s.stackPath(req.GetSlug())
+	was, readErr := os.ReadFile(stackFile)
+	envFile, projectDir, ok = s.writeStackFiles(req, e)
+	if !ok {
+		return "", "", false
+	}
+	res, err := dockercli.RunEnv(ctx, 2*time.Minute, dockerConfigEnv(req),
+		append(composeBaseArgs("deplo-"+req.GetSlug(), stackFile, envFile, projectDir), "config", "--quiet")...)
+	if err == nil && res.Code == 0 {
+		return envFile, projectDir, true
+	}
+	switch {
+	case readErr == nil:
+		err = errors.Join(err, writeFileAtomic(stackFile, was, 0o600))
+	case errors.Is(readErr, os.ErrNotExist):
+		err = errors.Join(err, os.Remove(stackFile))
+	}
+	if ctx.Err() != nil {
+		e.result(false, deployCanceled, "")
+		return "", "", false
+	}
+	msg := unreadableStack(stackFile, res.Stderr)
+	if err != nil {
+		msg += " " + err.Error()
+	}
+	e.result(false, msg, "")
+	return "", "", false
 }
 
 func renderComposeEnvFile(env map[string]string) string {
@@ -122,13 +149,8 @@ var dotenvEscape = strings.NewReplacer(
 )
 
 func sortedEnvLines(env map[string]string, encode func(string) string) string {
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var b strings.Builder
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(env)) {
 		b.WriteString(k)
 		b.WriteByte('=')
 		b.WriteString(encode(env[k]))
@@ -154,7 +176,7 @@ func (s *Service) writeMountFiles(slug string, mounts []*pb.MountFile, e *emitte
 }
 
 func (s *Service) writeComposeEnv(slug string, env map[string]string) (string, string, error) {
-	projectDir := filepath.Join(s.stackDir, "files", slug)
+	projectDir := s.filesRoot(slug)
 	if err := os.MkdirAll(projectDir, 0o700); err != nil {
 		return "", "", err
 	}
@@ -169,14 +191,7 @@ func (s *Service) writeComposeEnv(slug string, env map[string]string) (string, s
 }
 
 func composeUpArgs(project, stackFile, envFile, projectDir string, forceRecreate bool, extra []string) []string {
-	args := []string{"compose", "-p", project, "-f", stackFile}
-	if projectDir != "" {
-		args = append(args, "--project-directory", projectDir)
-	}
-	if envFile != "" {
-		args = append(args, "--env-file", envFile)
-	}
-	args = append(args, "up", "-d", "--remove-orphans")
+	args := append(composeBaseArgs(project, stackFile, envFile, projectDir), "up", "-d", "--remove-orphans")
 	if forceRecreate {
 		args = append(args, "--force-recreate")
 	}

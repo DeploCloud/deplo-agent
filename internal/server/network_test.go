@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,7 @@ import (
 
 // An empty network is a control-plane bug, not a reason to fall back to a shared one: there is no shared network any more, so guessing would put the stack somewhere no Environment owns.
 func TestEnsureTenantNetwork_emptyNameIsRefused(t *testing.T) {
-	err := ensureTenantNetwork(context.Background(), "")
+	err := (&Service{dataBase: t.TempDir()}).ensureTenantNetwork(context.Background(), "")
 	if err == nil {
 		t.Fatal("expected an error for an empty network name")
 	}
@@ -125,7 +124,7 @@ func TestNetworkState_readsDockersTimestamp(t *testing.T) {
 
 // A BUILD-ONLY deploy compiles for a machine it is not: no stack is written and nothing is brought up, so no network is needed.
 func TestBuildOnlyDeploy_needsNoNetwork(t *testing.T) {
-	if err := ensureTenantNetwork(context.Background(), ""); err == nil {
+	if err := (&Service{dataBase: t.TempDir()}).ensureTenantNetwork(context.Background(), ""); err == nil {
 		t.Fatal("a non-build deploy must still refuse an empty network")
 	}
 	req := &pb.DeployRequest{BuildOnly: true, Network: ""}
@@ -137,23 +136,9 @@ func TestBuildOnlyDeploy_needsNoNetwork(t *testing.T) {
 // The refusal is BEFORE docker: a platform name arriving here would put a tenant beside the panel, so it never reaches `network create`.
 func TestEnsureTenantNetwork_refusesWhatIsNotATenantNetwork(t *testing.T) {
 	for _, n := range []string{"", "deplo", "deplo-internal", "deplo-socket", "bridge"} {
-		if err := ensureTenantNetwork(context.Background(), n); err == nil {
+		if err := (&Service{dataBase: t.TempDir()}).ensureTenantNetwork(context.Background(), n); err == nil {
 			t.Errorf("ensureTenantNetwork(%q) must refuse", n)
 		}
-	}
-}
-
-// The ceiling is invisible until a deploy fails on it, and the hosts that hit it are the ones installed before the installer began widening the pools.
-func TestNetworkHeadroom_silentWhenPoolsAreWidened(t *testing.T) {
-	if _, err := os.Stat("/etc/docker/daemon.json"); err != nil {
-		t.Skip("no daemon.json on this host")
-	}
-	b, err := os.ReadFile("/etc/docker/daemon.json")
-	if err != nil || !strings.Contains(string(b), "default-address-pools") {
-		t.Skip("pools not configured here; the warning path is the one under test elsewhere")
-	}
-	if got := dockercli.NetworkHeadroom(context.Background()); got != "" {
-		t.Errorf("a widened pool must warn about nothing, got: %q", got)
 	}
 }
 

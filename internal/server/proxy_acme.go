@@ -151,7 +151,7 @@ func readProxyACME(composePath string) (proxyACME, error) {
 	cas := map[string]string{}
 	for _, svc := range doc.Services {
 		inside := ""
-		for _, f := range composeList(svc.Command, " ") {
+		for _, f := range composeList(svc.Command) {
 			if m := caserverFlag.FindStringSubmatch(f); m != nil {
 				cas[m[1]] = m[2]
 			}
@@ -199,8 +199,8 @@ func storeOnHost(composePath, inside string, volumes []any) string {
 	return ""
 }
 
-// composeList reads a compose list, a "KEY: value" map as KEY=value, or a single string split on sep.
-func composeList(v any, sep string) []string {
+// composeList reads a compose list, a "KEY: value" map as KEY=value, or a single string split on its spaces.
+func composeList(v any) []string {
 	var out []string
 	switch c := v.(type) {
 	case []any:
@@ -214,9 +214,6 @@ func composeList(v any, sep string) []string {
 			out = append(out, fmt.Sprintf("%s=%v", k, x))
 		}
 	case string:
-		if sep == "" {
-			return []string{c}
-		}
 		out = strings.Fields(c)
 	}
 	return out

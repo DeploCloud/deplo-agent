@@ -3,12 +3,13 @@ package server
 import (
 	"context"
 	"fmt"
-	pb "github.com/DeploCloud/deplo-agent/gen"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
 func TestDockerCleanupRegression_modernScopeReclaimsBuildkit(t *testing.T) {

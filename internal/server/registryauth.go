@@ -14,12 +14,16 @@ import (
 // dockerConfigDirs maps a deploy id to its registry config dir: a random one, so nobody can plant it first.
 var dockerConfigDirs sync.Map
 
+// dockerConfigEnv is what the docker commands of this deploy alone run with: its registry logins, its build policy.
 func dockerConfigEnv(req *pb.DeployRequest) []string {
-	dir, ok := dockerConfigDirs.Load(req.GetDeployId())
-	if len(req.GetRegistryAuth()) == 0 || !ok {
-		return nil
+	var env []string
+	if dir, ok := dockerConfigDirs.Load(req.GetDeployId()); ok && len(req.GetRegistryAuth()) > 0 {
+		env = append(env, "DOCKER_CONFIG="+dir.(string))
 	}
-	return []string{"DOCKER_CONFIG=" + dir.(string)}
+	if file, ok := stackPolicies.Load(req.GetDeployId()); ok {
+		env = append(env, sourcePolicyEnv+"="+file.(string))
+	}
+	return env
 }
 
 func writeDockerConfig(req *pb.DeployRequest) (func(), error) {

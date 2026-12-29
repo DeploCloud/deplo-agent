@@ -2,10 +2,15 @@ package server
 
 import (
 	"context"
+	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -38,6 +43,8 @@ var shellCandidates = []shellCandidate{
 }
 
 const shellTTL = 5 * time.Minute
+
+var shellProbeWait = 5 * time.Second
 
 // execOutputTailBytes bounds what a container can make the agent buffer per stream on one Exec.
 const execOutputTailBytes = 1 << 20
@@ -77,27 +84,33 @@ func evictShellCacheLocked(now time.Time) {
 	}
 }
 
-func resolveShellPlan(ctx context.Context, name, image string) shellPlan {
+var errNoShellAnswer = errors.New("the container did not answer in time, so nothing was run: try again")
+
+// resolveShellPlan errors when the container did not answer, which is not the same as having no shell.
+func resolveShellPlan(ctx context.Context, name, image string) (shellPlan, error) {
 	shellCacheMu.Lock()
 	hit, ok := shellCache[name]
 	shellCacheMu.Unlock()
 	if ok && hit.image == image && time.Since(hit.at) < shellTTL {
-		return hit.plan
+		return hit.plan, nil
 	}
 
 	plan := shellPlan{run: nil}
 	for _, c := range shellCandidates {
 		args := append([]string{"exec", name}, c.probe...)
-		res, err := dockercli.RunTail(ctx, 5*time.Second, execOutputTailBytes, args...)
-		if err != nil {
-			return shellPlan{run: nil}
+		res, err := dockercli.RunTail(ctx, shellProbeWait, execOutputTailBytes, args...)
+		if err != nil || res.Code < 0 {
+			return shellPlan{run: nil}, errNoShellAnswer
 		}
 		if res.Code == 0 {
 			plan = shellPlan{run: c.run}
 			break
 		}
+		if strings.Contains(res.Stderr, "executable file not found in $PATH") {
+			continue // The image has no such shell, but maybe the next one.
+		}
 		if isDockerLevelStderr(res.Stderr) {
-			return shellPlan{run: nil}
+			return shellPlan{run: nil}, nil
 		}
 	}
 	shellCacheMu.Lock()
@@ -107,11 +120,11 @@ func resolveShellPlan(ctx context.Context, name, image string) shellPlan {
 	}
 	shellCache[name] = shellCacheEntry{plan: plan, image: image, at: now}
 	shellCacheMu.Unlock()
-	return plan
+	return plan, nil
 }
 
 func shellLabelFor(ctx context.Context, name, image string) string {
-	plan := resolveShellPlan(ctx, name, image)
+	plan, _ := resolveShellPlan(ctx, name, image)
 	if plan.raw() {
 		return "raw exec (no shell)"
 	}
@@ -155,7 +168,7 @@ func splitArgv(s string) []string {
 	return out
 }
 
-// Exec runs a command in a container (docker exec), mirroring lib/infra/docker.ts execInContainer + lib/data/console.ts execInContainer's shell/raw dispatch.
+// Exec runs a command in a container: through its shell, or split into arguments when it has none.
 func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecResponse, error) {
 	if err := assertOwned(ctx, req.GetContainer(), req.GetProjectId()); err != nil {
 		return nil, err
@@ -166,23 +179,15 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 		return &pb.ExecResponse{Code: 0, RawMode: false}, nil
 	}
 
-	plan := resolveShellPlan(ctx, name, req.GetImage())
-	if !plan.raw() {
-		res, err := runExec(ctx, append(append([]string{name}, plan.run...), command)...)
-		if err != nil {
-			return nil, err
-		}
-		return &pb.ExecResponse{
-			Code:    int32(res.Code),
-			Stdout:  res.Stdout,
-			Stderr:  res.Stderr,
-			RawMode: false,
-		}, nil
+	plan, err := resolveShellPlan(ctx, name, req.GetImage())
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
 	}
-
-	argv := splitArgv(command)
-	if len(argv) == 0 {
-		return &pb.ExecResponse{Code: 0, RawMode: true}, nil
+	argv := slices.Concat(plan.run, []string{command})
+	if plan.raw() {
+		if argv = splitArgv(command); len(argv) == 0 {
+			return &pb.ExecResponse{Code: 0, RawMode: true}, nil
+		}
 	}
 	res, err := runExec(ctx, append([]string{name}, argv...)...)
 	if err != nil {
@@ -192,7 +197,7 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 		Code:    int32(res.Code),
 		Stdout:  res.Stdout,
 		Stderr:  res.Stderr,
-		RawMode: true,
+		RawMode: plan.raw(),
 	}, nil
 }
 

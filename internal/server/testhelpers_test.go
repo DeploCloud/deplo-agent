@@ -22,8 +22,13 @@ func TestMain(m *testing.M) {
 		os.Exit(StageSync(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	buildStepCgroupDir = ""
-	// The tests read the state files back at once: they are written in place.
-	stateWritesInline = true
+	// Nothing here asks this host's firewall, nor loads a module through it.
+	runNft = func(context.Context, string, ...string) (string, error) { return "", errors.New("no nft in the tests") }
+	// Nor turns its router adverts on: an IPv6 egress test would.
+	procIfInet6 = "/nonexistent/deplo-agent-test-if_inet6"
+	// Nor writes or removes a kernel setting it keeps for the next boot.
+	sysctlDir = "/nonexistent/deplo-agent-test-sysctl.d"
+	bandwidthEvery = time.Hour
 	// The tests' certificates come from no public root: only the authority test judges against one.
 	publicRoots = func() (*x509.CertPool, error) { return nil, errors.New("no public roots in the tests") }
 	if os.Getenv(realDockerEnv) != "1" {
@@ -70,6 +75,9 @@ func dockerOnPath(t *testing.T, body string) func() []string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Each fake docker answers `docker info` anew.
+	forgetUserns()
+	t.Cleanup(forgetUserns)
 	// A fake docker runs nothing to freeze: a hold pauses through it, unless a test gives it a cgroup.
 	was := containerCgroup
 	containerCgroup = func(context.Context, string) (string, error) { return "", errors.New("a fake docker runs nothing") }
@@ -96,4 +104,10 @@ func agentBinaryAt(t *testing.T, path string) {
 	was := captureExe
 	captureExe = func() (string, error) { return path, nil }
 	t.Cleanup(func() { captureExe = was })
+}
+
+func forgetUserns() {
+	userns.Lock()
+	defer userns.Unlock()
+	userns.read = false
 }

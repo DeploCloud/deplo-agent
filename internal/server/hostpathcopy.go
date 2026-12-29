@@ -3,10 +3,7 @@ package server
 import (
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -192,8 +189,8 @@ func (s *Service) ExportHostPath(
 	gz, _ := gzip.NewWriterLevel(cw, gzip.BestSpeed)
 
 	code, runErr := dockercli.PipeOut(ctx, volumeCopyTimeout, gz, nil,
-		volumeHelperRun(ctx, "-v", mount+":/v:ro", volumeHelperImage,
-			"tar", "-C", dir, "-cf", "-", entry)...)
+		volumeHelperRun(ctx, append(hostUserns(usernsRemapped(ctx)), "-v", mount+":/v:ro", volumeHelperImage,
+			"tar", "-C", dir, "-cf", "-", entry)...)...)
 	if cerr := gz.Close(); cerr != nil && runErr == nil {
 		return fmt.Errorf("export host path %q: finish gzip: %w", path, cerr)
 	}
@@ -219,104 +216,35 @@ func (s *Service) ImportHostPath(stream pb.Agent_ImportHostPathServer) error {
 	}
 	hdr := first.GetHeader()
 	if hdr == nil {
-		return sendHostPathResult(stream, false, 0, "", "first message must carry a header (path)")
+		return refuseHostPath(stream, "first message must carry a header (path)")
 	}
 	path, verr := s.validateHostPath(hdr.GetPath())
 	if verr != nil {
-		return sendHostPathResult(stream, false, 0, "", verr.Error())
+		return refuseHostPath(stream, verr.Error())
 	}
 	isFile := hdr.GetFile()
 	place, perr := s.importPlace(path, isFile)
 	if perr != nil {
-		return sendHostPathResult(stream, false, 0, "", perr.Error())
+		return refuseHostPath(stream, perr.Error())
 	}
 	defer place.close()
 
-	pr, pw := io.Pipe()
-	done := make(chan error, 1)
-	helper := importHelperName()
-	go func() {
-		code, perr := dockercli.PipeIn(ctx, volumeCopyTimeout, pr, nil,
-			volumeHelperRun(ctx, "-i", "--name", helper, "-v", place.mount+":/v", volumeHelperImage,
-				"tar", "-C", place.into, "-xf", "-")...)
-		if perr == nil && code != 0 {
-			perr = fmt.Errorf("host path extract exited %d", code)
-		}
-		_ = pr.CloseWithError(perr)
-		done <- perr
-	}()
-
-	gz, gzErr := newSanitizingGunzipPump(pw)
-	if gzErr != nil {
-		_ = pw.CloseWithError(gzErr)
-		<-done
-		return sendHostPathResult(stream, false, 0, "",
-			fmt.Sprintf("import host path %q: %v", path, gzErr))
-	}
-
-	var recvErr, wipeErr error
-	var received int64
-	digest := sha256.New()
-	wiped := false
-	for {
-		msg, rerr := stream.Recv()
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			recvErr = rerr
-			break
-		}
-		if data := msg.GetData(); len(data) > 0 {
-			if hdr.GetWipeFirst() && !isFile && !wiped {
-				if werr := place.wipe(); werr != nil {
-					wipeErr = werr
-					break
-				}
-				wiped = true
-			}
-			received += int64(len(data))
-			digest.Write(data)
-			if _, werr := gz.Write(data); werr != nil {
-				recvErr = werr
-				break
-			}
+	res := unpackImport(ctx, importTarget{
+		kind: "host path", name: path, bind: place.mount, into: place.into, userns: hostUserns(usernsRemapped(ctx)),
+		disk:      func() string { return place.mount },
+		wipeFirst: hdr.GetWipeFirst() && !isFile,
+		wipe:      func(context.Context) error { return place.wipe() },
+		wiping:    fmt.Sprintf("empty target %q", path),
+	}, func() ([]byte, error) {
+		msg, err := stream.Recv()
+		return msg.GetData(), err
+	})
+	if res.GetOk() && isFile {
+		if err := place.move(); err != nil {
+			return refuseHostPath(stream, fmt.Sprintf("import host path %q: %v", path, err))
 		}
 	}
-
-	gzCloseErr := gz.Close()
-	_ = pw.Close()
-	extractErr := <-done
-
-	failure := ""
-	switch {
-	case wipeErr != nil:
-		failure = fmt.Sprintf("empty target %q: %v", path, wipeErr)
-	case recvErr != nil:
-		failure = fmt.Sprintf("import host path %q: receive: %v", path, recvErr)
-	case gzCloseErr != nil:
-		failure = fmt.Sprintf("import host path %q: decompress: %v", path, gzCloseErr)
-	case extractErr != nil:
-		failure = fmt.Sprintf("import host path %q: extract: %v", path, extractErr)
-	case received == 0:
-		failure = fmt.Sprintf("import host path %q: the source sent no data", path)
-	}
-	if failure != "" {
-		if wiped || wipeErr != nil {
-			failure += abandonImport(helper, func(context.Context) error {
-				return place.wipe()
-			})
-		}
-		return stream.SendAndClose(importResult(false, 0, "", failure, &gz.drops))
-	}
-	if isFile {
-		if mvErr := place.move(); mvErr != nil {
-			return sendHostPathResult(stream, false, 0, "",
-				fmt.Sprintf("import host path %q: %v", path, mvErr))
-		}
-	}
-	return stream.SendAndClose(
-		importResult(true, received, hex.EncodeToString(digest.Sum(nil)), "", &gz.drops))
+	return stream.SendAndClose(res)
 }
 
 // importPlace is where an import lands. The helper binds mount at /v and extracts into into; every
@@ -416,12 +344,6 @@ func (p *importPlace) close() {
 	p.root.Close()
 }
 
-func sendHostPathResult(
-	stream pb.Agent_ImportHostPathServer,
-	ok bool,
-	bytesWritten int64,
-	sha256Hex string,
-	errMsg string,
-) error {
-	return stream.SendAndClose(importResult(ok, bytesWritten, sha256Hex, errMsg, nil))
+func refuseHostPath(stream pb.Agent_ImportHostPathServer, errMsg string) error {
+	return stream.SendAndClose(importResult(false, 0, "", errMsg, nil))
 }

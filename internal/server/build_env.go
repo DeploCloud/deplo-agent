@@ -1,7 +1,8 @@
 package server
 
 import (
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -9,7 +10,7 @@ import (
 
 // A tenant variable reaches root host processes (the docker client, railpack), so it
 // never takes a name that configures one: the loader, docker, BuildKit, or glibc's setuid list.
-var reservedEnvPrefixes = []string{"LD_", "DOCKER_", "BUILDKIT_", "BUILDX_", "COMPOSE_", "XDG_"}
+var reservedEnvPrefixes = []string{"LD_", "DOCKER_", "BUILDKIT_", "EXPERIMENTAL_BUILDKIT_", "BUILDX_", "COMPOSE_", "XDG_"}
 
 var reservedEnvNames = map[string]bool{
 	"HOME": true, "PATH": true, dockercli.MarkerEnv: true,
@@ -31,14 +32,9 @@ func reservedEnvName(k string) bool {
 }
 
 func buildEnvKeys(env map[string]string) []string {
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		if validRailpackSecret.MatchString(k) && !reservedEnvName(k) {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	return keys
+	return filterKeys(slices.Sorted(maps.Keys(env)), func(k string) bool {
+		return validRailpackSecret.MatchString(k) && !reservedEnvName(k)
+	})
 }
 
 func envKV(env map[string]string, keys []string) []string {

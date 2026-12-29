@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -125,8 +126,11 @@ func runningOn(ctx context.Context, vols []string, skip string) ([]string, error
 			continue
 		}
 		res, err := dockercli.Run(ctx, holdStepTimeout, "ps", "-q", "--no-trunc", "--filter", "status=running", "--filter", "volume="+v)
+		if err == nil && res.Code != 0 {
+			err = fmt.Errorf("docker ps exited %d: %s", res.Code, strings.TrimSpace(res.Stderr))
+		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("could not see whether the app runs, so its data was not copied: %w", err)
 		}
 		for _, id := range strings.Fields(res.Stdout) {
 			if skip != "" && strings.HasPrefix(id, skip) {
@@ -270,7 +274,7 @@ func freezeDir(dir string, on bool) error {
 var containerCgroup = func(ctx context.Context, id string) (string, error) {
 	res, err := dockercli.Run(ctx, holdStepTimeout, "inspect", "-f", "{{.State.Pid}} {{.State.Paused}}", id)
 	if err != nil || res.Code != 0 {
-		return "", fmt.Errorf("inspect %s: %v %s", id, err, res.Stderr)
+		return "", fmt.Errorf("inspect %s: %s", id, combineErr(err, res.Stderr))
 	}
 	// Docker's own pause freezes the same folder: only Docker undoes it.
 	pid, paused, _ := strings.Cut(strings.TrimSpace(res.Stdout), " ")
@@ -336,23 +340,42 @@ func frozen(ctx context.Context, id string) bool {
 	return err == nil && strings.TrimSpace(string(b)) == "1"
 }
 
+// holdSweepWait is how long a start waits for the sweep below: an update that answers late is undone (AGT-08).
+var holdSweepWait = 5 * time.Second
+
 // sweepBackupHolds unpauses what an earlier run of this agent paused for a copy and never released, and says
-// whether it unpaused anything.
+// whether there was anything. What takes longer than holdSweepWait goes on behind the start, until it works.
 func sweepBackupHolds(dir string) bool {
 	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
-	for _, f := range files {
-		var ids []string
-		if b, err := os.ReadFile(f); err == nil {
-			_ = json.Unmarshal(b, &ids)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		ok := unpauseAll(ctx, ids) == nil
-		cancel()
-		if ok {
-			_ = os.Remove(f)
-		}
+	if len(files) == 0 {
+		return false
 	}
-	return len(files) > 0
+	var left sync.WaitGroup
+	for _, f := range files {
+		left.Go(func() {
+			var ids []string
+			if b, err := os.ReadFile(f); err == nil {
+				_ = json.Unmarshal(b, &ids)
+			}
+			for ; ; time.Sleep(holdRetry) {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				err := unpauseAll(ctx, ids)
+				cancel()
+				if err == nil {
+					break
+				}
+				log.Printf("deplo-agent: an app a backup paused is not running again yet: %v", err)
+			}
+			_ = os.Remove(f)
+		})
+	}
+	done := make(chan struct{})
+	go func() { left.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(holdSweepWait):
+	}
+	return true
 }
 
 func (s *Service) markHeld(id string, on bool) {

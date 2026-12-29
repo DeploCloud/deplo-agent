@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
@@ -192,10 +193,11 @@ func TestNewTakesDownAStandInARestartLeftBehind(t *testing.T) {
 	mustWrite(t, filepath.Join(dir, "web.yml"), "services: {deplo-web: {image: deplo/web:1}}\n")
 	mustWrite(t, filepath.Join(dir, "web_next.yml"), "services: {deplo-web_next: {image: deplo/web:2}}\n")
 	New(dir, t.TempDir(), "/", "")
+	waitWithin(t, 10*time.Second, "the stand-in's stack file to go", func() bool {
+		_, err := os.Stat(filepath.Join(dir, "web_next.yml"))
+		return os.IsNotExist(err)
+	})
 	if callAt(calls(), standInUp, "down") < 0 || callAt(calls(), liveUp) >= 0 {
 		t.Fatalf("want only the stand-in taken down, got %q", calls())
-	}
-	if _, err := os.Stat(filepath.Join(dir, "web_next.yml")); !os.IsNotExist(err) {
-		t.Fatal("the stand-in's stack file is still there")
 	}
 }

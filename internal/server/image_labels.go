@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,7 +30,7 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 	env := dockerConfigEnv(req)
 	steps := [][]string{
 		stackPullArgs(base),
-		append(append([]string{}, base...), "build",
+		append(slices.Clone(base), "build",
 			"--build-arg", "BUILDKIT_CACHE_MOUNT_NS="+s.cacheNamespace(req.GetSlug())),
 	}
 	if req.GetPullBaseImages() {
@@ -43,6 +44,12 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 	}
 	for _, args := range steps {
 		verb := args[len(base)]
+		if verb == "build" && req.GetTeamQuota() != nil {
+			if !s.runTeamBuild(ctx, req, args, env, "docker compose build", "", e) {
+				return nil, false
+			}
+			continue
+		}
 		var limit int64
 		timeout := 15 * time.Minute
 		if verb == "build" {
@@ -51,7 +58,7 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 			limit, timeout = l, buildTimeout
 		}
 		tail := &lineTail{max: 200}
-		code, err := dockercli.StreamEnv(ctx, timeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
+		code, err := dockercli.Stream(ctx, timeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
 		if err != nil {
 			msg := "docker " + verb + ": " + err.Error()
 			if verb == "build" {
@@ -78,7 +85,7 @@ func (s *Service) prepareStackImages(ctx context.Context, req *pb.DeployRequest,
 }
 
 func stackPullArgs(base []string) []string {
-	return append(append([]string{}, base...), "pull", "--ignore-buildable", "--quiet")
+	return append(slices.Clone(base), "pull", "--ignore-buildable", "--quiet")
 }
 
 // prebuiltImages names the images every built service of the stack runs when this server already holds
@@ -133,10 +140,15 @@ func stackBuilds(stack string) bool {
 	return false
 }
 
+// unreadableStack is why Docker refused a compose file, without the file's path on this server.
+func unreadableStack(stackFile, stderr string) string {
+	return "Docker can't read this Compose file: " + strings.TrimPrefix(strings.TrimSpace(stderr), "validating "+stackFile+": ")
+}
+
 func composeImages(ctx context.Context, env, base []string) ([]string, error) {
-	res, err := dockercli.RunEnv(ctx, 2*time.Minute, env, append(append([]string{}, base...), "config", "--images")...)
+	res, err := dockercli.RunEnv(ctx, 2*time.Minute, env, append(slices.Clone(base), "config", "--images")...)
 	if err != nil || res.Code != 0 {
-		return nil, fmt.Errorf("docker compose config --images: %s", strings.TrimSpace(res.Stderr))
+		return nil, errors.New(unreadableStack(base[4], combineErr(err, res.Stderr)))
 	}
 	return splitLines(res.Stdout), nil
 }
@@ -149,22 +161,21 @@ func admitStackImages(ctx context.Context, base []string, pull bool) error {
 		return err
 	}
 	if pull {
-		res, err := dockercli.Run(ctx, 10*time.Minute, append(append([]string{}, base...), "pull", "--ignore-buildable", "--quiet")...)
-		if err == nil && res.Code != 0 {
-			err = fmt.Errorf("docker compose pull: %s", strings.TrimSpace(res.Stderr))
-		}
-		if err != nil {
+		if err := pullStack(ctx, 10*time.Minute, stackPullArgs(base)); err != nil {
 			return err
 		}
 	}
 	return admitImages(ctx, images, func() error {
-		res, err := dockercli.Run(ctx, 2*time.Minute,
-			append(append([]string{}, base...), "pull", "--ignore-buildable", "--policy", "missing", "--quiet")...)
-		if err == nil && res.Code != 0 {
-			err = fmt.Errorf("docker compose pull: %s", strings.TrimSpace(res.Stderr))
-		}
-		return err
+		return pullStack(ctx, 2*time.Minute, append(slices.Clone(base), "pull", "--ignore-buildable", "--policy", "missing", "--quiet"))
 	})
+}
+
+func pullStack(ctx context.Context, timeout time.Duration, args []string) error {
+	res, err := dockercli.Run(ctx, timeout, args...)
+	if err == nil && res.Code != 0 {
+		err = fmt.Errorf("docker compose pull: %s", strings.TrimSpace(res.Stderr))
+	}
+	return err
 }
 
 // admitImages refuses an image that brings traefik.* labels. One that cannot be inspected is
@@ -219,16 +230,8 @@ func traefikLabelKeys(labelsJSON string) ([]string, error) {
 			keys = append(keys, k)
 		}
 	}
-	sortStrings(keys)
+	slices.Sort(keys)
 	return keys, nil
-}
-
-func sortStrings(a []string) {
-	for i := 1; i < len(a); i++ {
-		for j := i; j > 0 && a[j] < a[j-1]; j-- {
-			a[j], a[j-1] = a[j-1], a[j]
-		}
-	}
 }
 
 // imageHeld says whether this host has an image; tests replace it.

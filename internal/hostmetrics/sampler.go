@@ -41,33 +41,7 @@ func (s *Sampler) Sample() Metrics {
 	cpu, cpuOK := s.readCPU()
 	rx, tx, netOK := s.readNet()
 
-	mem := readMem()
-	memUsed := mem.total - mem.available
-	if memUsed < 0 {
-		memUsed = 0
-	}
-	memTotal := mem.total
-	diskUsed, diskTotal, diskAvail := Disk(s.dataDir)
-	l1, l5, l15 := loadavg()
-
-	m := Metrics{
-		CPUCores:  numCPU(),
-		MemUsed:   memUsed,
-		MemTotal:  memTotal,
-		MemFree:   mem.free,
-		MemCache:  mem.cache,
-		DiskUsed:  diskUsed,
-		DiskTotal: diskTotal,
-		Load1:     l1,
-		Load5:     l5,
-		Load15:    l15,
-		UptimeSec: uptimeSec(),
-	}
-	if memTotal > 0 {
-		m.MemPct = round1(float64(memUsed) / float64(memTotal) * 100)
-	}
-	m.DiskPct = diskPercent(diskUsed, diskAvail)
-
+	m := gauges(s.dataDir)
 	window := now.Sub(s.prevAt)
 	if window < minWindow {
 		return m

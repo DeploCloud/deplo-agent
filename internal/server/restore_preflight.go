@@ -40,10 +40,29 @@ func (s *Service) restoreArtifact(ctx context.Context, kind pb.BackupKind, db *p
 	}
 	defer drop()
 	if kind == pb.BackupKind_BACKUP_KIND_DATABASE {
-		s.restoreDatabase(ctx, db, src, e)
+		if !src.integrityProven {
+			e.log("info", "Reading the whole backup before restoring it")
+			if err := readWhole(ctx, src); err != nil {
+				e.result(false, "this backup is damaged or incomplete, so nothing was changed: "+statusMessage(err))
+				return
+			}
+		}
+		// Only finishing keeps the data: a dropped panel link must not stop it halfway.
+		s.restoreDatabase(context.WithoutCancel(ctx), db, src, e)
 		return
 	}
 	s.restoreProject(ctx, p, src, e)
+}
+
+// readWhole reads an artifact nobody vouches for to its end: a cut one must fail before the database is emptied.
+func readWhole(ctx context.Context, src *artifactSource) error {
+	rd, closeSrc, err := src.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeSrc()
+	_, err = io.Copy(io.Discard, rd)
+	return err
 }
 
 // spoolToVerify copies an S3, relayed or uploaded artifact to local disk, checking its sha256 when
@@ -92,7 +111,7 @@ type roomGuard struct {
 
 func (g *roomGuard) Write(p []byte) (int, error) {
 	if g.n >= g.next {
-		if free, total := storeFreeBytes(g.dir); total > 0 && free < spoolReserveBytes {
+		if free, total := diskSpace(g.dir); total > 0 && free < spoolReserveBytes {
 			return 0, errSpoolNoRoom
 		}
 		g.next = g.n + spoolCheckEvery

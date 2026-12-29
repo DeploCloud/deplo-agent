@@ -2,14 +2,15 @@ package server
 
 import (
 	"context"
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 type hostFixture struct {
@@ -93,8 +94,10 @@ func (h *hostFixture) query(args []string) (dockercli.Result, error) {
 	}
 	return dockercli.Result{Code: 1, Stderr: "fixture: unexpected query: " + key}, nil
 }
+
 func (h *hostFixture) install(t *testing.T) {
 	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir()) // the sweep reads the system's temp folder too
 	origQuery, origRemove, origAvail := dockerQuery, removeObject, dockerAvailable
 	dockerQuery = func(_ context.Context, _ time.Duration, args ...string) (dockercli.Result, error) {
 		return h.query(args)
@@ -115,17 +118,13 @@ func (h *hostFixture) install(t *testing.T) {
 				return okResult(out), nil
 			}
 			return okResult("pu0aq3k0be2nxyf87qw0jbh08\nvhcz1lchp7f0nrnu29jj0oy1n\n\nTotal:\t1.5GB\n"), nil
-		case args[0] == "image" && args[1] == "prune":
-			h.mu.Lock()
-			h.danglingImages = nil
-			h.mu.Unlock()
-			return okResult("Deleted Images:\ndeleted: sha256:ddd\ndeleted: sha256:ddd-layer\n\nTotal reclaimed space: 1.5GB\n"), nil
 		}
 		return okResult("Total reclaimed space: 1.5GB\n"), nil
 	}
 	dockerAvailable = func(context.Context) bool { return true }
 	t.Cleanup(func() { dockerQuery, removeObject, dockerAvailable = origQuery, origRemove, origAvail })
 }
+
 func isCeilingPrune(args []string) bool {
 	all, filter := false, false
 	for _, a := range args {
@@ -138,6 +137,7 @@ func isCeilingPrune(args []string) bool {
 	}
 	return all && filter
 }
+
 func (h *hostFixture) argv() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -147,6 +147,7 @@ func (h *hostFixture) argv() []string {
 	}
 	return out
 }
+
 func newFixture(t *testing.T) *hostFixture {
 	t.Helper()
 	now := time.Now()
@@ -197,6 +198,7 @@ func newFixture(t *testing.T) *hostFixture {
 		volumeCreated: oldRFC,
 	}
 }
+
 func allScopes() []pb.CleanupScope {
 	return []pb.CleanupScope{
 		pb.CleanupScope_CLEANUP_SCOPE_BUILD_CACHE,
@@ -205,6 +207,7 @@ func allScopes() []pb.CleanupScope {
 		pb.CleanupScope_CLEANUP_SCOPE_UNUSED_APP_IMAGES,
 	}
 }
+
 func everyScope() []pb.CleanupScope {
 	return append(allScopes(),
 		pb.CleanupScope_CLEANUP_SCOPE_LEFTOVER_APP_FILES,
@@ -213,10 +216,12 @@ func everyScope() []pb.CleanupScope {
 		pb.CleanupScope_CLEANUP_SCOPE_UNUSED_PULLED_IMAGES,
 	)
 }
+
 func newService(t *testing.T) *Service {
 	t.Helper()
 	return New(t.TempDir(), t.TempDir(), "/", "")
 }
+
 func resultFor(t *testing.T, resp *pb.DockerCleanupResponse, scope pb.CleanupScope) *pb.CleanupScopeResult {
 	t.Helper()
 	for _, r := range resp.GetResults() {
@@ -227,6 +232,7 @@ func resultFor(t *testing.T, resp *pb.DockerCleanupResponse, scope pb.CleanupSco
 	t.Fatalf("no result for scope %s", scope)
 	return nil
 }
+
 func containsString(haystack []string, needle string) bool {
 	for _, h := range haystack {
 		if h == needle {

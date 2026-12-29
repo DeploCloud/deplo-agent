@@ -21,8 +21,7 @@ control plane never touches a Docker socket; everything host-coupled arrives her
   4003 means another machine uses this identity, noted as `identity-in-use` for `install-agent.sh`.
 - `internal/capture/` - the deployment screenshot browser (see below).
 - `proto/` - the wire contract, owned here: `agent.proto` holds the Agent service, one file per domain
-  holds its messages, all in one package. Its cluster RPCs live on the `cluster` branch; here they answer
-  Unimplemented.
+  holds its messages, all in one package.
 - `gen/` - generated. Never hand-edit; `make proto` owns it.
 
 ## Comments
@@ -71,7 +70,7 @@ It writes `gen/*.pb.go` HERE and `../deplo/lib/agent/gen/*.ts` THERE, where the 
 Needs `protoc`, `protoc-gen-go` and `protoc-gen-go-grpc` on PATH, plus a sibling `../deplo` checkout
 that has run `bun install` (ts-proto comes from its `node_modules`; override with
 `DEPLO_REPO=/path/to/deplo`). Without the TS plugin the script fails before it writes anything. **Use
-the tool versions CI pins** (protoc 29.3, protoc-gen-go v1.36.3, protoc-gen-go-grpc v1.6.2): its
+the tool versions CI pins** (protoc 37.1, protoc-gen-go v1.36.12, protoc-gen-go-grpc v1.6.2): its
 `proto` job regenerates `gen/` with them and fails on any drift. Commit `gen/` here and
 `lib/agent/gen/` there, together.
 

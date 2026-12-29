@@ -3,7 +3,10 @@ package hostinfo
 import (
 	"net"
 	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/DeploCloud/deplo-agent/internal/hostmetrics"
 )
 
 func cidr(t *testing.T, s string) net.Addr {
@@ -38,15 +41,60 @@ func TestPublicOf_keepsOnlyAddressesTheInternetCanReach(t *testing.T) {
 	}
 }
 
-func TestContainerIface_skipsBridgesAndVeths(t *testing.T) {
+func TestSkipNetIface_skipsBridgesAndVeths(t *testing.T) {
 	for _, name := range []string{"lo", "docker0", "br-1a2b3c", "veth12ab"} {
-		if !containerIface(name) {
+		if !hostmetrics.SkipNetIface(name) {
 			t.Errorf("%s should be skipped", name)
 		}
 	}
 	for _, name := range []string{"eth0", "ens3", "enp1s0", "wg0"} {
-		if containerIface(name) {
+		if hostmetrics.SkipNetIface(name) {
 			t.Errorf("%s should be read", name)
+		}
+	}
+}
+
+func TestOutgoingFirst_putsTheUsualAddressAheadOfItsFamily(t *testing.T) {
+	all := publicOf([]net.Addr{
+		cidr(t, "203.0.113.10/24"),
+		cidr(t, "2001:db8:1::10/64"),
+		cidr(t, "203.0.113.11/24"),
+		cidr(t, "203.0.113.12/24"),
+		cidr(t, "2001:db8:1::11/64"),
+	})
+	for _, c := range []struct {
+		name string
+		out  []string
+		want []string
+	}{
+		{"both", []string{"203.0.113.12", "2001:db8:1::11"},
+			[]string{"203.0.113.12", "203.0.113.10", "2001:db8:1::11", "2001:db8:1::10", "203.0.113.11"}},
+		{"already first", []string{"203.0.113.10", "2001:db8:1::10"}, all},
+		{"behind NAT or no way out", []string{"10.0.0.5", ""}, all},
+	} {
+		if got := outgoingFirst(all, c.out...); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestOutgoing_isAnAddressOfThisHost(t *testing.T) {
+	out := outgoing("udp4", "127.0.0.1:53")
+	if out != "127.0.0.1" {
+		t.Fatalf("outgoing = %q", out)
+	}
+	if out := outgoing("udp4", "not an address"); out != "" {
+		t.Fatalf("outgoing = %q, want none", out)
+	}
+}
+
+func TestReachable_keepsAPrivateWayOut(t *testing.T) {
+	for _, c := range []struct{ in, want []string }{
+		{[]string{"10.0.0.5", "2001:db8:1::10"}, []string{"10.0.0.5", "2001:db8:1::10"}},
+		{[]string{"192.0.0.1", ""}, []string{}},
+	} {
+		if got := reachable(slices.Clone(c.in)...); !slices.Equal(got, c.want) {
+			t.Errorf("reachable(%v) = %v, want %v", c.in, got, c.want)
 		}
 	}
 }

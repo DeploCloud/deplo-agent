@@ -2,11 +2,12 @@ package server
 
 import (
 	"context"
-	pb "github.com/DeploCloud/deplo-agent/gen"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
 func cleanOrphanBuildkitCache(ctx context.Context, p cleanupParams, idx *containerIndex) *pb.CleanupScopeResult {
@@ -40,21 +41,18 @@ func isEmptyDir(path string) bool {
 	entries, err := os.ReadDir(path)
 	return err == nil && len(entries) == 0
 }
+
 func cleanDanglingVolumes(ctx context.Context, p cleanupParams, idx *containerIndex, scope pb.CleanupScope, proof func(name, mountpoint string) bool) *pb.CleanupScopeResult {
 	r := &pb.CleanupScopeResult{Scope: scope}
 
-	res, err := dockerQuery(ctx, cleanupQueryTimeout, "volume", "ls", "--filter", "dangling=true", "--quiet")
+	out, err := queryStdout(ctx, "volume ls", "volume", "ls", "--filter", "dangling=true", "--quiet")
 	if err != nil {
 		r.Error = err.Error()
 		return r
 	}
-	if res.Code != 0 {
-		r.Error = dockerErr("volume ls", res)
-		return r
-	}
 
 	var failures scopeFailures
-	for _, name := range uniqueLines(res.Stdout) {
+	for _, name := range uniqueLines(out) {
 		if idx.volumes[name] || p.seenVolumes[name] {
 			continue
 		}
@@ -75,25 +73,13 @@ func cleanDanglingVolumes(ctx context.Context, p cleanupParams, idx *containerIn
 		}
 
 		size := dirSize(mountpoint)
-		if !p.dryRun {
-			cctx, cancel := context.WithTimeout(ctx, cleanupRemoveTimeout)
-			rres, rerr := removeObject(cctx, "volume", "rm", name)
-			cancel()
-			if rerr != nil {
-				failures.add(name, rerr.Error())
-				continue
-			}
-			if rres.Code != 0 {
-				failures.add(name, dockerErr("volume rm", rres))
-				continue
-			}
+		if !p.dryRun && !failures.remove(ctx, name, "volume rm", name) {
+			continue
 		}
 		if p.seenVolumes != nil {
 			p.seenVolumes[name] = true
 		}
-		r.ReclaimedBytes += size
-		addItem(r, name)
-		r.ItemsRemoved++
+		addItem(r, name, size)
 	}
 
 	r.Error = failures.summary()

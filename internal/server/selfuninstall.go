@@ -75,6 +75,11 @@ func (s *Service) applyUninstall(ctx context.Context, exe string) (*pb.SelfUnins
 	}
 
 	removed := make([]string, 0, 3)
+	// Bounded: a large cache must not use up the panel's wait for the rest.
+	bctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	s.removeBuilders(bctx)
+	cancel()
+	_ = os.Remove(filepath.Join(sysctlDir, inotifyConf))
 
 	if err := runSystemctl(ctx, "disable", "deplo-agent"); err != nil && !errors.Is(err, errNoSystemd) {
 		log.Printf("deplo-agent: self-uninstall: %v (continuing)", err)

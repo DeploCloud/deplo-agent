@@ -117,7 +117,7 @@ func (s *Service) startHolding(ctx context.Context, slug string, late []string) 
 		if len(step) == 0 {
 			continue
 		}
-		if res, err := dockercli.Run(ctx, time.Minute, s.composeCtl(slug, append([]string{"start"}, step...)...)...); err != nil || res.Code != 0 {
+		if res, err := dockercli.Run(ctx, stackUpTimeout, s.composeCtl(slug, append([]string{"start"}, step...)...)...); err != nil || res.Code != 0 {
 			return res, err
 		}
 	}

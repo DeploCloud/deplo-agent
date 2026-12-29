@@ -62,8 +62,14 @@ func TestDirSizes_namesTheBiggestFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "sub", "b"), make([]byte, 256<<10), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	total, largest := dirSizes(dir)
-	if largest < 256<<10 || largest >= total {
+	total, largest, err := dirSizes(t.Context(), dir)
+	if err != nil || largest < 256<<10 || largest >= total {
 		t.Fatalf("total %d, largest %d", total, largest)
+	}
+	// A total cut short would read as a small volume.
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := dirSizes(gone, dir); err == nil {
+		t.Fatal("a measure cut short passed for the whole")
 	}
 }

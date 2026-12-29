@@ -329,7 +329,7 @@ func parseNetDev(content string) (rx, tx int64) {
 			continue
 		}
 		iface := strings.TrimSpace(line[:idx])
-		if skipNetIface(iface) {
+		if hostmetrics.SkipNetIface(iface) {
 			continue
 		}
 		f := strings.Fields(line[idx+1:])
@@ -345,10 +345,6 @@ func parseNetDev(content string) (rx, tx int64) {
 		tx += t
 	}
 	return rx, tx
-}
-
-func skipNetIface(name string) bool {
-	return hostmetrics.SkipNetIface(name)
 }
 
 func parseMemTotal(content string) int64 {

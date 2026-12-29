@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,8 @@ import (
 )
 
 const (
-	e2eMinioImage      = "minio/minio:latest"
+	// MinIO left the public registries: this one speaks the same S3.
+	e2eS3Image         = "rustfs/rustfs:latest"
 	e2ePostgresImage   = "postgres:16-alpine"
 	e2eRedisImage      = "redis:alpine"
 	e2eMongoImage      = "mongo:7"
@@ -34,11 +36,11 @@ func startMinio(t *testing.T, ctx context.Context) (s3client.Config, func()) {
 	res, err := dockercli.Run(ctx, 60*time.Second,
 		"run", "-d", "--name", name,
 		"-p", "19000:9000",
-		"-e", "MINIO_ROOT_USER="+e2eAccessKey,
-		"-e", "MINIO_ROOT_PASSWORD="+e2eSecretKey,
-		e2eMinioImage, "server", "/data")
+		"-e", "RUSTFS_ACCESS_KEY="+e2eAccessKey,
+		"-e", "RUSTFS_SECRET_KEY="+e2eSecretKey,
+		e2eS3Image)
 	if err != nil || res.Code != 0 {
-		t.Skipf("cannot start MinIO (%v / %s)", err, res.Stderr)
+		t.Skipf("cannot start the S3 server (%v / %s)", err, res.Stderr)
 	}
 	cleanup := func() { _, _ = dockercli.Run(context.Background(), 15*time.Second, "rm", "-f", name) }
 
@@ -48,7 +50,7 @@ func startMinio(t *testing.T, ctx context.Context) (s3client.Config, func()) {
 		Bucket:    e2eBucket,
 		AccessKey: e2eAccessKey,
 		SecretKey: e2eSecretKey,
-		PathStyle: true,
+		PathStyle: true, AllowPrivateEndpoint: true,
 	}
 	deadline := time.Now().Add(40 * time.Second)
 	for time.Now().Before(deadline) {
@@ -63,7 +65,7 @@ func startMinio(t *testing.T, ctx context.Context) (s3client.Config, func()) {
 		time.Sleep(2 * time.Second)
 	}
 	cleanup()
-	t.Skip("MinIO did not become ready in time")
+	t.Skip("the S3 server did not become ready in time")
 	return cfg, cleanup
 }
 
@@ -111,7 +113,7 @@ func TestE2E_PostgresBackupRestoreOverwrites(t *testing.T) {
 	key := "deplo/team/database/pg/" + "e2e.dump.gz"
 	target := &pb.S3Target{
 		Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
-		AccessKey: cfg.AccessKey, SecretKey: cfg.SecretKey, ObjectKey: key, PathStyle: true,
+		AccessKey: cfg.AccessKey, SecretKey: cfg.SecretKey, ObjectKey: key, PathStyle: true, AllowPrivateEndpoint: true,
 	}
 
 	svc := New(t.TempDir(), t.TempDir(), "/", "")
@@ -132,6 +134,10 @@ func TestE2E_PostgresBackupRestoreOverwrites(t *testing.T) {
 	if _, e := psql("UPDATE t SET v='sentinel-B';"); e != nil {
 		t.Fatalf("mutate: %v", e)
 	}
+	if r, e := psql("CREATE TYPE mood AS ENUM ('a'); CREATE DOMAIN digits AS text; CREATE TABLE later(m mood, id serial); CREATE VIEW tv AS SELECT * FROM t; " +
+		"CREATE FUNCTION f(mood) RETURNS int LANGUAGE sql AS 'SELECT 1'; CREATE SEQUENCE lone; CREATE EXTENSION pgcrypto;"); e != nil || r.Code != 0 {
+		t.Fatalf("make later objects: %v %s", e, r.Stderr)
+	}
 	if r, _ := psql("SELECT v FROM t;"); !strings.Contains(r.Stdout, "sentinel-B") {
 		t.Fatalf("pre-restore sanity: expected sentinel-B, got %q", r.Stdout)
 	}
@@ -147,6 +153,18 @@ func TestE2E_PostgresBackupRestoreOverwrites(t *testing.T) {
 	r, _ := psql("SELECT v FROM t;")
 	if !strings.Contains(r.Stdout, "sentinel-A") || strings.Contains(r.Stdout, "sentinel-B") {
 		t.Fatalf("restore did not overwrite: expected sentinel-A only, got %q", r.Stdout)
+	}
+	if r, _ := psql("SELECT count(*) FROM pg_class WHERE relname IN ('later', 'tv', 'lone')"); strings.TrimSpace(r.Stdout) != "0" {
+		t.Errorf("%s tables, views or sequences made after the backup are still there", strings.TrimSpace(r.Stdout))
+	}
+	if r, _ := psql("SELECT count(*) FROM pg_proc WHERE proname = 'f'"); strings.TrimSpace(r.Stdout) != "0" {
+		t.Error("a function made after the backup is still there")
+	}
+	if r, _ := psql("SELECT count(*) FROM pg_type WHERE typname IN ('mood', 'digits')"); strings.TrimSpace(r.Stdout) != "0" {
+		t.Error("a type made after the backup is still there")
+	}
+	if r, _ := psql("SELECT encode(digest('a', 'md5'), 'hex')"); r.Code != 0 {
+		t.Errorf("the restore took an extension's functions: %s", r.Stderr)
 	}
 	t.Log("postgres backup→mutate→restore OVERWRITE verified")
 
@@ -165,7 +183,7 @@ func TestE2E_PostgresBackupRestoreOverwrites(t *testing.T) {
 	}
 	bad := &pb.S3Target{
 		Endpoint: target.Endpoint, Region: target.Region, Bucket: "no-such-bucket-xyz",
-		AccessKey: target.AccessKey, SecretKey: target.SecretKey, PathStyle: true,
+		AccessKey: target.AccessKey, SecretKey: target.SecretKey, PathStyle: true, AllowPrivateEndpoint: true,
 	}
 	chkBad, _ := svc.S3Check(ctx, &pb.S3CheckRequest{S3: bad})
 	if chkBad.GetOk() {
@@ -174,6 +192,19 @@ func TestE2E_PostgresBackupRestoreOverwrites(t *testing.T) {
 }
 
 func TestE2E_RedisBackupRestoreOverwrites(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  []string
+	}{
+		{"snapshot", []string{e2eRedisImage}},
+		{"append only", []string{e2eRedisImage, "redis-server", "--appendonly", "yes"}},
+		{"append only before 7", []string{"redis:6-alpine", "redis-server", "--appendonly", "yes"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { redisBackupRestore(t, tc.run) })
+	}
+}
+
+func redisBackupRestore(t *testing.T, run []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	if !dockercli.Available(ctx) {
@@ -185,7 +216,7 @@ func TestE2E_RedisBackupRestoreOverwrites(t *testing.T) {
 	name := "deplo-e2e-redis"
 	_, _ = dockercli.Run(ctx, 10*time.Second, "rm", "-f", name)
 	res, err := dockercli.Run(ctx, 60*time.Second,
-		"run", "-d", "--name", name, "--restart", "unless-stopped", e2eRedisImage)
+		append([]string{"run", "-d", "--name", name, "--restart", "unless-stopped"}, run...)...)
 	if err != nil || res.Code != 0 {
 		t.Skipf("cannot start redis (%v / %s)", err, res.Stderr)
 	}
@@ -205,7 +236,7 @@ func TestE2E_RedisBackupRestoreOverwrites(t *testing.T) {
 	target := &pb.S3Target{
 		Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
 		AccessKey: cfg.AccessKey, SecretKey: cfg.SecretKey,
-		ObjectKey: "deplo/team/database/redis/e2e.rdb.gz", PathStyle: true,
+		ObjectKey: "deplo/team/database/redis/e2e.rdb.gz", PathStyle: true, AllowPrivateEndpoint: true,
 	}
 	svc := New(t.TempDir(), t.TempDir(), "/", "")
 
@@ -242,6 +273,11 @@ func TestE2E_RedisBackupRestoreOverwrites(t *testing.T) {
 }
 
 func TestE2E_MongoBackupRestoreOverwrites(t *testing.T) {
+	t.Run("standalone", func(t *testing.T) { mongoBackupRestore(t, false) })
+	t.Run("replica set", func(t *testing.T) { mongoBackupRestore(t, true) })
+}
+
+func mongoBackupRestore(t *testing.T, replicaSet bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if !dockercli.Available(ctx) {
@@ -252,10 +288,15 @@ func TestE2E_MongoBackupRestoreOverwrites(t *testing.T) {
 
 	name := "deplo-e2e-mongo"
 	_, _ = dockercli.Run(ctx, 10*time.Second, "rm", "-f", name)
-	res, err := dockercli.Run(ctx, 90*time.Second,
-		"run", "-d", "--name", name,
-		"-e", "MONGO_INITDB_ROOT_USERNAME=app", "-e", "MONGO_INITDB_ROOT_PASSWORD=secret",
-		e2eMongoImage)
+	run := []string{"run", "-d", "--name", name, "--hostname", name,
+		"-e", "MONGO_INITDB_ROOT_USERNAME=app", "-e", "MONGO_INITDB_ROOT_PASSWORD=secret"}
+	if replicaSet {
+		run = append(run, "--entrypoint", "sh", e2eMongoImage, "-c", "echo c2VjcmV0c2VjcmV0 >/key && chown mongodb /key && chmod 400 /key && "+
+			"exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /key --bind_ip_all")
+	} else {
+		run = append(run, e2eMongoImage)
+	}
+	res, err := dockercli.Run(ctx, 90*time.Second, run...)
 	if err != nil || res.Code != 0 {
 		t.Skipf("cannot start mongo (%v / %s)", err, res.Stderr)
 	}
@@ -267,8 +308,12 @@ func TestE2E_MongoBackupRestoreOverwrites(t *testing.T) {
 			"--quiet", "appdb", "--eval", js)
 	}
 	ready := false
+	probe := "db.runCommand({ping:1}).ok"
+	if replicaSet {
+		probe = fmt.Sprintf(`try{rs.status()}catch(e){rs.initiate({_id:"rs0",members:[{_id:0,host:"%s:27017"}]})}; db.hello().isWritablePrimary?1:0`, name)
+	}
 	for i := 0; i < 40; i++ {
-		if r, e := mongo("db.runCommand({ping:1}).ok"); e == nil && r.Code == 0 && strings.Contains(r.Stdout, "1") {
+		if r, e := mongo(probe); e == nil && r.Code == 0 && strings.Contains(r.Stdout, "1") {
 			ready = true
 			break
 		}
@@ -288,21 +333,36 @@ func TestE2E_MongoBackupRestoreOverwrites(t *testing.T) {
 	target := &pb.S3Target{
 		Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
 		AccessKey: cfg.AccessKey, SecretKey: cfg.SecretKey,
-		ObjectKey: "deplo/team/database/mongo/e2e.archive.gz", PathStyle: true,
+		ObjectKey: "deplo/team/database/mongo/e2e.archive.gz", PathStyle: true, AllowPrivateEndpoint: true,
 	}
 	svc := New(t.TempDir(), t.TempDir(), "/", "")
+
+	if r, e := mongo(`const p="x".repeat(2000); for(let n=0;n<20;n++) db.big.insertMany(Array.from({length:1000},()=>({p})))`); e != nil || r.Code != 0 {
+		t.Fatalf("fill: %v / %s", e, r.Stderr)
+	}
+	// Writes that land while the dump runs: each pair is one transaction, and comes back whole.
+	writing := make(chan struct{})
+	go func() {
+		defer close(writing)
+		if replicaSet {
+			_, _ = mongo(`db.createCollection("a");db.createCollection("b");const s=db.getMongo().startSession(),d=s.getDatabase("appdb");` +
+				`for(let i=0;i<400;i++){s.startTransaction();d.a.insertOne({i});d.b.insertOne({i});s.commitTransaction()}`)
+		}
+	}()
+	defer func() { <-writing }()
 
 	bs := &fakeBackupStream{}
 	if err := svc.Backup(&pb.BackupRequest{Kind: pb.BackupKind_BACKUP_KIND_DATABASE, S3: target, Database: d}, bs); err != nil {
 		t.Fatalf("Backup rpc: %v", err)
 	}
+	<-writing
 	if br := bs.lastResult(t); !br.GetOk() {
 		t.Fatalf("mongo backup failed: %s", br.GetError())
 	} else {
 		t.Logf("backed up %d bytes", br.GetSizeBytes())
 	}
 
-	if r, e := mongo(`db.t.updateOne({k:"sentinel"},{$set:{v:"B"}}); db.t.insertOne({k:"added",v:"x"})`); e != nil || r.Code != 0 {
+	if r, e := mongo(`db.t.updateOne({k:"sentinel"},{$set:{v:"B"}}); db.t.insertOne({k:"added",v:"x"}); db.later.insertOne({})`); e != nil || r.Code != 0 {
 		t.Fatalf("mutate: %v / %s", e, r.Stderr)
 	}
 
@@ -314,9 +374,12 @@ func TestE2E_MongoBackupRestoreOverwrites(t *testing.T) {
 		t.Fatalf("mongo restore failed: %s", rr.GetError())
 	}
 
-	r, _ := mongo(`print(db.t.findOne({k:"sentinel"}).v + "/" + db.t.countDocuments({k:"added"}))`)
-	if !strings.Contains(r.Stdout, "A/0") {
-		t.Fatalf("mongo restore did not overwrite (want sentinel=A and 0 added docs), got %q / stderr %q", r.Stdout, r.Stderr)
+	r, _ := mongo(`print(db.t.findOne({k:"sentinel"}).v + "/" + db.t.countDocuments({k:"added"}) + "/" + db.later.countDocuments())`)
+	if !strings.Contains(r.Stdout, "A/0/0") {
+		t.Fatalf("mongo restore did not overwrite (want sentinel=A, 0 added docs and nothing in later), got %q / stderr %q", r.Stdout, r.Stderr)
+	}
+	if r, _ := mongo(`print(db.big.countDocuments()+"/"+(db.a.countDocuments()===db.b.countDocuments()))`); !strings.Contains(r.Stdout, "20000/true") {
+		t.Errorf("want every row and both halves of each transaction, got %q / stderr %q", r.Stdout, r.Stderr)
 	}
 	t.Log("mongodb backup→mutate→restore OVERWRITE verified")
 }
@@ -357,10 +420,18 @@ func TestE2E_ClickhouseBackupRestoreOverwrites(t *testing.T) {
 		t.Skip("clickhouse did not become ready")
 	}
 
-	if r, e := ch("CREATE TABLE appdb.t (id UInt32, name String) ENGINE=MergeTree ORDER BY id"); e != nil || r.Code != 0 {
-		t.Fatalf("create table: %v / %s", e, r.Stderr)
+	for _, q := range []string{
+		"CREATE TABLE appdb.t (id UInt32, name String, at DateTime('UTC') DEFAULT now(), kind Enum8('it''s' = 1) DEFAULT 'it''s') ENGINE=MergeTree ORDER BY id",
+		"CREATE TABLE appdb.seen (n UInt64) ENGINE=MergeTree ORDER BY n",
+		"CREATE MATERIALIZED VIEW appdb.a_seen TO appdb.seen AS SELECT toUInt64(id) AS n FROM appdb.t",
+		"CREATE MATERIALIZED VIEW appdb.own ENGINE=MergeTree ORDER BY n AS SELECT toUInt64(id) AS n FROM appdb.t",
+		"CREATE VIEW appdb.names AS SELECT name FROM appdb.t WHERE kind = 'it''s'",
+	} {
+		if r, e := ch(q); e != nil || r.Code != 0 {
+			t.Fatalf("%s: %v / %s", q, e, r.Stderr)
+		}
 	}
-	if r, e := ch("INSERT INTO appdb.t VALUES (1,'sentinel-A')(2,'two')"); e != nil || r.Code != 0 {
+	if r, e := ch("INSERT INTO appdb.t (id, name) VALUES (1,'sentinel-A')(2,'two')"); e != nil || r.Code != 0 {
 		t.Fatalf("seed: %v / %s", e, r.Stderr)
 	}
 
@@ -370,7 +441,7 @@ func TestE2E_ClickhouseBackupRestoreOverwrites(t *testing.T) {
 	target := &pb.S3Target{
 		Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
 		AccessKey: cfg.AccessKey, SecretKey: cfg.SecretKey,
-		ObjectKey: "deplo/team/database/ch/e2e.sql.gz", PathStyle: true,
+		ObjectKey: "deplo/team/database/ch/e2e.sql.gz", PathStyle: true, AllowPrivateEndpoint: true,
 	}
 	svc := New(t.TempDir(), t.TempDir(), "/", "")
 
@@ -384,7 +455,7 @@ func TestE2E_ClickhouseBackupRestoreOverwrites(t *testing.T) {
 		t.Logf("backed up %d bytes", br.GetSizeBytes())
 	}
 
-	if r, e := ch("INSERT INTO appdb.t VALUES (3,'added-after-backup')"); e != nil || r.Code != 0 {
+	if r, e := ch("INSERT INTO appdb.t (id, name) VALUES (3,'added-after-backup')"); e != nil || r.Code != 0 {
 		t.Fatalf("mutate-insert: %v / %s", e, r.Stderr)
 	}
 	if r, e := ch("ALTER TABLE appdb.t UPDATE name='sentinel-B' WHERE id=1 SETTINGS mutations_sync=1"); e != nil || r.Code != 0 {
@@ -406,6 +477,19 @@ func TestE2E_ClickhouseBackupRestoreOverwrites(t *testing.T) {
 	}
 	if !strings.Contains(strings.TrimSpace(r3.Stdout), "0") {
 		t.Fatalf("clickhouse restore should have dropped the post-backup row, count=%q", r3.Stdout)
+	}
+	for _, name := range []string{"seen", "own", "names"} {
+		if r, _ := ch("SELECT count() FROM appdb." + name); strings.TrimSpace(r.Stdout) != "2" {
+			t.Errorf("%s has %q rows after the restore, want 2: %s", name, r.Stdout, r.Stderr)
+		}
+	}
+	if r, _ := ch("INSERT INTO appdb.t (id, name) VALUES (9,'after')"); r.Code != 0 {
+		t.Fatalf("insert after the restore: %s", r.Stderr)
+	}
+	for _, name := range []string{"seen", "own"} {
+		if r, _ := ch("SELECT count() FROM appdb." + name); strings.TrimSpace(r.Stdout) != "3" {
+			t.Errorf("%s does not follow its table after the restore: %q", name, r.Stdout)
+		}
 	}
 	t.Log("clickhouse backup→mutate→restore OVERWRITE verified")
 }

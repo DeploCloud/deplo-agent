@@ -8,9 +8,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -172,5 +174,42 @@ func TestClaimServer_waitsForAFailedSetAside(t *testing.T) {
 	to := onlySetAside(t, dir)
 	if readStamp(dir) != panel || !exists(filepath.Join(to, "link-addresses.json")) {
 		t.Fatal("the next start did not set the other Deplo's state aside")
+	}
+}
+
+// Docker slow to start was noted as "nothing left", and the next cleanup took the other Deplo's data for leftovers.
+func TestSettlePanel_neverNotesAListItCouldNotRead(t *testing.T) {
+	dir, panel := panelDir(t)
+	if err := writeStamp(dir, "another-deplo"); err != nil {
+		t.Fatal(err)
+	}
+	stubHost(t, nil)
+	was := listAgainAfter
+	listAgainAfter = 0
+	t.Cleanup(func() { listAgainAfter = was })
+	failing := 100
+	listAppObjects = func(context.Context) ([]appObject, error) {
+		if failing--; failing >= 0 {
+			return nil, errors.New("docker is starting")
+		}
+		return []appObject{{"volume", "deplo-notes_data", "notes"}}, nil
+	}
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	s.SetAgentDir(dir)
+	s.SettlePanel()
+	if readStamp(dir) != "another-deplo" {
+		t.Fatal("stamped without knowing what the other Deplo left")
+	}
+	failing = 0
+	if got := s.leftSlugs(); !slices.Equal(got, []string{"notes"}) {
+		t.Fatalf("a cleanup before the next start keeps %v, want notes", got)
+	}
+	failing = 2
+	s.SettlePanel()
+	if readStamp(dir) != panel {
+		t.Fatal("a list that came on the third try was not enough")
+	}
+	if got := s.leftSlugs(); !slices.Equal(got, []string{"notes"}) {
+		t.Fatalf("left = %v, want notes", got)
 	}
 }

@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 func cleanLeftoverAppFiles(p cleanupParams) *pb.CleanupScopeResult {
@@ -40,11 +41,7 @@ func cleanLeftoverAppFiles(p cleanupParams) *pb.CleanupScopeResult {
 				return
 			}
 		}
-		r.ItemsRemoved++
-		r.ReclaimedBytes += size
-		if len(r.Items) < cleanupMaxItems {
-			r.Items = append(r.Items, item)
-		}
+		addItem(r, item, size)
 	}
 	root := filepath.Join(p.stackDir, "files")
 	entries, err := os.ReadDir(root)
@@ -70,22 +67,19 @@ func cleanLeftoverAppFiles(p cleanupParams) *pb.CleanupScopeResult {
 	}
 	return r
 }
+
 func cleanLeftoverNetworks(ctx context.Context, p cleanupParams) *pb.CleanupScopeResult {
 	r := &pb.CleanupScopeResult{Scope: pb.CleanupScope_CLEANUP_SCOPE_LEFTOVER_NETWORKS}
 	if len(p.liveNetworks) == 0 && len(p.liveSlugs) == 0 {
 		return skippedScope(r.Scope, errors.New(
 			"the control plane sent no list of live networks, and an empty list is not a reason to remove every app's network"))
 	}
-	res, err := dockerQuery(ctx, cleanupQueryTimeout, "network", "ls", "--format", "{{.Name}}")
+	out, err := queryStdout(ctx, "network ls", "network", "ls", "--format", "{{.Name}}")
 	if err != nil {
 		r.Error = err.Error()
 		return r
 	}
-	if res.Code != 0 {
-		r.Error = dockerErr("network ls", res)
-		return r
-	}
-	names := splitLines(res.Stdout)
+	names := splitLines(out)
 	sort.Strings(names)
 	for _, name := range names {
 		if !leftoverNetworkCandidate(name, p) {
@@ -99,8 +93,7 @@ func cleanLeftoverNetworks(ctx context.Context, p cleanupParams) *pb.CleanupScop
 			continue
 		}
 		if p.dryRun {
-			r.ItemsRemoved++
-			addItem(r, name)
+			addItem(r, name, 0)
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, cleanupRemoveTimeout)
@@ -109,15 +102,15 @@ func cleanLeftoverNetworks(ctx context.Context, p cleanupParams) *pb.CleanupScop
 		cancel()
 		if err != nil || rm.Code != 0 {
 			if r.Error == "" {
-				r.Error = fmt.Sprintf("remove %s: %s", name, dockerErr("network rm", rm))
+				r.Error = fmt.Sprintf("remove %s: %s", name, combineErr(err, dockerErr("network rm", rm)))
 			}
 			continue
 		}
-		r.ItemsRemoved++
-		addItem(r, name)
+		addItem(r, name, 0)
 	}
 	return r
 }
+
 func leftoverNetworkCandidate(name string, p cleanupParams) bool {
 	if dockercli.IsTenantNetwork(name) {
 		return len(p.liveNetworks) > 0 && !p.liveNetworks[name]
@@ -135,6 +128,7 @@ func leftoverNetworkCandidate(name string, p cleanupParams) bool {
 	}
 	return !p.liveSlugs[slug]
 }
+
 func attachedExcludingProxy(names string) int {
 	n := 0
 	for _, c := range strings.Fields(names) {
@@ -144,6 +138,7 @@ func attachedExcludingProxy(names string) int {
 	}
 	return n
 }
+
 func networkState(ctx context.Context, name string) (attached int, created time.Time, ok bool) {
 	res, err := dockerQuery(ctx, cleanupQueryTimeout,
 		"network", "inspect", "-f",

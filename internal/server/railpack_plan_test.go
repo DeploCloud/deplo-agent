@@ -11,11 +11,11 @@ import (
 const rubyPlan = `{"caches":{"apt":{"directory":"/var/cache/apt","type":"locked"},` +
 	`"apt-lists":{"directory":"/var/lib/apt/lists","type":"locked"},"npm":{"directory":"/root/.npm","type":"shared"}},` +
 	`"steps":[` +
-	`{"name":"packages:apt:build","caches":["apt","apt-lists"],"inputs":[{"image":"ghcr.io/railwayapp/railpack-builder:mise-2026.10.14"}],"size":12345678901},` +
+	`{"name":"packages:apt:build","caches":["apt","apt-lists"],"inputs":[{"image":"ghcr.io/railwayapp/railpack-builder:mise-2026.12.12"}],"size":12345678901},` +
 	`{"name":"install","caches":["npm"],"inputs":[{"step":"packages:apt:build"}]},` +
-	`{"name":"packages:apt:runtime","caches":["apt","apt-lists"],"inputs":[{"image":"ghcr.io/railwayapp/railpack-runtime:mise-2026.10.14"}]},` +
+	`{"name":"packages:apt:runtime","caches":["apt","apt-lists"],"inputs":[{"image":"ghcr.io/railwayapp/railpack-runtime:mise-2026.12.12"}]},` +
 	`{"name":"build","caches":["npm"],"inputs":[{"image":"node:22-slim"}]}],` +
-	`"deploy":{"base":{"image":"ghcr.io/railwayapp/railpack-runtime:mise-2026.10.14"}}}`
+	`"deploy":{"base":{"image":"ghcr.io/railwayapp/railpack-runtime:mise-2026.12.12"}}}`
 
 func tunedRubyPlan(t *testing.T) (string, map[string]any) {
 	t.Helper()
@@ -65,8 +65,8 @@ func TestTuneRailpackPlanPinsOnlyRailpacksOwnImages(t *testing.T) {
 	path, p := tunedRubyPlan(t)
 	b, _ := os.ReadFile(path)
 	for _, want := range []string{
-		`"ghcr.io/railwayapp/railpack-builder:mise-2026.10.14@sha256:03df9e9aa1e786c2e0dd12c5409acad3bbd5a0fa8a75c1117c7ddab5c0c3fde4"`,
-		`"ghcr.io/railwayapp/railpack-runtime:mise-2026.10.14@sha256:02820533713338569ae4d4f0df986c3e7cc6e93457fd06fbb0d2cfa86fba9cdb"`,
+		`"ghcr.io/railwayapp/railpack-builder:mise-2026.12.12@sha256:630ec001fcbeef021702450f45eae82988b2f303a46a0d2bc8907ad1824f7497"`,
+		`"ghcr.io/railwayapp/railpack-runtime:mise-2026.12.12@sha256:a7595ce8fa7a552b6326e26655b27107d6594556e788f23111b6fd967e9d3740"`,
 		`"node:22-slim"`,
 	} {
 		if !strings.Contains(string(b), want) {
@@ -74,7 +74,7 @@ func TestTuneRailpackPlanPinsOnlyRailpacksOwnImages(t *testing.T) {
 		}
 	}
 	base := p["deploy"].(map[string]any)["base"].(map[string]any)["image"].(string)
-	if !strings.HasSuffix(base, "@"+railpackImageDigests["ghcr.io/railwayapp/railpack-runtime:mise-2026.10.14"]) {
+	if !strings.HasSuffix(base, "@"+railpackImageDigests["ghcr.io/railwayapp/railpack-runtime:mise-2026.12.12"]) {
 		t.Fatalf("deploy base = %s", base)
 	}
 
@@ -92,11 +92,11 @@ func TestTuneRailpackPlanPinsOnlyRailpacksOwnImages(t *testing.T) {
 func javaPlan(runtimeJava string) string {
 	settings := `\n[settings]\n  paranoid = true\n  [settings.node]\n    verify = false\n`
 	return `{"steps":[` +
-		`{"name":"packages:mise","inputs":[{"image":"ghcr.io/railwayapp/railpack-builder:mise-2026.10.14"}],` +
+		`{"name":"packages:mise","inputs":[{"image":"ghcr.io/railwayapp/railpack-builder:mise-2026.12.12"}],` +
 		`"assets":{"generated-mise-toml":"[tools]\n  gradle = \"9.8.1\"\n  java = \"21.0.12+101.0.LTS\"\n` + settings + `"},` +
 		`"commands":[{"path":"/mise/shims"},{"cmd":"mise install","customName":"install mise packages: gradle, java"}]},` +
 		`{"name":"build","inputs":[{"step":"packages:mise"},{"local":true,"include":["."]}]},` +
-		`{"name":"packages:mise:runtime","inputs":[{"image":"ghcr.io/railwayapp/railpack-builder:mise-2026.10.14"}],` +
+		`{"name":"packages:mise:runtime","inputs":[{"image":"ghcr.io/railwayapp/railpack-builder:mise-2026.12.12"}],` +
 		`"assets":{"generated-mise-toml":"[tools]\n  java = \"` + runtimeJava + `\"\n` + settings + `"},` +
 		`"commands":[{"path":"/mise/shims"},{"cmd":"mise install","customName":"install mise packages: java"}]}],` +
 		`"deploy":{"inputs":[{"step":"packages:mise:runtime","include":["/mise/shims","/mise/installs"]}]}}`
@@ -116,7 +116,7 @@ func TestTuneRailpackPlanCopiesTheRuntimeToolchainFromTheBuild(t *testing.T) {
 	if len(inputs) != 2 {
 		t.Fatalf("runtime inputs = %v", inputs)
 	}
-	if !strings.HasPrefix(inputs[0].(map[string]any)["image"].(string), "ghcr.io/railwayapp/railpack-builder:mise-2026.10.14@sha256:") {
+	if !strings.HasPrefix(inputs[0].(map[string]any)["image"].(string), "ghcr.io/railwayapp/railpack-builder:mise-2026.12.12@sha256:") {
 		t.Fatalf("the runtime step's base changed: %v", inputs[0])
 	}
 	copied := inputs[1].(map[string]any)

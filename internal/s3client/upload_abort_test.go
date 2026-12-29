@@ -113,3 +113,28 @@ func (zeros) Read(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// A big backup is sent in parts a small server has the memory for.
+func TestUpload_partsFitASmallServer(t *testing.T) {
+	var part atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch q := r.URL.Query(); {
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprint(w, `<InitiateMultipartUploadResult><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPut:
+			n, _ := io.Copy(io.Discard, r.Body)
+			part.Store(n)
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer srv.Close()
+	cfg := Config{Endpoint: srv.URL, Region: "us-east-1", Bucket: "deplo-test-bucket", AccessKey: "a", SecretKey: "s",
+		PathStyle: true, AllowPrivateEndpoint: true}
+	if _, err := Upload(context.Background(), cfg, "x", io.LimitReader(zeros{}, 80<<20)); err == nil {
+		t.Fatal("the bucket refused the part")
+	}
+	if n := part.Load(); n == 0 || n > 65<<20 {
+		t.Fatalf("the first part held %d MiB in memory", n>>20)
+	}
+}

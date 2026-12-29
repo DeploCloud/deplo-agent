@@ -3,6 +3,7 @@ package server
 import (
 	"archive/tar"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,19 +18,24 @@ import (
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
-// holdBudget is the longest a backup keeps its App paused (deplo c44).
-var holdBudget = time.Second
+// holdBudget is the longest a backup keeps its App paused for a whole copy (deplo c44), and holdLongest for the pass
+// over what changed since the copy made while it ran: usually well under a second, but one of many files or of a big
+// database never fits one, and an App whose every backup fails has none.
+var (
+	holdBudget  = time.Second
+	holdLongest = 30 * time.Second
+)
 
 // The panel matches this text word for word to skip, not fail, a live App with no data yet.
 var errNoVolumeFiles = errors.New("the App's data holds no file on this server, so its archive is not a backup")
 
 func (s *Service) backupProject(ctx context.Context, p *pb.ProjectDescriptor, dest *artifactDestination, e *bkEmitter) {
 	if p == nil || p.GetSlug() == "" {
-		e.result(false, "project backup request missing descriptor / slug", "", 0)
+		e.fail("project backup request missing descriptor / slug")
 		return
 	}
 	if err := validateSlug(p.GetSlug()); err != nil {
-		e.result(false, err.Error(), "", 0)
+		e.fail(err.Error())
 		return
 	}
 	e.log("info", fmt.Sprintf("Backing up project %q (%d volume(s), files=%v)", p.GetSlug(), len(p.GetVolumeNames()), p.GetIncludeFiles()))
@@ -49,16 +55,21 @@ func (s *Service) backupProject(ctx context.Context, p *pb.ProjectDescriptor, de
 
 	written, werr := s.writeArtifact(ctx, dest, produce)
 	if werr != nil {
-		e.result(false, statusMessage(werr), "", 0)
+		e.fail(statusMessage(werr))
 		return
 	}
 	e.log("info", fmt.Sprintf("Wrote %s (%d bytes)", dest.label, written.size))
-	e.emitResult(true, "", dest.key, written)
+	e.done(dest.key, written)
 }
 
-// archiveHere says the archive is written on this server's disk too.
+// writeProjectArchive writes the App's stack, volumes and files; archiveHere says the archive lands on this server's
+// disk too.
 func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescriptor, tw *tar.Writer, e *bkEmitter, archiveHere bool) error {
-	copier := startCopier(ctx, p.GetVolumeNames(), s.newStage())
+	// First in the archive: a restore reads the stack before it touches any data.
+	if err := writeSnapshot(p, tw, e); err != nil {
+		return err
+	}
+	copier := startCopier(ctx, p.GetVolumeNames(), s.newStage(ctx))
 	defer copier.remove()
 	skip := ""
 	if copier != nil {
@@ -71,7 +82,7 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 	// Copied once while the App runs: the pause then lasts only for what changed meanwhile.
 	why := copier.roomToStage(ctx, archiveHere)
 	first, copied := int64(0), false
-	since := time.Now().Add(-2 * time.Second)
+	since := time.Now().Add(-ctimeLag)
 	if running, _ := runningOn(ctx, p.GetVolumeNames(), skip); why == "" && len(running) > 0 {
 		if n, err := copier.copyToStage(ctx, time.Time{}); err != nil {
 			why = "copying the data on the server's own disk failed: " + err.Error()
@@ -80,14 +91,21 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 		}
 	}
 	if copied {
-		copier.readyPass(ctx)
+		copier.readyPass(ctx, since)
 	}
 	hold, herr := s.holdVolumes(ctx, p.GetSlug(), p.GetVolumeNames(), func(text string) { e.log("info", text) }, skip)
 	if herr != nil {
 		return herr
 	}
-	// c44: fise was paused 4.1 s and lab-kit-a 21.5 s for a whole copy. Past holdBudget the App runs again, and the
+	if hold != nil && why == "" && !copied {
+		why = "it started while its data was being copied, so nothing was copied on the server's own disk first"
+	}
+	// c44: fise was paused 4.1 s and lab-kit-a 21.5 s for a whole copy. Past its budget the App runs again, and the
 	// copy made while it was paused is no backup.
+	budget := holdBudget
+	if why == "" {
+		budget = holdLongest
+	}
 	heldCtx, cancelHeld := context.WithCancel(ctx)
 	defer cancelHeld()
 	var overran atomic.Bool
@@ -95,14 +113,14 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 	if hold != nil {
 		e.holding = true
 		e.log("info", "Paused the app while its data is copied")
-		watchdog = time.AfterFunc(holdBudget-time.Since(hold.start), func() {
+		watchdog = time.AfterFunc(budget-time.Since(hold.start), func() {
 			overran.Store(true)
 			cancelHeld()
 			hold.release()
 		})
 	}
 	overBudget := func() error {
-		msg := fmt.Sprintf("its data could not be copied within %s of pausing it, so it runs again and this backup was not kept", spoken(holdBudget))
+		msg := fmt.Sprintf("its data could not be copied within %s of pausing it, so it runs again and this backup was not kept", spoken(budget))
 		if why != "" {
 			msg += ": " + why
 		}
@@ -117,20 +135,20 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 				watchdog.Stop()
 			}
 			s.endHold(hold, e)
+			if copier != nil {
+				copier.lower()
+			}
 			if copier == nil || !copier.staged {
 				copier.remove()
 			}
 		}
 	}
 	defer end()
-	if hold != nil && why == "" && !copied {
-		why = "it started while its data was being copied, so nothing was copied on the server's own disk first"
-	}
 	if hold != nil && why == "" {
 		copyPaused := func() (int64, error) { return copier.copyToStage(heldCtx, since) }
 		if copier.told {
 			copyPaused = func() (int64, error) {
-				files, n, took, err := copier.tellPass(heldCtx, since)
+				files, n, took, err := copier.tellPass(heldCtx)
 				if err == nil {
 					e.log("info", fmt.Sprintf("Copied what changed while it was paused: %d files (%s) in %s", files, humanBytes(n), took.Round(time.Millisecond)))
 				}
@@ -141,6 +159,12 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 			return overBudget()
 		} else if err != nil {
 			why = "copying the data on the server's own disk failed: " + err.Error()
+			if time.Since(hold.start) >= holdBudget {
+				return overBudget()
+			}
+			// What is left is a whole copy, which holdBudget bounds.
+			budget = holdBudget
+			watchdog.Reset(budget - time.Since(hold.start))
 		} else {
 			copier.staged = true
 			end()
@@ -174,22 +198,37 @@ func (s *Service) writeProjectArchive(ctx context.Context, p *pb.ProjectDescript
 	}
 
 	if p.GetIncludeFiles() {
-		root := s.filesRoot(p.GetSlug())
-		if st, err := os.Stat(root); err == nil && st.IsDir() {
-			e.log("info", "Archiving project files")
-			if err := addDirToTar(tw, root, "files"); err != nil {
-				return fmt.Errorf("archive files: %w", err)
-			}
+		return s.archiveFiles(p, tw, e)
+	}
+	return nil
+}
+
+func (s *Service) archiveFiles(p *pb.ProjectDescriptor, tw *tar.Writer, e *bkEmitter) error {
+	root := s.filesRoot(p.GetSlug())
+	if st, err := os.Stat(root); err == nil && st.IsDir() {
+		e.log("info", "Archiving project files")
+		if err := addDirToTar(tw, root, "files"); err != nil {
+			return fmt.Errorf("archive files: %w", err)
 		}
 	}
+	if err := s.archiveSourceFolders(p, tw, e); err != nil {
+		return fmt.Errorf("archive the app's ./ folders: %w", err)
+	}
+	return nil
+}
 
+func writeSnapshot(p *pb.ProjectDescriptor, tw *tar.Writer, e *bkEmitter) error {
 	if y := p.GetComposeYaml(); y != "" {
 		if err := addBytesToTar(tw, "snapshot/compose.yml", []byte(y)); err != nil {
 			return err
 		}
 	}
 	if len(p.GetEnvSnapshot()) > 0 {
-		if err := addBytesToTar(tw, "snapshot/env", []byte(renderEnvFile(p.GetEnvSnapshot()))); err != nil {
+		env, err := json.Marshal(p.GetEnvSnapshot())
+		if err != nil {
+			return err
+		}
+		if err := addBytesToTar(tw, "snapshot/env.json", env); err != nil {
 			return err
 		}
 	}
@@ -241,8 +280,13 @@ func (s *Service) archiveVolume(ctx context.Context, argv []string, vol string, 
 		pw.CloseWithError(err)
 		done <- err
 	}()
+	giveUp := func(err error) error {
+		_ = pr.CloseWithError(err)
+		stop()
+		<-done
+		return err
+	}
 	tr := tar.NewReader(pr)
-	prefix := "volumes/" + vol
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -251,316 +295,20 @@ func (s *Service) archiveVolume(ctx context.Context, argv []string, vol string, 
 			return <-done
 		}
 		if err != nil {
-			_ = pr.CloseWithError(err)
-			stop()
-			<-done
-			return err
+			return giveUp(err)
 		}
-		name := strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
-		hdr.Name = prefix + "/" + name
+		hdr.Name = "volumes/" + vol + "/" + strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
 		if hdr.Typeflag == tar.TypeDir {
 			hdr.Name = strings.TrimRight(hdr.Name, "/") + "/"
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
-			_ = pr.CloseWithError(err)
-			stop()
-			<-done
-			return err
+			return giveUp(err)
 		}
 		if hdr.Typeflag == tar.TypeReg {
 			e.volumeFiles++
 			if _, err := io.Copy(tw, tr); err != nil {
-				_ = pr.CloseWithError(err)
-				stop()
-				<-done
-				return err
+				return giveUp(err)
 			}
 		}
 	}
-}
-
-func (s *Service) restoreProject(ctx context.Context, p *pb.ProjectDescriptor, src *artifactSource, e *rsEmitter) {
-	if p == nil || p.GetSlug() == "" {
-		e.result(false, "project restore request missing descriptor / slug")
-		return
-	}
-	slug := p.GetSlug()
-	if err := validateSlug(slug); err != nil {
-		e.result(false, err.Error())
-		return
-	}
-	e.log("info", fmt.Sprintf("Restoring project %q from %s", slug, src.label))
-
-	if !src.integrityProven {
-		e.log("info", "Reading the whole backup before restoring it")
-		if err := checkProjectArchive(ctx, src); err != nil {
-			e.result(false, "this backup is damaged or incomplete, so nothing was changed: "+err.Error())
-			return
-		}
-	}
-
-	// Held to the end, so a deploy's compose up never meets half-restored volumes.
-	defer s.lockStack(slug)()
-	e.log("info", "Stopping the stack")
-	if err := s.stopForRestore(ctx, slug); err != nil {
-		e.result(false, err.Error())
-		return
-	}
-
-	rd, closeSrc, oerr := src.open(ctx)
-	if oerr != nil {
-		e.result(false, statusMessage(oerr))
-		return
-	}
-	defer closeSrc()
-
-	// From the wipe on, only finishing keeps the data: a dropped panel link must not stop it halfway.
-	ctx = context.WithoutCancel(ctx)
-	snapshot, err := s.unpackProjectArchive(ctx, slug, p.GetVolumeNames(), rd, e)
-	if err != nil {
-		e.result(false, err.Error())
-		return
-	}
-
-	if verr := src.verify(); verr != nil {
-		e.result(false, statusMessage(verr))
-		return
-	}
-
-	rr := restoreConfig(slug, p, snapshot, src.integrityProven, src.configUntrusted)
-	if rr.ComposeYaml == "" {
-		e.log("warn", "No compose snapshot in the archive; leaving the stack stopped")
-		e.result(true, "")
-		return
-	}
-	e.log("info", "Re-applying the backed-up stack configuration")
-	res, rerr := s.rerouteLocked(ctx, rr)
-	if rerr != nil {
-		e.result(false, "restart stack: "+rerr.Error())
-		return
-	}
-	if !res.GetOk() {
-		e.result(false, "restart stack: "+res.GetError())
-		return
-	}
-	e.log("info", "Restore complete; stack restarted")
-	e.result(true, "")
-}
-
-func restoreConfig(
-	slug string,
-	p *pb.ProjectDescriptor,
-	snap projectSnapshot,
-	proven bool,
-	untrusted bool,
-) *pb.RerouteRequest {
-	pick := func(fromArchive, fromControlPlane string) string {
-		if proven && fromArchive != "" {
-			return fromArchive
-		}
-		if fromControlPlane != "" {
-			return fromControlPlane
-		}
-		if untrusted {
-			return ""
-		}
-		return fromArchive
-	}
-	compose := retargetStackNetwork(pick(snap.compose, p.GetComposeYaml()), p.GetNetwork())
-
-	env := p.GetEnvSnapshot()
-	if proven && len(snap.env) > 0 {
-		env = snap.env
-	} else if len(env) == 0 && !untrusted {
-		env = snap.env
-	}
-
-	mounts := p.GetMounts()
-	if proven && len(snap.mounts) > 0 {
-		mounts = snap.mounts
-	} else if len(mounts) == 0 && !untrusted {
-		mounts = snap.mounts
-	}
-
-	return &pb.RerouteRequest{
-		Slug: slug, ComposeYaml: compose, Env: env, Mounts: mounts,
-		Network: p.GetNetwork(),
-	}
-}
-
-type projectSnapshot struct {
-	compose string
-	env     map[string]string
-	mounts  []*pb.MountFile
-}
-
-func readSnapshotEntry(tr io.Reader, name string) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(tr, maxSnapshotBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) > maxSnapshotBytes {
-		return nil, fmt.Errorf("snapshot entry %q exceeds the %d-byte limit", name, int64(maxSnapshotBytes))
-	}
-	return b, nil
-}
-
-// checkProjectArchive reads an unproven archive to its end, so a cut or damaged one fails before the wipe.
-func checkProjectArchive(ctx context.Context, src *artifactSource) error {
-	rd, closeSrc, err := src.open(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeSrc()
-	tr := tar.NewReader(&budgetReader{r: rd, budget: maxProjectRestoreBytes})
-	for {
-		if _, err := tr.Next(); err == io.EOF {
-			break
-		} else if err != nil {
-			return err
-		}
-	}
-	_, err = io.Copy(io.Discard, rd)
-	return err
-}
-
-type budgetReader struct {
-	r      io.Reader
-	n      int64
-	budget int64
-}
-
-func (b *budgetReader) Read(p []byte) (int, error) {
-	n, err := b.r.Read(p)
-	b.n += int64(n)
-	if b.n > b.budget {
-		return n, fmt.Errorf("project archive exceeds the %d-byte restore limit", b.budget)
-	}
-	return n, err
-}
-
-func (s *Service) unpackProjectArchive(ctx context.Context, slug string, volumeNames []string, r io.Reader, e *rsEmitter) (projectSnapshot, error) {
-	snap := projectSnapshot{env: map[string]string{}}
-
-	for _, vol := range volumeNames {
-		if vol == "" {
-			continue
-		}
-		if err := validateVolumeName(vol); err != nil {
-			return snap, err
-		}
-	}
-
-	for _, vol := range volumeNames {
-		if vol == "" {
-			continue
-		}
-		e.log("info", "Wiping volume "+vol)
-		if err := wipeVolume(ctx, vol); err != nil {
-			return snap, fmt.Errorf("wipe volume %q: %w", vol, err)
-		}
-	}
-	filesRoot := s.filesRoot(slug)
-	if err := os.RemoveAll(filesRoot); err != nil {
-		return snap, fmt.Errorf("wipe files dir: %w", err)
-	}
-
-	vstreams := newVolumeStreams(ctx, volumeNames)
-	defer vstreams.closeAll()
-
-	tr := tar.NewReader(&budgetReader{r: r, budget: maxProjectRestoreBytes})
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return snap, fmt.Errorf("read archive: %w", err)
-		}
-		name := filepath.ToSlash(hdr.Name)
-		switch {
-		case strings.HasPrefix(name, "volumes/"):
-			rest := strings.TrimPrefix(name, "volumes/")
-			vol, inner, ok := strings.Cut(rest, "/")
-			if !ok || inner == "" {
-				continue
-			}
-			w, ok := vstreams.writerFor(vol)
-			if !ok {
-				continue
-			}
-			if hasDotDot(inner) {
-				return snap, fmt.Errorf("archive volume entry %q contains a path traversal", inner)
-			}
-			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeDir {
-				continue
-			}
-			hdr.Name = inner
-			if err := w.WriteHeader(hdr); err != nil {
-				return snap, fmt.Errorf("write volume entry: %w", err)
-			}
-			if hdr.Typeflag == tar.TypeReg {
-				if _, err := io.Copy(w, tr); err != nil {
-					return snap, fmt.Errorf("write volume data: %w", err)
-				}
-			}
-		case strings.HasPrefix(name, "files/"):
-			rel := strings.TrimPrefix(name, "files/")
-			if err := extractToDir(filesRoot, rel, hdr, tr); err != nil {
-				return snap, fmt.Errorf("extract files: %w", err)
-			}
-		case name == "snapshot/compose.yml":
-			b, err := readSnapshotEntry(tr, name)
-			if err != nil {
-				return snap, err
-			}
-			snap.compose = string(b)
-		case name == "snapshot/env":
-			b, err := readSnapshotEntry(tr, name)
-			if err != nil {
-				return snap, err
-			}
-			snap.env = parseEnvFile(string(b))
-		case strings.HasPrefix(name, "snapshot/mounts/"):
-			b, err := readSnapshotEntry(tr, name)
-			if err != nil {
-				return snap, err
-			}
-			snap.mounts = append(snap.mounts, &pb.MountFile{
-				Path:    strings.TrimPrefix(name, "snapshot/mounts/"),
-				Content: string(b),
-			})
-		}
-	}
-
-	if err := vstreams.finish(e); err != nil {
-		return snap, err
-	}
-	return snap, nil
-}
-
-func retargetStackNetwork(composeYaml, network string) string {
-	if composeYaml == "" || network == "" {
-		return composeYaml
-	}
-	lines := strings.Split(composeYaml, "\n")
-	inNetworks := false
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
-			inNetworks = trimmed == "networks:"
-			continue
-		}
-		if !inNetworks || !strings.HasPrefix(trimmed, "name:") {
-			continue
-		}
-		value := strings.TrimSpace(strings.TrimPrefix(trimmed, "name:"))
-		value = strings.Trim(value, `"'`)
-		if !dockercli.IsTenantNetwork(value) || value == network {
-			continue
-		}
-		indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-		lines[i] = indent + "name: " + network
-	}
-	return strings.Join(lines, "\n")
 }

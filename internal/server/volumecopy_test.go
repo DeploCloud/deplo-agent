@@ -468,10 +468,7 @@ func TestImportReportsDrops(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pump, err := newSanitizingGunzipPump(io.Discard)
-	if err != nil {
-		t.Fatalf("pump: %v", err)
-	}
+	pump := newSanitizingGunzipPump(io.Discard)
 	if _, err := pump.Write(gzipped.Bytes()); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -551,10 +548,7 @@ func TestSanitizeTar_drainsToGzipEOF(t *testing.T) {
 		}
 		tarSize := 512 + fileSize + 1024
 
-		pump, err := newSanitizingGunzipPump(io.Discard)
-		if err != nil {
-			t.Fatal(err)
-		}
+		pump := newSanitizingGunzipPump(io.Discard)
 		for i, f := range frames {
 			if _, err := pump.Write(f); err != nil {
 				t.Fatalf("tar of %d bytes: frame %d of %d: %v", tarSize, i, len(frames), err)
@@ -566,7 +560,7 @@ func TestSanitizeTar_drainsToGzipEOF(t *testing.T) {
 
 		last := frames[len(frames)-1]
 		last[len(last)-1] ^= 0xff
-		pump, _ = newSanitizingGunzipPump(io.Discard)
+		pump = newSanitizingGunzipPump(io.Discard)
 		for _, f := range frames {
 			if _, err := pump.Write(f); err != nil {
 				break

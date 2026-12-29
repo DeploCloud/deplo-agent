@@ -89,3 +89,22 @@ func TestRun_aReadDuringAChangeIsForgottenWhenTheChangeEnds(t *testing.T) {
 		t.Fatalf("ps ran %d times: the read during the stop was answered after it", n)
 	}
 }
+
+// A read killed with its caller answered "failed" to every other caller for as long as it was held.
+func TestRun_aKilledReadAnswersNobodyElse(t *testing.T) {
+	dir := t.TempDir()
+	once := filepath.Join(dir, "asked")
+	script := "#!/bin/sh\n[ -e " + once + " ] || { touch " + once + "; sleep 5; }\necho running\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	CacheReads(time.Minute)
+	t.Cleanup(func() { CacheReads(0); forgetReads() })
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, _ = Run(ctx, 5*time.Second, "ps", "-q")
+	if res, err := Run(context.Background(), 5*time.Second, "ps", "-q"); err != nil || res.Stdout != "running\n" {
+		t.Fatalf("%d %q %v", res.Code, res.Stdout, err)
+	}
+}

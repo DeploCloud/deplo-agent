@@ -20,13 +20,13 @@ import (
 func collectRestore() (*rsEmitter, func() *pb.RestoreResult) {
 	var res *pb.RestoreResult
 	return &rsEmitter{send: func(ev *pb.RestoreEvent) error {
-			if r := ev.GetResult(); r != nil {
-				res = r
-			}
-			return nil
-		}}, func() *pb.RestoreResult {
-			return res
+		if r := ev.GetResult(); r != nil {
+			res = r
 		}
+		return nil
+	}}, func() *pb.RestoreResult {
+		return res
+	}
 }
 
 func TestDatabaseBackupRestore_refuseAnotherProjectsContainer(t *testing.T) {
@@ -265,7 +265,7 @@ func TestRestoreRedis_dropsTheAppendOnlyFileBeforeReloading(t *testing.T) {
 		}
 		return -1
 	}
-	off, flush, rm, shutdown := at("CONFIG SET appendonly no"), at("FLUSHALL"), at("rm -rf '/data/appendonlydir'"), at("SHUTDOWN")
+	off, flush, rm, shutdown := at("CONFIG SET appendonly no"), at("FLUSHALL"), at("rm -rf \"$1/appendonlydir\""), at("SHUTDOWN")
 	if off < 0 || off > flush || flush > rm || rm > shutdown {
 		t.Fatalf("want append-only off, flush, drop the file, then shutdown; got %v", argv())
 	}

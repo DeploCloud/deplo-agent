@@ -26,6 +26,7 @@ func TestPrunedCacheRecordIDs(t *testing.T) {
 		})
 	}
 }
+
 func TestParseHumanSize(t *testing.T) {
 	for _, tc := range []struct {
 		in   string

@@ -43,6 +43,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "stage-sync" {
 		os.Exit(server.StageSync(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	// The same binary, in the container a host audit runs on a tenant network (DEP-287).
+	if len(os.Args) > 1 && os.Args[1] == "reach" {
+		os.Exit(server.Reach(os.Args[2:], os.Stdout))
+	}
 	// The binary before a self-update, run beside the new one until it answers (deplo ADR-0043).
 	if len(os.Args) > 1 && os.Args[1] == "update-guard" {
 		os.Exit(server.UpdateGuard(os.Args[2:]))
@@ -55,7 +59,7 @@ func main() {
 		caFile      = flag.String("ca", envOr("DEPLO_AGENT_CA", ""), "CA certificate to verify the control plane (PEM)")
 		agentDir    = flag.String("agent-dir", envOr("DEPLO_AGENT_DIR", ""), "directory holding mTLS materials (bootstrap writes them here)")
 		stackDir    = flag.String("stack-dir", envOr("DEPLO_AGENT_STACK_DIR", "/data/stacks"), "where rendered stack files are written")
-		buildTmpDir = flag.String("build-tmp", envOr("DEPLO_AGENT_BUILD_TMP", os.TempDir()), "where upload build contexts are extracted")
+		buildTmpDir = flag.String("build-tmp", envOr("DEPLO_AGENT_BUILD_TMP", ""), "where builds unpack their source (empty => build-tmp under the data root)")
 		dataDir     = flag.String("data-dir", envOr("DEPLO_AGENT_DATA_DIR", "/"), "filesystem measured for disk metrics")
 		dataBase    = flag.String("data-base", envOr("DEPLO_AGENT_DATA_BASE", ""), "host data root for dev workspaces + the SSH gateway (empty => parent of --stack-dir)")
 		insecure    = flag.Bool("insecure", os.Getenv("DEPLO_AGENT_INSECURE") == "1", "DANGEROUS: serve without mTLS (tests/local only)")
@@ -90,7 +94,10 @@ func main() {
 		fatalf("deplo-agent: --insecure serves without mTLS, so it needs a loopback --addr (got %q)", *addr)
 	}
 
-	if err := os.MkdirAll(*buildTmpDir, 0o755); err != nil {
+	if *buildTmpDir == "" {
+		*buildTmpDir = server.DefaultBuildTmp(*stackDir, *dataBase)
+	}
+	if err := os.MkdirAll(*buildTmpDir, 0o700); err != nil {
 		fatalf("deplo-agent: build-tmp: %v", err)
 	}
 
@@ -127,19 +134,27 @@ func main() {
 		log.Printf("deplo-agent: WARNING serving WITHOUT mTLS (--insecure)")
 	}
 
+	server.RaiseInotifyLimit()
 	svc := server.New(*stackDir, *buildTmpDir, *dataDir, *dataBase)
 	srv := newGRPCServer(certMgr, svc)
 	if err := svc.PlaceProbe(); err != nil {
 		fmt.Fprintf(os.Stderr, "deplo-agent: could not place the health check probe: %v\n", err)
 	}
+	if err := svc.PlaceBuildPolicy(); err != nil {
+		log.Printf("deplo-agent: builds will fail, their source policy could not be written: %v", err)
+	}
 	svc.SetAgentDir(*agentDir)
 	go svc.TakePriority(context.Background())
+	go svc.StartQuota(context.Background())
+	go svc.StartRunningStacks(context.Background())
+	go svc.StartHostNetwork(context.Background())
 	go svc.SweepStorePartials()
 	server.SweepStagedUpdates() // before serving, so it never races a SelfUpdate's own download
 	svc.SettlePanel()
 	svc.StartRestartWatch(context.Background())
 	svc.StartProxyResync(context.Background())
 	server.DropProxyHold()
+	go svc.RetireDNSCache(context.Background())
 	if certMgr != nil {
 		svc.EnableCertRenewal(certMgr)
 	}

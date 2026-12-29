@@ -3,7 +3,6 @@ package server
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
@@ -16,24 +15,6 @@ func collectEmitter() (*emitter, *[]*pb.DeployEvent) {
 		return nil
 	}}
 	return e, &events
-}
-
-func TestRenderEnvFile_sortedKeyValueLines(t *testing.T) {
-	got := renderEnvFile(map[string]string{"B": "2", "A": "1", "C": "3"})
-	want := "A=1\nB=2\nC=3\n"
-	if got != want {
-		t.Fatalf("renderEnvFile = %q, want %q", got, want)
-	}
-}
-
-func TestRenderEnvFile_collapsesNewlinesInValues(t *testing.T) {
-	got := renderEnvFile(map[string]string{"KEY": "line1\nline2", "WIN": "a\r\nb"})
-	if strings.Contains(got, "\nline2") || strings.Contains(got, "a\r\nb") {
-		t.Fatalf("newline not collapsed: %q", got)
-	}
-	if got != "KEY=line1 line2\nWIN=a b\n" {
-		t.Fatalf("renderEnvFile = %q", got)
-	}
 }
 
 func TestRenderComposeEnvFile_quotesAndEscapes(t *testing.T) {
@@ -54,8 +35,8 @@ func TestRenderComposeEnvFile_quotesAndEscapes(t *testing.T) {
 	}
 }
 
-func TestRenderEnvFile_empty(t *testing.T) {
-	if got := renderEnvFile(map[string]string{}); got != "" {
+func TestRenderComposeEnvFile_empty(t *testing.T) {
+	if got := renderComposeEnvFile(map[string]string{}); got != "" {
 		t.Fatalf("expected empty string, got %q", got)
 	}
 }

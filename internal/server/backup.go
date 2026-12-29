@@ -7,14 +7,16 @@ import (
 	"sync"
 	"time"
 
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/s3client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/s3client"
 )
 
 const (
-	backupStepTimeout      = 30 * time.Minute
+	// A paced copy moves 2 MB/s at worst, so this is about 28 GB on a busy disk.
+	backupStepTimeout      = 4 * time.Hour
 	volumeHelperImage      = "busybox:1.36"
 	maxSnapshotBytes       = 16 << 20
 	maxProjectRestoreBytes = 64 << 30
@@ -38,18 +40,18 @@ func (e *bkEmitter) emit(ev *pb.BackupEvent) error {
 }
 
 func (e *bkEmitter) log(level, text string) {
-	_ = e.emit(&pb.BackupEvent{Event: &pb.BackupEvent_Log{Log: &pb.LogLine{Level: level, Text: text}}})
+	_ = e.emit(&pb.BackupEvent{Event: &pb.BackupEvent_Log{Log: &pb.LogLine{Level: level, Text: validText(text)}}})
 }
 
-func (e *bkEmitter) result(ok bool, errMsg, objectKey string, size int64) {
-	e.emitResult(ok, errMsg, objectKey, artifactWritten{size: size})
-}
+func (e *bkEmitter) fail(errMsg string) { e.result(false, errMsg, "", artifactWritten{}) }
 
-func (e *bkEmitter) emitResult(ok bool, errMsg, objectKey string, w artifactWritten) {
+func (e *bkEmitter) done(objectKey string, w artifactWritten) { e.result(true, "", objectKey, w) }
+
+func (e *bkEmitter) result(ok bool, errMsg, objectKey string, w artifactWritten) {
 	_ = e.emit(&pb.BackupEvent{Event: &pb.BackupEvent_Result{
 		Result: &pb.BackupResult{
 			Ok:                 ok,
-			Error:              errMsg,
+			Error:              validText(errMsg),
 			ObjectKey:          objectKey,
 			SizeBytes:          w.size,
 			Sha256:             w.digest,
@@ -69,12 +71,12 @@ type rsEmitter struct {
 }
 
 func (e *rsEmitter) log(level, text string) {
-	_ = e.send(&pb.RestoreEvent{Event: &pb.RestoreEvent_Log{Log: &pb.LogLine{Level: level, Text: text}}})
+	_ = e.send(&pb.RestoreEvent{Event: &pb.RestoreEvent_Log{Log: &pb.LogLine{Level: level, Text: validText(text)}}})
 }
 
 func (e *rsEmitter) result(ok bool, errMsg string) {
 	_ = e.send(&pb.RestoreEvent{Event: &pb.RestoreEvent_Result{
-		Result: &pb.RestoreResult{Ok: ok, Error: errMsg},
+		Result: &pb.RestoreResult{Ok: ok, Error: validText(errMsg)},
 	}})
 }
 
@@ -97,16 +99,16 @@ func (s *Service) Backup(req *pb.BackupRequest, stream pb.Agent_BackupServer) er
 	ctx := stream.Context()
 	dest, err := destinationFromBackup(s, req, e.data)
 	if err != nil {
-		e.result(false, statusMessage(err), "", 0)
+		e.fail(statusMessage(err))
 		return nil
 	}
-	switch {
-	case req.GetKind() == pb.BackupKind_BACKUP_KIND_DATABASE:
+	switch req.GetKind() {
+	case pb.BackupKind_BACKUP_KIND_DATABASE:
 		s.backupDatabase(ctx, req.GetDatabase(), dest, e)
-	case req.GetKind() == pb.BackupKind_BACKUP_KIND_PROJECT:
+	case pb.BackupKind_BACKUP_KIND_PROJECT:
 		s.backupProject(ctx, req.GetProject(), dest, e)
 	default:
-		e.result(false, "unknown backup kind", "", 0)
+		e.fail("unknown backup kind")
 	}
 	return nil
 }

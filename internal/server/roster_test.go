@@ -928,3 +928,24 @@ func TestRosterCountsOomKillsPerContainer(t *testing.T) {
 		t.Error("a container that left the roster must not keep its oom count")
 	}
 }
+
+// Entries returns a snapshot COPY of the roster, safe for the caller to hold and iterate while the events goroutine rebuilds underneath it.
+func (r *roster) Entries() []rosterEntry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.copyEntries()
+}
+
+// RunningCount reports how many Deplo-managed containers are in the running state.
+func (r *roster) RunningCount() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return countRunning(r.entries)
+}
+
+func (r *roster) cachedCgroup(id string) (string, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	p, ok := r.cgroups[id]
+	return p, ok
+}

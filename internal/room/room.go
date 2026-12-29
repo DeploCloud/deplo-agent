@@ -58,16 +58,7 @@ var (
 	}
 )
 
-// Check refuses a copy of need bytes onto path's disk unless a tenth of it stays free; nil when the disk is unknown.
-func Check(path string, need int64) error {
-	free, total, ok := Stat(path)
-	if !ok || Fits(free, total, need) {
-		return nil
-	}
-	return noRoom{free: free, need: need}
-}
-
-// CheckDir is Check on whatever disk dir is on, for a copy whose size is unknown: refused once a tenth is left.
+// CheckDir refuses a copy of unknown size onto the disk dir is on once only a tenth of it is left.
 func CheckDir(dir string) error {
 	free, total, ok := Stat(dir)
 	if !ok || Fits(free, total, 0) {

@@ -1,9 +1,8 @@
 package server
 
 import (
+	"context"
 	"fmt"
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"io/fs"
 	"math"
 	"path/filepath"
@@ -12,6 +11,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 func addScopeError(r *pb.CleanupScopeResult, msg string) {
@@ -33,6 +35,23 @@ func (f *scopeFailures) add(object, msg string) {
 		f.msgs = append(f.msgs, object+": "+msg)
 	}
 }
+
+// remove runs one docker removal, such as "volume rm", and keeps why it failed under object's name.
+func (f *scopeFailures) remove(ctx context.Context, object, what string, refs ...string) bool {
+	ctx, cancel := context.WithTimeout(ctx, cleanupRemoveTimeout)
+	defer cancel()
+	res, err := removeObject(ctx, append(strings.Fields(what), refs...)...)
+	if err != nil {
+		f.add(object, err.Error())
+		return false
+	}
+	if res.Code != 0 {
+		f.add(object, dockerErr(what, res))
+		return false
+	}
+	return true
+}
+
 func (f *scopeFailures) summary() string {
 	if f.n == 0 {
 		return ""
@@ -43,6 +62,7 @@ func (f *scopeFailures) summary() string {
 	}
 	return s
 }
+
 func failedScope(r *pb.CleanupScopeResult, msg string) *pb.CleanupScopeResult {
 	r.ReclaimedBytes = 0
 	r.ItemsRemoved = 0
@@ -50,11 +70,16 @@ func failedScope(r *pb.CleanupScopeResult, msg string) *pb.CleanupScopeResult {
 	r.Error = msg
 	return r
 }
-func addItem(r *pb.CleanupScopeResult, id string) {
+
+// addItem counts one object removed, or one a dry run would remove, and the space it gives back.
+func addItem(r *pb.CleanupScopeResult, id string, size int64) {
+	r.ItemsRemoved++
+	r.ReclaimedBytes += size
 	if len(r.Items) < cleanupMaxItems {
 		r.Items = append(r.Items, id)
 	}
 }
+
 func olderThan(ts string, cutoff time.Time) bool {
 	if cutoff.IsZero() {
 		return true
@@ -84,6 +109,7 @@ func parseDockerTime(ts string) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
+
 func parseHumanSize(s string) int64 {
 	s = strings.TrimSpace(s)
 	end := 0
@@ -151,14 +177,18 @@ func prunedCacheRecordIDs(out string) []string {
 	}
 	return ids
 }
+
 func dirSize(root string) int64 {
-	total, _ := dirSizes(root)
+	total, _, _ := dirSizes(context.Background(), root)
 	return total
 }
 
-// dirSizes is dirSize and the on-disk size of the biggest file under root.
-func dirSizes(root string) (total, largest int64) {
-	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+// dirSizes is dirSize and the on-disk size of the biggest file under root; it fails only when ctx ends first.
+func dirSizes(ctx context.Context, root string) (total, largest int64, err error) {
+	err = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return nil
 		}
@@ -178,8 +208,9 @@ func dirSizes(root string) (total, largest int64) {
 		}
 		return nil
 	})
-	return total, largest
+	return total, largest, err
 }
+
 func splitLines(out string) []string {
 	var lines []string
 	for _, l := range strings.Split(out, "\n") {
@@ -189,6 +220,7 @@ func splitLines(out string) []string {
 	}
 	return lines
 }
+
 func uniqueLines(out string) []string {
 	seen := map[string]bool{}
 	var lines []string
@@ -200,6 +232,7 @@ func uniqueLines(out string) []string {
 	}
 	return lines
 }
+
 func dockerErr(what string, res dockercli.Result) string {
 	msg := strings.TrimSpace(res.Stderr)
 	if msg == "" {

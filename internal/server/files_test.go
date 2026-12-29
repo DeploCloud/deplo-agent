@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 )
@@ -318,5 +321,66 @@ func TestFiles_Exist(t *testing.T) {
 	none, err := s.FilesExist(ctx, &pb.FilesExistRequest{Slug: "nope"})
 	if err != nil || none.Exists {
 		t.Fatalf("FilesExist(nope) = (%v,%v), want exists=false", none, err)
+	}
+}
+
+// Under a remap, what Files makes belongs to the App's root, and a file it already had keeps its owner.
+func TestFiles_belongToTheRemappedRoot(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("chown needs root")
+	}
+	dockerOnPath(t, `case "$1" in info) `+remappedInfo+`;; esac`)
+	s := &Service{stackDir: t.TempDir()}
+	root := s.filesRoot("web")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "kept.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(filepath.Join(root, "kept.txt"), 1234, 1234); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err := s.CreateDir(ctx, &pb.CreateDirRequest{Slug: "web", Path: "a/b"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"a/b/c.txt", "d/e.txt", "kept.txt"} {
+		if _, err := s.WriteFile(ctx, &pb.WriteFileRequest{Slug: "web", Path: p, Content: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]uint32{".": 100000, "a": 100000, "a/b": 100000, "a/b/c.txt": 100000, "d": 100000, "d/e.txt": 100000, "kept.txt": 1234}
+	for p, uid := range want {
+		st, err := os.Lstat(filepath.Join(root, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.Sys().(*syscall.Stat_t); got.Uid != uid || got.Gid != uid {
+			t.Errorf("%s is %d:%d, want %d", p, got.Uid, got.Gid, uid)
+		}
+	}
+}
+
+// A name or a text that is not UTF-8 made gRPC refuse the whole answer: the folder could not be listed at all.
+func TestFiles_namesAndTextThatAreNotUTF8(t *testing.T) {
+	ctx := context.Background()
+	s, root := newFilesService(t, "app")
+	mustWrite(t, filepath.Join(root, "caf\xe9.txt"), "x")
+	mustWrite(t, filepath.Join(root, "latin1.txt"), "caf\xe9")
+	ls, err := s.ListFiles(ctx, &pb.ListFilesRequest{Slug: "app"})
+	if err != nil || len(ls.GetEntries()) != 2 {
+		t.Fatalf("list = %v (%v)", ls.GetEntries(), err)
+	}
+	rd, err := s.ReadFile(ctx, &pb.ReadFileRequest{Slug: "app", Path: "latin1.txt"})
+	if err != nil || rd.GetReason() != "binary" {
+		t.Fatalf("read = %v (%v)", rd, err)
+	}
+	drops := &tarDrops{}
+	drops.add("caf\xe9", true)
+	for _, m := range []proto.Message{ls, rd, &pb.StackResult{DroppedNames: drops.names}} {
+		if _, err := proto.Marshal(m); err != nil {
+			t.Errorf("%T: %v", m, err)
+		}
 	}
 }

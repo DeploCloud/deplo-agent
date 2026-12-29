@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -59,6 +60,8 @@ func (s *Service) Attach(stream pb.Agent_AttachServer) error {
 	if err != nil {
 		return status.Errorf(codes.Internal, "attach: %v", err)
 	}
+	// A write to an App that reads no input blocks: only the close frees it.
+	defer context.AfterFunc(ctx, client.close)()
 
 	outDone := make(chan struct{})
 	// The output goroutine sends on stream, which must not outlive this handler.

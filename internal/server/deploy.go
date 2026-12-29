@@ -28,11 +28,16 @@ type emitter struct {
 	lateArgs []string
 	// live: the new version started going live, so a cancel no longer stops it.
 	live atomic.Bool
+	// Why the deploy failed on its team's quota, sent with the result.
+	quotaFailure pb.QuotaFailure
 }
+
+// validText is s as gRPC takes it: one byte that is not UTF-8 fails the whole message, and with it the call.
+func validText(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
 
 func (e *emitter) log(level, text string) {
 	_ = e.send(&pb.DeployEvent{Event: &pb.DeployEvent_Log{
-		Log: &pb.LogLine{Level: level, Text: text},
+		Log: &pb.LogLine{Level: level, Text: validText(text)},
 	}})
 }
 
@@ -49,6 +54,10 @@ func (e *emitter) result(ready bool, errMsg, commitSha string) {
 // finish sends the deploy's result.
 func (e *emitter) finish(r *pb.DeployResult) {
 	r.BuiltWith, r.ImageVolumes = e.builtWith, e.imageVolumes
+	r.Error = validText(r.Error)
+	if !r.GetReady() && r.QuotaFailure == pb.QuotaFailure_QUOTA_FAILURE_UNSPECIFIED {
+		r.QuotaFailure = e.quotaFailure
+	}
 	_ = e.send(&pb.DeployEvent{Event: &pb.DeployEvent_Result{Result: r}})
 }
 
@@ -121,7 +130,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		return
 	}
 	if !req.GetBuildOnly() && !req.GetCheckoutOnly() && !readsCompose(req) {
-		warning, err := ensureTenantNetworkWarned(ctx, req.GetNetwork())
+		warning, err := s.ensureTenantNetworkWarned(ctx, req.GetNetwork())
 		if err != nil {
 			e.result(false, "ensure network: "+err.Error(), "")
 			return
@@ -129,6 +138,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		if warning != "" {
 			e.log("warn", warning)
 		}
+		s.bandwidth().kick()
 	}
 	dropAuth, err := writeDockerConfig(req)
 	if err != nil {
@@ -136,6 +146,12 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		return
 	}
 	defer dropAuth()
+	dropPolicy, err := s.writeStackPolicy(req)
+	if err != nil {
+		e.result(false, "write the build policy: "+err.Error(), "")
+		return
+	}
+	defer dropPolicy()
 
 	imageRef := req.GetImageRef()
 	commitSha := ""
@@ -234,7 +250,7 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 		// compose pull/build read the stack from disk. Written under the lock like every other write of it, and
 		// again by startStack.
 		unlock := s.lockStack(slug)
-		envFile, projectDir, ok := s.writeStackFiles(req, e)
+		envFile, projectDir, ok := s.writeReadableStack(ctx, req, e)
 		unlock()
 		if !ok {
 			return
@@ -295,6 +311,10 @@ func (s *Service) runDeployBody(ctx context.Context, req *pb.DeployRequest, cont
 	e.phase(pb.DeployPhase_DEPLOY_PHASE_WAITING)
 	res := s.awaitStarted(ctx, req, name, isCompose, replicaCount(req.GetComposeYaml()), started, commitSha, e)
 	res = s.startLate(ctx, req, res, e)
+	if standIn && res.GetReady() {
+		s.finishBesideStandIn(slug, res, e)
+		return
+	}
 	if standIn {
 		s.removeStandIn(slug, e)
 	}
@@ -317,20 +337,20 @@ func (s *Service) awaitStarted(ctx context.Context, req *pb.DeployRequest, conta
 	}
 	if isCompose {
 		e.log("info", "Waiting for the stack to become healthy…")
-		if waitStackRunning(ctx, req.GetSlug(), timeout) {
+		if waitUp(ctx, timeout, func() bool { return dockercli.StackRunning(ctx, req.GetSlug()) }) {
 			return &pb.DeployResult{Ready: true, CommitSha: commitSha}
 		}
 		return &pb.DeployResult{Error: "Stack did not reach a running state", CommitSha: commitSha}
 	}
 	if project {
 		e.log("info", fmt.Sprintf("Waiting for all %d replicas to become healthy.", replicas))
-		if waitProjectRunning(ctx, container, replicas, timeout) {
+		if waitUp(ctx, timeout, func() bool { return len(projectContainers(ctx, container)) >= replicas }) {
 			return &pb.DeployResult{Ready: true, CommitSha: commitSha}
 		}
 		return &pb.DeployResult{Error: "Not every replica reached a running state", CommitSha: commitSha}
 	}
 	e.log("info", "Waiting for the container to become healthy…")
-	if waitRunning(ctx, container, timeout) {
+	if waitUp(ctx, timeout, func() bool { return dockercli.IsRunning(ctx, container) }) {
 		return &pb.DeployResult{Ready: true, CommitSha: commitSha}
 	}
 	return &pb.DeployResult{Error: "Container did not reach a running state", CommitSha: commitSha}
@@ -363,7 +383,7 @@ func (s *Service) fromSource(ctx context.Context, req *pb.DeployRequest, dir, co
 
 func pullImage(ctx context.Context, req *pb.DeployRequest, e *emitter) error {
 	e.log("command", "docker pull "+req.GetImageRef())
-	code, err := dockercli.StreamEnv(ctx, 10*time.Minute, func(l string) { e.log("info", l) },
+	code, err := dockercli.Stream(ctx, 10*time.Minute, func(l string) { e.log("info", l) },
 		dockerConfigEnv(req), "pull", req.GetImageRef())
 	if err != nil {
 		return fmt.Errorf("docker pull: %w", err)
@@ -374,10 +394,11 @@ func pullImage(ctx context.Context, req *pb.DeployRequest, e *emitter) error {
 	return nil
 }
 
-func waitStackRunning(ctx context.Context, slug string, timeout time.Duration) bool {
+// waitUp asks up every two seconds until it says yes, the timeout passes or ctx ends.
+func waitUp(ctx context.Context, timeout time.Duration, up func() bool) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if dockercli.StackRunning(ctx, slug) {
+		if up() {
 			return true
 		}
 		select {
@@ -394,21 +415,6 @@ func shortSha(sha string) string {
 		return sha[:12]
 	}
 	return sha
-}
-
-func waitRunning(ctx context.Context, name string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if dockercli.IsRunning(ctx, name) {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(2 * time.Second):
-		}
-	}
-	return false
 }
 
 func orDefault(v, def string) string {

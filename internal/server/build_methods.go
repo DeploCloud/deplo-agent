@@ -243,10 +243,18 @@ func (s *Service) buildRailpack(ctx context.Context, req *pb.DeployRequest, buil
 		secretEnv = append(secretEnv, name+"="+known[name])
 	}
 
+	output := imageOutputArgs(ctx, req)
+	ownBuilder := req.GetTeamQuota() == nil && dockercli.ClassicImageStore(ctx)
+	if ownBuilder {
+		output = []string{"-t", req.GetImageRef(), "--load"}
+	}
 	args := railpackBuildArgs(railpackFrontend, planPath, buildDir, secretNames,
-		imageOutputArgs(ctx, req.GetImageRef()), req.GetNoBuildCache(), s.cacheNamespace(req.GetSlug()),
+		output, req.GetNoBuildCache(), s.cacheNamespace(req.GetSlug()),
 		s.secretsHash(secretEnv))
 	// No relabel pass: the frontend drops --label, and cleanup knows these images by their deplo/<slug>:dpl_ name.
+	if ownBuilder {
+		return s.runServerBuild(ctx, req, args, secretEnv, e, info.major("node"))
+	}
 	return s.runBuildKit(ctx, req, args, secretEnv, e, info.major("node"))
 }
 
@@ -321,11 +329,14 @@ func buildRunError(what string, err error) string {
 // streamBuild runs one `docker build` and, when it fails, names a cause its output shows.
 func (s *Service) streamBuild(ctx context.Context, req *pb.DeployRequest, args []string, env []string, e *emitter, nodeMajor string) bool {
 	env = append(env, dockerConfigEnv(req)...)
+	if req.GetTeamQuota() != nil {
+		return s.runTeamBuild(ctx, req, args, env, "docker build", nodeMajor, e)
+	}
 	e.log("command", "docker "+strings.Join(args, " "))
 	limit, release := capBuildSteps()
 	defer release()
 	tail := &lineTail{max: 200}
-	code, err := dockercli.StreamEnv(ctx, buildTimeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
+	code, err := dockercli.Stream(ctx, buildTimeout, func(l string) { tail.add(l); e.log("info", l) }, env, args...)
 	if err != nil {
 		e.result(false, buildRunError("docker build", err), "")
 		return false

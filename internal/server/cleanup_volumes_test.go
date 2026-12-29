@@ -2,11 +2,12 @@ package server
 
 import (
 	"context"
-	pb "github.com/DeploCloud/deplo-agent/gen"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
 )
 
 // The sentinel IS the proof.

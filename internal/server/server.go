@@ -1,23 +1,20 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
-	"errors"
 	"fmt"
-	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
-
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
@@ -140,12 +137,12 @@ var Capabilities = []string{
 	"backup-store.sealed",
 	// CancelDeploy: a stopped deploy never goes live.
 	"deploy.cancel",
+	// AddressUsers: who is on an address, read from Docker.
+	"address.users",
 }
 
 // AgentVersion is the version this agent reports over Hello.
 var AgentVersion = "dev"
-
-const retainFinished = 10 * time.Minute
 
 // Service is the gRPC Agent implementation.
 type Service struct {
@@ -179,6 +176,10 @@ type Service struct {
 
 	inventoryMu sync.Mutex
 
+	// dbBusy counts the backups running on a database's container; -1 is a restore, which runs alone.
+	dbMu   sync.Mutex
+	dbBusy map[string]int
+
 	// answered is the first Hello of this run, which an update's guard waits for.
 	answered sync.Once
 
@@ -191,6 +192,23 @@ type Service struct {
 
 	restartOnce sync.Once
 	rw          *restartWatcher
+
+	bwOnce sync.Once
+	bw     *bandwidthState
+	// Dedicated addresses, network egress, the container firewall and the server logs (DEP-282..287).
+	addrOnce   sync.Once
+	addrs      *addressState
+	egressOnce sync.Once
+	egress     *egressState
+	fwOnce     sync.Once
+	fw         *firewallState
+	logsOnce   sync.Once
+	logs       *serverLogs
+	// builds holds one build at a time per team with a quota, and its builder's idle stop.
+	builds teamBuilds
+	// serverBuild is railpack's builder on a server whose Docker keeps the classic image store.
+	serverBuild serverBuild
+	running     runningStacks
 }
 
 type stackLock struct {
@@ -223,6 +241,11 @@ func (s *Service) lockStack(slug string) func() {
 	}
 }
 
+// DefaultBuildTmp is where builds unpack their source: on the data disk, since /tmp is memory on many hosts.
+func DefaultBuildTmp(stackDir, dataBase string) string {
+	return filepath.Join(cmp.Or(dataBase, filepath.Dir(stackDir)), "build-tmp")
+}
+
 // New builds the service.
 func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 	if dataBase == "" {
@@ -241,8 +264,9 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 		dataBase:        dataBase,
 		deploys:         map[string]*inflight{},
 		jobs:            map[string]*job{},
+		running:         newRunningStacks(dataBase),
 	}
-	// Before any deploy can start, so the sweep never takes down a stand-in this run made.
+	// It goes on behind the start: an update that answers late is undone (AGT-08).
 	s.sweepStandIns()
 	return s
 }
@@ -250,28 +274,32 @@ func New(stackDir, buildTmpDir, dataDir, dataBase string) *Service {
 // Hello is the health + identity handshake and the mandatory deploy pre-flight (PLAN P5).
 func (s *Service) Hello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloResponse, error) {
 	s.noteAnswered()
+	// Every call the panel makes starts with a Hello, so its two questions to Docker are asked at once.
+	proxy := make(chan bool, 1)
+	go func() { proxy <- dockercli.TraefikRunning(ctx) }()
 	version, available := dockercli.Server(ctx)
+	disk, why := diskQuota()
+	caps := append(slices.Clip(Capabilities), quotaCapabilities(ctx)...)
 	return &pb.HelloResponse{
-		ContractVersion: pb.ContractVersion_CONTRACT_VERSION_V1,
-		AgentVersion:    AgentVersion,
-		DockerAvailable: available,
-		DockerVersion:   version,
-		Capabilities:    Capabilities,
-		TraefikRunning:  available && dockercli.TraefikRunning(ctx),
-		HostArch:        runtime.GOARCH,
-		PublicAddresses: hostinfo.PublicAddresses(),
-		LinkAddresses:   s.savedLinkAddresses(),
-		Listening:       s.port.Listening(),
+		ContractVersion:   pb.ContractVersion_CONTRACT_VERSION_V1,
+		AgentVersion:      AgentVersion,
+		DockerAvailable:   available,
+		DockerVersion:     version,
+		Capabilities:      append(caps, s.hostCapabilities(ctx, version)...),
+		DiskQuota:         disk,
+		DiskQuotaReason:   why,
+		TraefikRunning:    <-proxy && available,
+		HostArch:          runtime.GOARCH,
+		PublicAddresses:   hostinfo.PublicAddresses(),
+		OutgoingAddresses: hostinfo.OutgoingAddresses(),
+		LinkAddresses:     s.savedLinkAddresses(),
+		Listening:         s.port.Listening(),
 	}, nil
 }
 
 // Metrics returns a host snapshot (replaces lib/infra/host.ts per server).
 func (s *Service) Metrics(ctx context.Context, req *pb.MetricsRequest) (*pb.HostMetrics, error) {
-	dataDir := req.GetDataDir()
-	if dataDir == "" {
-		dataDir = s.dataDir
-	}
-	m := hostmetrics.Collect(dataDir)
+	m := hostmetrics.Collect(cmp.Or(req.GetDataDir(), s.dataDir))
 	return hostMetricsPB(m, dockercli.RunningContainers(ctx)), nil
 }
 
@@ -297,175 +325,6 @@ func hostMetricsPB(m hostmetrics.Metrics, runningContainers int) *pb.HostMetrics
 	}
 }
 
-// Deploy runs a deployment and streams its events.
-func (s *Service) Deploy(req *pb.DeployRequest, stream pb.Agent_DeployServer) error {
-	id := req.GetDeployId()
-	if id == "" {
-		return status.Error(codes.InvalidArgument, "deploy_id is required")
-	}
-
-	s.mu.Lock()
-	existing := s.deploys[id]
-	if existing != nil {
-		s.mu.Unlock()
-		return existing.subscribe(stream.Context(), 0, stream.Send)
-	}
-	deployCtx, cancel := context.WithCancel(context.Background())
-	f := newInflight(cancel)
-	f.slug = req.GetSlug()
-	s.deploys[id] = f
-	s.mu.Unlock()
-
-	go s.driveDeploy(deployCtx, id, req, "", f)
-
-	return f.subscribe(stream.Context(), 0, stream.Send)
-}
-
-// maxContextBytes caps a streamed build context on disk.
-const maxContextBytes = 8 << 30
-
-// DeployStream is Deploy with the upload's build context sent in chunks and spooled to a file,
-// so a large archive never sits whole in memory.
-func (s *Service) DeployStream(stream pb.Agent_DeployStreamServer) error {
-	first, err := stream.Recv()
-	if err != nil {
-		return err
-	}
-	req := first.GetRequest()
-	if req == nil {
-		return status.Error(codes.InvalidArgument, "the first DeployStream frame must be the request")
-	}
-	id := req.GetDeployId()
-	if id == "" {
-		return status.Error(codes.InvalidArgument, "deploy_id is required")
-	}
-	s.mu.Lock()
-	existing := s.deploys[id]
-	s.mu.Unlock()
-	if existing != nil {
-		return existing.subscribe(stream.Context(), 0, stream.Send)
-	}
-
-	spool, err := s.spoolContext(stream)
-	if err != nil {
-		return err
-	}
-
-	s.mu.Lock()
-	if existing := s.deploys[id]; existing != nil {
-		s.mu.Unlock()
-		_ = os.Remove(spool)
-		return existing.subscribe(stream.Context(), 0, stream.Send)
-	}
-	deployCtx, cancel := context.WithCancel(context.Background())
-	f := newInflight(cancel)
-	f.slug = req.GetSlug()
-	s.deploys[id] = f
-	s.mu.Unlock()
-
-	go s.driveDeploy(deployCtx, id, req, spool, f)
-
-	return f.subscribe(stream.Context(), 0, stream.Send)
-}
-
-func (s *Service) spoolContext(stream pb.Agent_DeployStreamServer) (string, error) {
-	f, err := os.CreateTemp(s.buildTmpDir, "deplo-context-*.tar")
-	if err != nil {
-		return "", status.Errorf(codes.Internal, "spool build context: %v", err)
-	}
-	fail := func(err error) (string, error) {
-		f.Close()
-		_ = os.Remove(f.Name())
-		return "", err
-	}
-	var n int64
-	for {
-		in, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return fail(err)
-		}
-		chunk := in.GetContextChunk()
-		if n += int64(len(chunk)); n > maxContextBytes {
-			return fail(status.Errorf(codes.ResourceExhausted, "build context is larger than %d bytes", int64(maxContextBytes)))
-		}
-		if _, err := f.Write(chunk); err != nil {
-			return fail(status.Errorf(codes.Internal, "spool build context: %v", err))
-		}
-	}
-	if err := f.Close(); err != nil {
-		return fail(status.Errorf(codes.Internal, "spool build context: %v", err))
-	}
-	return f.Name(), nil
-}
-
-// ReattachDeploy reconnects to an in-flight or recently-finished deploy and replays events past from_seq, then follows it live to completion (D5).
-func (s *Service) ReattachDeploy(req *pb.ReattachRequest, stream pb.Agent_ReattachDeployServer) error {
-	id := req.GetDeployId()
-	s.mu.Lock()
-	f := s.deploys[id]
-	s.mu.Unlock()
-	if f == nil {
-		return status.Errorf(codes.NotFound, "no record of deploy %q", id)
-	}
-	return f.subscribe(stream.Context(), req.GetFromSeq(), stream.Send)
-}
-
-// CancelDeploy stops a deploy that has not started going live; one that has finishes, so no stack is left half switched.
-func (s *Service) CancelDeploy(ctx context.Context, req *pb.CancelDeployRequest) (*pb.CancelDeployResponse, error) {
-	s.mu.Lock()
-	f := s.deploys[req.GetDeployId()]
-	s.mu.Unlock()
-	if f == nil {
-		return &pb.CancelDeployResponse{}, nil
-	}
-	f.mu.Lock()
-	done := f.done
-	f.mu.Unlock()
-	if !done {
-		f.cancel()
-	}
-	return &pb.CancelDeployResponse{Found: !done}, nil
-}
-
-// deployCanceled is the result of a deploy CancelDeploy stopped before it went live.
-const deployCanceled = "The deploy was canceled before it went live"
-
-func (s *Service) driveDeploy(ctx context.Context, id string, req *pb.DeployRequest, contextFile string, f *inflight) {
-	defer s.working()()
-	defer f.cancel()
-	if contextFile != "" {
-		defer os.Remove(contextFile)
-	}
-	e := &emitter{}
-	e.send = func(ev *pb.DeployEvent) error {
-		// A step the cancel killed fails with its own error; the deploy's result says why it stopped.
-		if r := ev.GetResult(); r != nil && !r.GetReady() && !e.live.Load() && ctx.Err() != nil {
-			r.Error = deployCanceled
-		}
-		f.append(ev)
-		return nil
-	}
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				e.result(false, fmt.Sprintf("deploy panicked: %v", r), "")
-			}
-		}()
-		s.runDeployFrom(ctx, req, contextFile, e)
-	}()
-	s.trimFinished()
-	time.AfterFunc(retainFinished, func() {
-		s.mu.Lock()
-		if s.deploys[id] == f {
-			delete(s.deploys, id)
-		}
-		s.mu.Unlock()
-	})
-}
-
 // Inspect reports a container's existence + running state for live status.
 func (s *Service) Inspect(ctx context.Context, req *pb.InspectRequest) (*pb.InspectResponse, error) {
 	if err := validateSlug(req.GetSlug()); err != nil {
@@ -489,8 +348,18 @@ func (s *Service) CheckPort(ctx context.Context, req *pb.CheckPortRequest) (*pb.
 			Reason:    fmt.Sprintf("port %d is out of range (1-65535)", port),
 		}, nil
 	}
-	addr := net.JoinHostPort("0.0.0.0", strconv.Itoa(int(port)))
-	ln, err := net.Listen("tcp", addr)
+	host := "0.0.0.0"
+	if a := req.GetAddress(); a != "" {
+		ip, err := netip.ParseAddr(a)
+		if err != nil || ip.Zone() != "" {
+			return &pb.CheckPortResponse{Reason: fmt.Sprintf("%q is not an address", a)}, nil
+		}
+		if _, ok := hostAddrs()[ip.Unmap()]; !ok {
+			return &pb.CheckPortResponse{Reason: fmt.Sprintf("%s is not an address of this server", ip)}, nil
+		}
+		host = ip.Unmap().String()
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		return &pb.CheckPortResponse{
 			Available: false,

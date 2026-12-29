@@ -98,7 +98,11 @@ func TestVolumeBackup_freezesTheAppWhereTheProxyCannotSeeIt(t *testing.T) {
 	if got := argvVerbs(argv()); strings.Contains(got, "pause") {
 		t.Fatalf("docker paused the app: %q", got)
 	}
-	time.Sleep(10 * time.Millisecond)
+	waitWithin(t, 5*time.Second, "the thaw to be seen", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen) == 3
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	if strings.Join(seen, " ") != "0 1 0" {
@@ -158,7 +162,11 @@ func TestVolumeBackup_heldIsTheWholeFreezeAndTheThawAsksDockerNothing(t *testing
 	if err := s.writeProjectArchive(context.Background(), &pb.ProjectDescriptor{Slug: "agent-test-web", VolumeNames: []string{"deplo-agent-test-web-data"}}, tar.NewWriter(&buf), e, false); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(10 * time.Millisecond)
+	waitWithin(t, 5*time.Second, "the thaw to be seen", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return on > 0
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	if lookups != 1 {
@@ -229,6 +237,15 @@ func TestVolumeBackup_noRunningContainerNoHold(t *testing.T) {
 	}
 }
 
+// Docker not saying what runs is not "nothing runs": the live data would be copied without a pause.
+func TestVolumeBackup_failsWhenDockerDoesNotSayWhatRuns(t *testing.T) {
+	dockerOnPath(t, `if [ "$1" = ps ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi`)
+	err, _ := archiveWith(t, &Service{dataBase: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "Cannot connect") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestSweepBackupHolds_resumesWhatARestartLeftPaused(t *testing.T) {
 	argv := dockerOnPath(t, "exit 0")
 	dir := filepath.Join(t.TempDir(), "backup-holds")
@@ -240,6 +257,30 @@ func TestSweepBackupHolds_resumesWhatARestartLeftPaused(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "a.json")); !os.IsNotExist(err) {
 		t.Fatal("journal must be removed once resumed")
 	}
+}
+
+// An update's guard undoes a new agent that answers late: a Docker that is slow or refuses must not hold the start.
+func TestSweepBackupHolds_doesNotHoldTheStart(t *testing.T) {
+	wasRetry, wasWait := holdRetry, holdSweepWait
+	holdRetry, holdSweepWait = 10*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { holdRetry, holdSweepWait = wasRetry, wasWait })
+	ready := filepath.Join(t.TempDir(), "ready")
+	dockerOnPath(t, `[ -e `+ready+` ] || { echo "cannot unpause" >&2; exit 1; }`)
+	dir := filepath.Join(t.TempDir(), "backup-holds")
+	journal := filepath.Join(dir, "a.json")
+	mustWrite(t, journal, `["abc123def456"]`)
+	start := time.Now()
+	if !sweepBackupHolds(dir) {
+		t.Fatal("something was left paused")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("the start waited %v", took)
+	}
+	mustWrite(t, ready, "")
+	waitWithin(t, 15*time.Second, "the app to be unpaused behind the start", func() bool {
+		_, err := os.Stat(journal)
+		return os.IsNotExist(err)
+	})
 }
 
 func TestHeldForBackup_whileHeld(t *testing.T) {
@@ -452,7 +493,7 @@ esac`)
 }
 
 // stagingDocker is a copier whose volumes hold 200 MB: du, both copies and the archive all run inside it. The
-// copy made while the App is paused takes 5 MB; its pass, started before the pause, logs "told <since>" when told.
+// copy made while the App is paused takes 5 MB; its pass, started before the pause, logs "told" when told.
 var stagingDocker = stagingDockerSecond("5242880")
 
 func stagingDockerSecond(bytes string) string {
@@ -467,7 +508,7 @@ run) case "$*" in *" -d "*) echo "$*" | sed -n 's/.* -v \([^ ]*\):\/stage .*/\1/
 exec) case "$*" in
   *" du -sk "*) printf '204800\t/v\n' ;;
   *" stage-sync --wait "*) st=$(cat "$d/stage"); (touch "$st/.ready"; n=0; while [ ! -f "$st/.go" ] && [ $n -lt 500 ]; do sleep 0.01; n=$((n+1)); done
-    [ -f "$st/.go" ] || exit 0; echo "told $(cat "$st/.go")" >> "$d/argv.log"; ` + done + `) >/dev/null 2>&1 & ;;
+    [ -f "$st/.go" ] || exit 0; echo "told" >> "$d/argv.log"; ` + done + `) >/dev/null 2>&1 ;;
   *" stage-sync "*) echo "40 209715200" ;;
   esac ;;
 esac`
@@ -510,8 +551,10 @@ func TestVolumeBackup_pausedOnlyForWhatChanged(t *testing.T) {
 		return strings.HasPrefix(l, "exec cop999 /deplo-agent stage-sync /v/0 /stage/0")
 	})
 	pause := at(func(l string) bool { return l == "pause abc123def456" })
-	ready := at(func(l string) bool { return l == "exec -d cop999 /deplo-agent stage-sync --wait /stage /v/0 /stage/0" })
-	changed := at(func(l string) bool { return strings.HasPrefix(l, "told ") })
+	ready := at(func(l string) bool {
+		return strings.HasPrefix(l, "exec cop999 /deplo-agent stage-sync --wait /stage ") && strings.HasSuffix(l, " /v/0 /stage/0")
+	})
+	changed := at(func(l string) bool { return l == "told" })
 	unpause := at(func(l string) bool { return l == "unpause abc123def456" })
 	// c49: a docker exec inside the pause, its process at the copy slice's weight, took past 1 s on a busy core.
 	if ready < 0 || ready > pause || slices.ContainsFunc(lines[pause+1:max(unpause, pause+1)], func(l string) bool {
@@ -590,9 +633,9 @@ func TestVolumeBackup_tooLittleDiskPausesForTheWholeCopyAndSaysWhy(t *testing.T)
 
 func shortHold(t *testing.T) {
 	t.Helper()
-	was, settle := holdBudget, copierSettle
-	holdBudget, copierSettle = 300*time.Millisecond, 10*time.Millisecond
-	t.Cleanup(func() { holdBudget, copierSettle = was, settle })
+	was, longest, settle := holdBudget, holdLongest, copierSettle
+	holdBudget, holdLongest, copierSettle = 300*time.Millisecond, 900*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { holdBudget, holdLongest, copierSettle = was, longest, settle })
 }
 
 // deplo c44: with eu-1 at 90%, fise was paused 4.1 s and lab-kit-a 21.5 s, each for its whole copy. Now a copy that
@@ -626,7 +669,37 @@ esac`)
 	}
 }
 
-// What changed while the App was paused is copied within holdBudget too, or the backup is not kept.
+// 26 Dec 2026: an App whose last pass takes over a second failed every backup it ever made. The App stays paused for
+// that pass, past holdBudget, and the backup is kept.
+func TestVolumeBackup_aSecondCopyPastTheShortBudgetIsStillABackup(t *testing.T) {
+	shortHold(t)
+	dockerOnPath(t, stagingDockerTold(`sleep 0.5; echo "3 5242880 1000000" > "$st/.done.tmp" && mv "$st/.done.tmp" "$st/.done"`))
+	stagedFree(t, 10<<30, 20<<30)
+	e := &bkEmitter{send: func(ev *pb.BackupEvent) error { return nil }}
+	err := (&Service{dataBase: t.TempDir()}).writeProjectArchive(context.Background(), &pb.ProjectDescriptor{Slug: "agent-test-web", VolumeNames: []string{"deplo-agent-test-web-data"}}, tar.NewWriter(io.Discard), e, false)
+	if err != nil || e.held < holdBudget {
+		t.Fatalf("want a backup whose App was paused past %v: paused %v, %v", holdBudget, e.held, err)
+	}
+}
+
+// A pass whose process dies does not keep the App paused for the rest of the long budget.
+func TestVolumeBackup_aPassThatDiesFreesTheApp(t *testing.T) {
+	shortHold(t)
+	holdLongest = 20 * time.Second
+	dockerOnPath(t, strings.Replace(stagingDockerTold("exit 1"), `*" stage-sync "*)`, `*" tar "*) exec sleep 5 ;;
+  *" stage-sync "*)`, 1))
+	stagedFree(t, 10<<30, 20<<30)
+	e := &bkEmitter{send: func(ev *pb.BackupEvent) error { return nil }}
+	err := (&Service{dataBase: t.TempDir()}).writeProjectArchive(context.Background(), &pb.ProjectDescriptor{Slug: "agent-test-web", VolumeNames: []string{"deplo-agent-test-web-data"}}, tar.NewWriter(io.Discard), e, false)
+	if err == nil || !strings.Contains(err.Error(), "of pausing it") || !strings.Contains(err.Error(), "stopped before its end") {
+		t.Fatalf("want the whole copy refused at its own budget, with why: %v", err)
+	}
+	if e.held > 3*time.Second {
+		t.Fatalf("the App stayed paused %v behind a copy that had died", e.held)
+	}
+}
+
+// What changed while the App was paused is copied within holdLongest, or the backup is not kept.
 func TestVolumeBackup_aSecondCopyLongerThanTheBudgetIsNoBackup(t *testing.T) {
 	shortHold(t)
 	argv := dockerOnPath(t, stagingDockerTold("sleep 3"))
@@ -676,5 +749,21 @@ func TestVolumeBackup_aTarErrorFailsTheBackup(t *testing.T) {
 	s := &Service{dataBase: t.TempDir()}
 	if err, _ := archiveWith(t, s); err == nil || !strings.Contains(err.Error(), "file changed") {
 		t.Fatalf("want the tar error, got %v", err)
+	}
+}
+
+// A pass that gives up past the short budget leaves no time for a whole copy: the backup ends there and says why.
+func TestVolumeBackup_aPassThatGivesUpLateEndsTheBackup(t *testing.T) {
+	shortHold(t)
+	holdLongest = 20 * time.Second
+	argv := dockerOnPath(t, stagingDockerTold(`sleep 0.5; echo "error only 1.4 GB" > "$st/.done.tmp" && mv "$st/.done.tmp" "$st/.done"`))
+	stagedFree(t, 10<<30, 20<<30)
+	e := &bkEmitter{send: func(ev *pb.BackupEvent) error { return nil }}
+	err := (&Service{dataBase: t.TempDir()}).writeProjectArchive(context.Background(), &pb.ProjectDescriptor{Slug: "agent-test-web", VolumeNames: []string{"deplo-agent-test-web-data"}}, tar.NewWriter(io.Discard), e, false)
+	if err == nil || !strings.Contains(err.Error(), "within 20s of pausing it") || !strings.Contains(err.Error(), "only 1.4 GB") {
+		t.Fatalf("want the long budget and the reason: %v", err)
+	}
+	if got := strings.Join(argv(), "\n"); !strings.Contains(got, "unpause abc123def456") || strings.Contains(got, " tar -C ") {
+		t.Fatalf("the App runs again and nothing is archived: %q", got)
 	}
 }

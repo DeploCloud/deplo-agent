@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	pb "github.com/DeploCloud/deplo-agent/gen"
@@ -33,7 +32,7 @@ func (s *Service) WarmRailpack(ctx context.Context) {
 	if !dockercli.Available(ctx) || !dockercli.ImageExportOptsSupported(ctx) {
 		return
 	}
-	if free := filesystemFree("/"); free < railpackWarmMinFree {
+	if free, _ := diskSpace("/"); free < railpackWarmMinFree {
 		log.Printf("deplo-agent: not preparing railpack's images: %d MB free", free>>20)
 		return
 	}
@@ -71,18 +70,10 @@ func (s *Service) warmRailpackOnce(ctx context.Context) error {
 		return err
 	}
 	// cacheonly: the layers land in the cache and no image is written for cleanup to find.
-	code, err := dockercli.StreamEnv(ctx, 20*time.Minute, func(string) {}, []string{"DOCKER_BUILDKIT=1"},
+	code, err := dockercli.Stream(ctx, 20*time.Minute, func(string) {}, []string{"DOCKER_BUILDKIT=1"},
 		"build", "--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend, "-f", plan, "--output", "type=cacheonly", site)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("docker build exited %d", code)
 	}
 	return err
-}
-
-func filesystemFree(path string) int64 {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return 0
-	}
-	return int64(st.Bavail) * int64(st.Bsize)
 }

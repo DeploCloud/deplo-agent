@@ -2,13 +2,14 @@ package server
 
 import (
 	"context"
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 func cacheRec(size string, age time.Duration, now time.Time) buildCacheRecord {
@@ -30,20 +31,34 @@ func TestCeilingEvictsOldestUntilUnderTheLimit(t *testing.T) {
 		cacheRec("7.14GB", time.Hour, now),
 	}
 
-	hours, over := ceilingEvictionHours(records, 25*gb, now)
+	age, over := ceilingEvictionAge(records, 25*gb, now)
 	if !over {
 		t.Fatal("a 37.14 GB cache under a 25 GB ceiling has to evict")
 	}
-	if hours != 50 {
-		t.Fatalf("until=%dh; want 50h - the two oldest records cover the 12.14 GB overflow", hours)
+	if age != 50*time.Hour {
+		t.Fatalf("until=%s; want 50h - the two oldest records cover the 12.14 GB overflow", age)
+	}
+}
+
+// Every build of a busy hour is one to two hours old: the oldest one makes room, the others stay for their next deploy.
+func TestCeilingSparesTheYoungerBuildsOfTheSameHour(t *testing.T) {
+	now := time.Now()
+	records := []buildCacheRecord{
+		cacheRec("3GB", 70*time.Minute, now),
+		cacheRec("3GB", 115*time.Minute+30*time.Second, now),
+		cacheRec("3GB", 90*time.Minute, now),
+	}
+	age, over := ceilingEvictionAge(records, int64(8e9), now)
+	if !over || age != 115*time.Minute {
+		t.Fatalf("until=%s over=%v; want 1h55m, which only the oldest build is past", age, over)
 	}
 }
 
 func TestCeilingLeavesACacheUnderTheLimitAlone(t *testing.T) {
 	now := time.Now()
 	records := []buildCacheRecord{cacheRec("5GB", 400*time.Hour, now)}
-	if hours, over := ceilingEvictionHours(records, int64(10e9), now); over {
-		t.Fatalf("pruned (until=%dh) a cache already under the ceiling", hours)
+	if age, over := ceilingEvictionAge(records, int64(10e9), now); over {
+		t.Fatalf("pruned (until=%s) a cache already under the ceiling", age)
 	}
 }
 
@@ -51,9 +66,9 @@ func TestCeilingLeavesACacheUnderTheLimitAlone(t *testing.T) {
 func TestCeilingFloorsTheAgeAtOneHour(t *testing.T) {
 	now := time.Now()
 	records := []buildCacheRecord{cacheRec("20GB", 20*time.Minute, now)}
-	hours, over := ceilingEvictionHours(records, int64(1e9), now)
-	if !over || hours != buildCacheCeilingMinHours {
-		t.Fatalf("until=%dh over=%v; want %dh", hours, over, buildCacheCeilingMinHours)
+	age, over := ceilingEvictionAge(records, int64(1e9), now)
+	if !over || age != buildCacheCeilingMinAge {
+		t.Fatalf("until=%s over=%v; want %s", age, over, buildCacheCeilingMinAge)
 	}
 }
 
@@ -61,14 +76,14 @@ func TestCeilingFloorsTheAgeAtOneHour(t *testing.T) {
 func TestCeilingFiresOnRecordsWithNoUsableDate(t *testing.T) {
 	now := time.Now()
 	records := []buildCacheRecord{{ID: "x", Size: "30GB", CreatedAt: "not a date"}}
-	hours, over := ceilingEvictionHours(records, int64(1e9), now)
-	if !over || hours != buildCacheCeilingMinHours {
-		t.Fatalf("until=%dh over=%v; want %dh", hours, over, buildCacheCeilingMinHours)
+	age, over := ceilingEvictionAge(records, int64(1e9), now)
+	if !over || age != buildCacheCeilingMinAge {
+		t.Fatalf("until=%s over=%v; want %s", age, over, buildCacheCeilingMinAge)
 	}
 }
 
 func TestCeilingIgnoresAnEmptyCache(t *testing.T) {
-	if _, over := ceilingEvictionHours(nil, int64(1e9), time.Now()); over {
+	if _, over := ceilingEvictionAge(nil, int64(1e9), time.Now()); over {
 		t.Fatal("an empty cache has nothing to evict")
 	}
 }
@@ -108,6 +123,32 @@ func TestDockerCleanup_buildCacheArgv(t *testing.T) {
 			r := resultFor(t, resp, pb.CleanupScope_CLEANUP_SCOPE_BUILD_CACHE)
 			if r.GetItemsRemoved() != 1 || r.GetItems()[0] != "cache-idle" {
 				t.Errorf("items = %v (removed %d), want only cache-idle", r.GetItems(), r.GetItemsRemoved())
+			}
+		})
+	}
+}
+
+func TestBuildCacheIsKeptAWeekWhileTheDiskHasRoom(t *testing.T) {
+	const gb = int64(1e9)
+	for _, tc := range []struct {
+		name             string
+		free             int64
+		asked, wantHours int
+	}{
+		{"a day becomes a week", 40 * gb, 24, 168},
+		{"a longer age stays", 40 * gb, 240, 240},
+		{"clear it all stays", 40 * gb, 0, 0},
+		{"a disk almost full keeps the day", 9 * gb, 24, 24},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fullDisk(t, tc.free, 100*gb)
+			cutoff := time.Now().Add(-time.Duration(tc.asked) * time.Hour)
+			p := keepCacheForAWeek(cleanupParams{minAgeHours: tc.asked, cutoff: cutoff})
+			if p.minAgeHours != tc.wantHours {
+				t.Fatalf("minAgeHours = %d, want %d", p.minAgeHours, tc.wantHours)
+			}
+			if tc.asked > 0 && time.Since(p.cutoff).Round(time.Hour) != time.Duration(tc.wantHours)*time.Hour {
+				t.Errorf("the preview counts from %s ago, want %dh", time.Since(p.cutoff), tc.wantHours)
 			}
 		})
 	}
@@ -232,6 +273,7 @@ func TestDockerCleanup_buildCacheCeiling_failureReachesTheRun(t *testing.T) {
 		t.Error("the age prune's total must survive the ceiling's failure")
 	}
 }
+
 func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 	h := newFixture(t)
 	h.install(t)
@@ -239,8 +281,10 @@ func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 	stale := filepath.Join(tmp, "deplo-git-web-123")
 	dockercfg := filepath.Join(tmp, "deplo-dockercfg-dpl_abc123")
 	live := filepath.Join(tmp, "deplo-build-web-456")
+	plan := filepath.Join(tmp, "deplo-railpack-web-abc123-plan")
+	gitHome := filepath.Join(os.TempDir(), "deplo-git-home-1") // git's home stays in the system's temp folder
 	other := filepath.Join(tmp, "somebody-else")
-	for _, d := range []string{stale, dockercfg, live, other} {
+	for _, d := range []string{stale, dockercfg, plan, gitHome, live, other} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -248,8 +292,13 @@ func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Up to 8 GB of an uploaded source, left by an agent that was killed.
+	spool := filepath.Join(tmp, "deplo-context-123.tar")
+	if err := os.WriteFile(spool, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	past := time.Now().Add(-3 * time.Hour)
-	for _, d := range []string{stale, dockercfg, other} {
+	for _, d := range []string{stale, dockercfg, plan, gitHome, other, spool} {
 		if err := os.Chtimes(d, past, past); err != nil {
 			t.Fatal(err)
 		}
@@ -268,6 +317,14 @@ func TestDockerCleanup_buildCache_sweepsStaleBuildDirs(t *testing.T) {
 	}
 	if _, err := os.Stat(dockercfg); !os.IsNotExist(err) {
 		t.Fatalf("stale registry-auth dir should be gone, stat err=%v", err)
+	}
+	if _, err := os.Stat(spool); !os.IsNotExist(err) {
+		t.Fatalf("a stale build context should be gone, stat err=%v", err)
+	}
+	for _, d := range []string{plan, gitHome} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Fatalf("%s should be gone, stat err=%v", d, err)
+		}
 	}
 	for _, d := range []string{live, other} {
 		if _, err := os.Stat(d); err != nil {

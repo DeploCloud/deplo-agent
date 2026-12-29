@@ -86,31 +86,53 @@ func TestDestroyStack_removeVolumesSweepsStackFile(t *testing.T) {
 	}
 }
 
-// When a removeVolumes destroy can't run a clean `down -v` (here: a malformed compose file makes `compose down` fail), it must fall through to rm -f and report Ok:false WITHOUT sweeping the stack file - `rm -f` can't reclaim a named volume, so the volume survived and the only on-disk record of its name (the compose file) must be kept for a retry.
-func TestDestroyStack_removeVolumesDownFailKeepsFileAndReportsNotOk(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if !dockercli.Available(ctx) {
-		t.Skip("docker not available")
+// A compose file Docker cannot read never comes down: what compose made goes by its label, and the file, its env and
+// its secrets with it. A volume that will not go keeps the file, the record a retry needs.
+func TestDestroyStack_takesAStackDockerCannotRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		volumeRm string
+		gone     bool
+	}{
+		"taken":  {"exit 0", true},
+		"in use": {"echo 'volume is in use' >&2; exit 1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			argv := dockerOnPath(t, `case "$*" in
+  *" down "*) echo "services.web.imagee false schema" >&2; exit 1 ;;
+  "network ls "*) echo net1 ;;
+  "volume ls "*) echo deplo-web_data ;;
+  "volume rm deplo-web_data") `+tc.volumeRm+` ;;
+esac`)
+			s := New(t.TempDir(), t.TempDir(), "/", "")
+			mustWrite(t, s.stackPath("web"), "services: {web: {imagee: x}}\n")
+			env := filepath.Join(s.filesRoot("web"), ".env")
+			mustWrite(t, env, "SECRET=x\n")
+			res, err := s.DestroyStack(t.Context(), &pb.StackRef{Slug: "web", RemoveVolumes: true})
+			if err != nil || res.GetOk() != tc.gone {
+				t.Fatalf("res %v err %v", res, err)
+			}
+			if isFile(s.stackPath("web")) == tc.gone || isFile(env) == tc.gone {
+				t.Errorf("stack file kept: %v, env kept: %v", isFile(s.stackPath("web")), isFile(env))
+			}
+			if calls := strings.Join(argv(), "\n"); !strings.Contains(calls, "network rm net1") ||
+				!strings.Contains(calls, "volume ls -q --filter label=com.docker.compose.project=deplo-web\n") {
+				t.Errorf("not asked for by label:\n%s", calls)
+			}
+		})
 	}
-	stackDir := t.TempDir()
-	s := New(stackDir, t.TempDir(), "/", "")
+}
 
-	slug := "db-downfail-xyz"
-	stackFile := filepath.Join(stackDir, slug+".yml")
-	if err := os.WriteFile(stackFile, []byte("services: [this is not valid compose\n"), 0o644); err != nil {
-		t.Fatal(err)
+// A deploy refused before its stack was ever written still left its variables here.
+func TestDestroyStack_withNoStackFileTakesTheEnvToo(t *testing.T) {
+	dockerOnPath(t, "")
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	env := filepath.Join(s.filesRoot("web"), ".env")
+	mustWrite(t, env, "SECRET=x\n")
+	if res, err := s.DestroyStack(t.Context(), &pb.StackRef{Slug: "web", RemoveVolumes: true}); err != nil || !res.GetOk() {
+		t.Fatalf("res %v err %v", res, err)
 	}
-
-	res, err := s.DestroyStack(ctx, &pb.StackRef{Slug: slug, RemoveVolumes: true})
-	if err != nil {
-		t.Fatalf("DestroyStack rpc error: %v", err)
-	}
-	if res.GetOk() {
-		t.Errorf("a removeVolumes destroy that failed down -v must report Ok=false (volume not reclaimed)")
-	}
-	if _, err := os.Stat(stackFile); err != nil {
-		t.Errorf("the stack file must be KEPT on the fallback path (needed for retry), stat err=%v", err)
+	if isFile(env) {
+		t.Error("the app's secrets survived its delete")
 	}
 }
 
@@ -268,5 +290,30 @@ func TestDestroyStack_missingFileWithRemoveVolumesReportsOk(t *testing.T) {
 	}
 	if !containsString(Capabilities, "teardown.missing-file-ok") {
 		t.Error("Capabilities must advertise \"teardown.missing-file-ok\"")
+	}
+}
+
+// A `down` that fails while a container will not stop leaves its volumes: once the containers are forced out, a
+// second one takes them, or the panel forgets a stack whose data is still on the disk.
+func TestDestroyStack_goesOnOnceTheContainersAreForcedOut(t *testing.T) {
+	mark := filepath.Join(t.TempDir(), "forced")
+	argv := dockerOnPath(t, `case "$*" in
+  rm\ -f*) touch `+mark+` ;;
+  *" down "*) [ -e `+mark+` ] || { echo "cannot stop container" >&2; exit 1; } ;;
+esac`)
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	if err := os.WriteFile(s.stackPath("web"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.DestroyStack(t.Context(), &pb.StackRef{Slug: "web", RemoveVolumes: true, ReclaimVolumes: []string{"deplo-web-data"}})
+	if err != nil || !res.GetOk() {
+		t.Fatalf("res %v err %v", res, err)
+	}
+	if isFile(s.stackPath("web")) {
+		t.Error("the stack file survived a finished destroy")
+	}
+	calls := argv()
+	if last := calls[len(calls)-1]; last != "volume rm -f deplo-web-data" {
+		t.Errorf("the volumes were not asked for again: %q", last)
 	}
 }

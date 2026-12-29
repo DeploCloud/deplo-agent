@@ -203,53 +203,68 @@ func (c swapCase) deploy(t *testing.T, s *Service, version string, beside bool) 
 
 // End-to-end (real docker, real proxy): a release replaced under constant traffic fails no request, however the App
 // takes SIGTERM and however many containers it runs.
-func TestE2E_aDeployDropsNoRequest(t *testing.T) {
+// One test per case, so CI spreads them over its runners: each one is a minute of real visitors.
+func TestE2E_aDeployDropsNoRequest_ignoresTerm(t *testing.T) {
+	dropsNoRequest(t, swapCase{name: "ignores", term: "ignores"})
+}
+
+func TestE2E_aDeployDropsNoRequest_drains(t *testing.T) {
+	dropsNoRequest(t, swapCase{name: "drains", term: "drains"})
+}
+
+func TestE2E_aDeployDropsNoRequest_quits(t *testing.T) {
+	dropsNoRequest(t, swapCase{name: "quits", term: "quits"})
+}
+
+func TestE2E_aDeployDropsNoRequest_replicas(t *testing.T) {
+	dropsNoRequest(t, swapCase{name: "replicas", term: "drains", replicas: 3})
+}
+
+func TestE2E_aDeployDropsNoRequest_stack(t *testing.T) {
+	dropsNoRequest(t, swapCase{name: "stack", term: "ignores", stack: true})
+}
+
+// A check this quick calls the container healthy again before it is gone.
+func TestE2E_aDeployDropsNoRequest_quickCheck(t *testing.T) {
+	dropsNoRequest(t, swapCase{name: "quick", term: "ignores", health: `{test: ["CMD", "/app", "check"], interval: 1s, timeout: 1s, retries: 1}`})
+}
+
+func dropsNoRequest(t *testing.T, c swapCase) {
+	t.Helper()
 	s, proxyURL := swapHost(t)
-	for _, c := range []swapCase{
-		{name: "ignores", term: "ignores"},
-		{name: "drains", term: "drains"},
-		{name: "quits", term: "quits"},
-		{name: "replicas", term: "drains", replicas: 3},
-		{name: "stack", term: "ignores", stack: true},
-		// A check this quick calls the container healthy again before it is gone.
-		{name: "quick", term: "ignores", health: `{test: ["CMD", "/app", "check"], interval: 1s, timeout: 1s, retries: 1}`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := &probeRun{t, s, c.slug()}
-			t.Cleanup(r.remove)
-			if res, log := c.deploy(t, s, "1", false); !res.GetReady() {
-				t.Fatalf("first deploy: %v; log:\n%s", res, log)
-			}
-			paths := []string{"/"}
-			if c.stack {
-				paths = []string{"/web", "/api"}
-			}
-			host := c.name + ".test"
-			for _, p := range paths {
-				waitServed(t, proxyURL, host, p)
-			}
-			var stops []func() (int64, []string)
-			for _, p := range paths {
-				stops = append(stops, visitors(proxyURL, host, p, 30, "40"), visitors(proxyURL, host, p, 10, "1500"))
-			}
-			time.Sleep(time.Second)
-			res, log := c.deploy(t, s, "2", true)
-			time.Sleep(3 * time.Second)
-			var served int64
-			var failed []string
-			for _, stop := range stops {
-				n, bad := stop()
-				served, failed = served+n, append(failed, bad...)
-			}
-			if !res.GetReady() || !strings.Contains(log, "Replacing the old one") {
-				t.Errorf("redeploy: %v; log:\n%s", res, log)
-			}
-			t.Logf("%s: %d served, %d failed", c.name, served, len(failed))
-			if len(failed) > 0 {
-				slices.Sort(failed)
-				t.Errorf("%d of %d requests failed:\n%s", len(failed), served+int64(len(failed)), strings.Join(failed[:min(len(failed), 12)], "\n"))
-			}
-		})
+	r := &probeRun{t, s, c.slug()}
+	t.Cleanup(r.remove)
+	if res, log := c.deploy(t, s, "1", false); !res.GetReady() {
+		t.Fatalf("first deploy: %v; log:\n%s", res, log)
+	}
+	paths := []string{"/"}
+	if c.stack {
+		paths = []string{"/web", "/api"}
+	}
+	host := c.name + ".test"
+	for _, p := range paths {
+		waitServed(t, proxyURL, host, p)
+	}
+	var stops []func() (int64, []string)
+	for _, p := range paths {
+		stops = append(stops, visitors(proxyURL, host, p, 30, "40"), visitors(proxyURL, host, p, 10, "1500"))
+	}
+	time.Sleep(time.Second)
+	res, log := c.deploy(t, s, "2", true)
+	time.Sleep(3 * time.Second)
+	var served int64
+	var failed []string
+	for _, stop := range stops {
+		n, bad := stop()
+		served, failed = served+n, append(failed, bad...)
+	}
+	if !res.GetReady() || !strings.Contains(log, "Replacing the old one") {
+		t.Errorf("redeploy: %v; log:\n%s", res, log)
+	}
+	t.Logf("%s: %d served, %d failed", c.name, served, len(failed))
+	if len(failed) > 0 {
+		slices.Sort(failed)
+		t.Errorf("%d of %d requests failed:\n%s", len(failed), served+int64(len(failed)), strings.Join(failed[:min(len(failed), 12)], "\n"))
 	}
 }
 

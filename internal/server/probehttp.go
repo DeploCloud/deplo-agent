@@ -1,13 +1,17 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -138,11 +142,7 @@ func resolveStackContainerIP(ctx context.Context, projectID, slug, service strin
 		}
 		return "", status.Error(codes.NotFound, "the app has no running container")
 	}
-	ip, err := containerIP(ctx, match)
-	if err != nil {
-		return "", err
-	}
-	return ip, nil
+	return containerIP(ctx, match)
 }
 
 func containerIP(ctx context.Context, container string) (string, error) {
@@ -169,38 +169,16 @@ func pickContainerIP(stdout string) (string, error) {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &nets); err != nil {
 		return "", fmt.Errorf("unreadable network settings: %w", err)
 	}
-	addrOf := func(name string) string {
-		n, ok := nets[name]
-		if !ok {
-			return ""
+	first := ""
+	for _, name := range slices.Sorted(maps.Keys(nets)) {
+		ip := cmp.Or(nets[name].IPAddress, nets[name].GlobalIPv6Address)
+		if ip != "" && dockercli.IsTenantNetwork(name) {
+			return ip, nil
 		}
-		if n.IPAddress != "" {
-			return n.IPAddress
-		}
-		return n.GlobalIPv6Address
+		first = cmp.Or(first, ip)
 	}
-	for name := range nets {
-		if dockercli.IsTenantNetwork(name) {
-			if ip := addrOf(name); ip != "" {
-				return ip, nil
-			}
-		}
+	if first == "" {
+		return "", errors.New("no container IP on any network")
 	}
-	names := make([]string, 0, len(nets))
-	for name := range nets {
-		names = append(names, name)
-	}
-	best := ""
-	for _, name := range names {
-		if addrOf(name) == "" {
-			continue
-		}
-		if best == "" || name < best {
-			best = name
-		}
-	}
-	if best == "" {
-		return "", fmt.Errorf("no container IP on any network")
-	}
-	return addrOf(best), nil
+	return first, nil
 }

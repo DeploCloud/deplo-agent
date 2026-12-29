@@ -22,7 +22,7 @@ import (
 )
 
 // captureImage is the browser the screenshots run in. Bump the digest with agent releases.
-const captureImage = "chromedp/headless-shell:160.0.8195.19@sha256:d37e2e4618c3c2616e71c17a22df2689c5c22ce526972fb759b60d009251832b"
+const captureImage = "chromedp/headless-shell:160.0.8195.45@sha256:4e0b5aa7371da0f37d5aec4287254ee074753ad220a25206332a11459ae2e0b0"
 
 const (
 	captureRunTimeout  = 90 * time.Second
@@ -118,8 +118,10 @@ func ensureCaptureImage(ctx context.Context) error {
 	if res, err := dockercli.Run(ctx, 30*time.Second, "image", "inspect", captureImage); err == nil && res.Code == 0 {
 		return nil
 	}
-	if root := dockerRootDir(ctx); root != "" && filesystemFree(root) < captureMinFree {
-		return status.Error(codes.FailedPrecondition, "This server is short of disk space for the screenshot browser.")
+	if root := dockerRootDir(ctx); root != "" {
+		if free, _ := diskSpace(root); free < captureMinFree {
+			return status.Error(codes.FailedPrecondition, "This server is short of disk space for the screenshot browser.")
+		}
 	}
 	res, err := dockercli.Run(ctx, capturePullTimeout, "pull", captureImage)
 	if err == nil && res.Code != 0 {

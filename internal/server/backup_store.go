@@ -15,12 +15,13 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	pb "github.com/DeploCloud/deplo-agent/gen"
 	"github.com/DeploCloud/deplo-agent/internal/pace"
 	"github.com/DeploCloud/deplo-agent/internal/room"
 	"github.com/DeploCloud/deplo-agent/internal/s3client"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -291,8 +292,7 @@ var agentStarted = time.Now()
 
 // sweepPartials removes every partial file no write of this run is on: before a destination takes a copy, nothing
 // half-written of a run that ended is left on it (eu, 24 Nov 2026: one stayed after a power cut mid-send).
-func sweepPartials(root string) int {
-	n := 0
+func sweepPartials(root string) {
 	cutoff := time.Now().Add(-storePartialStaleAfter)
 	if agentStarted.After(cutoff) {
 		cutoff = agentStarted
@@ -308,16 +308,14 @@ func sweepPartials(root string) int {
 		if ierr != nil || info.ModTime().After(cutoff) {
 			return nil
 		}
-		if os.Remove(p) == nil {
-			n++
-		}
+		_ = os.Remove(p)
 		return nil
 	})
-	return n
 }
 
-func storeFreeBytes(root string) (free, total int64) {
-	free, total, _ = room.Stat(root)
+// diskSpace is the filesystem path is on; zeros when it cannot be measured.
+func diskSpace(path string) (free, total int64) {
+	free, total, _ = room.Stat(path)
 	return free, total
 }
 
@@ -507,7 +505,7 @@ func (s *Service) storeCheck(t *pb.StoreTarget) *pb.S3CheckResponse {
 	}
 	_ = os.Remove(probe)
 	sweepPartials(root)
-	free, total := storeFreeBytes(root)
+	free, total := diskSpace(root)
 	return &pb.S3CheckResponse{Ok: true, FreeBytes: free, TotalBytes: total, Root: root}
 }
 

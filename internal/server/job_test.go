@@ -8,10 +8,11 @@ import (
 	"testing"
 	"time"
 
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 func newTestService(t *testing.T) *Service {
@@ -36,6 +37,7 @@ func TestStartJobRejectsBadInput(t *testing.T) {
 			Env: []*pb.CronEnvVar{{Name: jobMarkerEnv, Value: "x"}}}},
 		{"multi-line value", &pb.StartJobRequest{ProjectId: "prj_1", Container: "c", Command: "date",
 			Env: []*pb.CronEnvVar{{Name: "KEY", Value: "a\nb"}}}},
+		{"bad job id", &pb.StartJobRequest{ProjectId: "prj_1", Container: "c", Command: "date", JobId: "../x"}},
 	}
 	for _, c := range cases {
 		_, err := s.StartJob(context.Background(), c.req)
@@ -45,6 +47,27 @@ func TestStartJobRejectsBadInput(t *testing.T) {
 	}
 	if len(s.jobs) != 0 {
 		t.Fatalf("a rejected request must not register a job, got %d", len(s.jobs))
+	}
+}
+
+func TestStartJobRunsACallersIDOnce(t *testing.T) {
+	s := newTestService(t)
+	const id = "0123456789abcdef01234567"
+	req := &pb.StartJobRequest{ProjectId: "prj_1", Container: "no-such-container-deplo-test", Command: "date", JobId: id}
+	var first *job
+	for i := 0; i < 2; i++ {
+		resp, err := s.StartJob(context.Background(), req)
+		if err != nil || resp.GetJobId() != id {
+			t.Fatalf("start %d = %v, %v; want the caller's id", i, resp, err)
+		}
+		s.mu.Lock()
+		j := s.jobs[id]
+		s.mu.Unlock()
+		if first == nil {
+			first = j
+		} else if j != first {
+			t.Fatal("the second start replaced the first job")
+		}
 	}
 }
 
@@ -101,7 +124,7 @@ func TestPollJobWithholdsOutputUntilTerminal(t *testing.T) {
 		t.Fatal("finished_at must stay 0 while running")
 	}
 
-	s.finishJob(j, 3, false, "", "it failed")
+	s.finishJob(j, 3, false, "it failed")
 	done, err := s.PollJob(context.Background(), &pb.PollJobRequest{JobId: "j1"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -123,8 +146,8 @@ func TestPollJobWithholdsOutputUntilTerminal(t *testing.T) {
 func TestFinishJobIsWriteOnce(t *testing.T) {
 	s := newTestService(t)
 	j := &job{startedAt: time.Now(), stdout: dockercli.NewTailBuf(64), stderr: dockercli.NewTailBuf(64)}
-	s.finishJob(j, 0, false, "", "")
-	s.finishJob(j, -1, true, "", "timed out")
+	s.finishJob(j, 0, false, "")
+	s.finishJob(j, -1, true, "timed out")
 	if j.exitCode != 0 || j.timedOut {
 		t.Fatalf("second finish overwrote the first: code=%d timedOut=%v", j.exitCode, j.timedOut)
 	}
@@ -140,7 +163,7 @@ func TestKillJobIsIdempotent(t *testing.T) {
 	if err != nil || !first.GetFound() {
 		t.Fatalf("first kill: found=%v err=%v", first.GetFound(), err)
 	}
-	s.finishJob(j, -1, false, "", "stopped")
+	s.finishJob(j, -1, false, "stopped")
 	second, err := s.KillJob(context.Background(), &pb.KillJobRequest{JobId: "j1"})
 	if err != nil || second.GetFound() {
 		t.Fatalf("second kill: found=%v err=%v, want found=false and no error", second.GetFound(), err)

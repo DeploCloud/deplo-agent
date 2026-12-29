@@ -50,6 +50,14 @@ message HelloResponse {
   // Whether this agent still listens on a port of its own, which it stops doing once its
   // agent link works. Trusted only with the "agent-link" capability.
   bool listening = 10;
+  // How a team's disk quota holds here: "measured" (checked every few minutes) or "team-disk".
+  // Empty from an agent older than quotas: measured.
+  string disk_quota = 11;
+  // Why this server has no disk per team, e.g. "docker" (one data-root for every team).
+  string disk_quota_reason = 12;
+  // The address this host leaves from towards the internet, one per family, private ones included: behind NAT it is
+  // in no other field. Empty from an agent older than this field, or with no way out.
+  repeated string outgoing_addresses = 13;
 }
 
 // The panel addresses an agent links to: a primary and, while the panel keeps one, its fallback.
@@ -96,10 +104,7 @@ message ProveAddressesResponse {
 }
 
 message ClaimServerRequest {
-  // Every cluster this Deplo has, on any server.
-  repeated string cluster_ids = 1;
-  // Whether this Deplo runs a cluster leader or relay on this server.
-  bool cluster_host = 2;
+  reserved 1, 2;
 }
 
 message ClaimServerResponse {
