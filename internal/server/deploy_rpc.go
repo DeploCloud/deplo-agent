@@ -18,26 +18,33 @@ const retainFinished = 10 * time.Minute
 
 // Deploy runs a deployment and streams its events.
 func (s *Service) Deploy(req *pb.DeployRequest, stream pb.Agent_DeployServer) error {
-	id := req.GetDeployId()
-	if id == "" {
+	if req.GetDeployId() == "" {
 		return status.Error(codes.InvalidArgument, "deploy_id is required")
 	}
+	f, _ := s.startDeploy(req, "")
+	return f.subscribe(stream.Context(), 0, stream.Send)
+}
 
+// startDeploy starts the deploy unless one with its id is running or just finished, which it then hands back.
+func (s *Service) startDeploy(req *pb.DeployRequest, contextFile string) (f *inflight, started bool) {
+	id := req.GetDeployId()
 	s.mu.Lock()
-	existing := s.deploys[id]
-	if existing != nil {
-		s.mu.Unlock()
-		return existing.subscribe(stream.Context(), 0, stream.Send)
+	defer s.mu.Unlock()
+	if f := s.deploys[id]; f != nil {
+		return f, false
 	}
-	deployCtx, cancel := context.WithCancel(context.Background())
-	f := newInflight(cancel)
+	ctx, cancel := context.WithCancel(context.Background())
+	f = newInflight(cancel)
 	f.of(req)
 	s.deploys[id] = f
-	s.mu.Unlock()
+	go s.driveDeploy(ctx, id, req, contextFile, f)
+	return f, true
+}
 
-	go s.driveDeploy(deployCtx, id, req, "", f)
-
-	return f.subscribe(stream.Context(), 0, stream.Send)
+func (s *Service) deployByID(id string) *inflight {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deploys[id]
 }
 
 // maxContextBytes caps a streamed build context on disk.
@@ -58,10 +65,7 @@ func (s *Service) DeployStream(stream pb.Agent_DeployStreamServer) error {
 	if id == "" {
 		return status.Error(codes.InvalidArgument, "deploy_id is required")
 	}
-	s.mu.Lock()
-	existing := s.deploys[id]
-	s.mu.Unlock()
-	if existing != nil {
+	if existing := s.deployByID(id); existing != nil {
 		return existing.subscribe(stream.Context(), 0, stream.Send)
 	}
 
@@ -70,20 +74,10 @@ func (s *Service) DeployStream(stream pb.Agent_DeployStreamServer) error {
 		return err
 	}
 
-	s.mu.Lock()
-	if existing := s.deploys[id]; existing != nil {
-		s.mu.Unlock()
+	f, started := s.startDeploy(req, spool)
+	if !started {
 		_ = os.Remove(spool)
-		return existing.subscribe(stream.Context(), 0, stream.Send)
 	}
-	deployCtx, cancel := context.WithCancel(context.Background())
-	f := newInflight(cancel)
-	f.of(req)
-	s.deploys[id] = f
-	s.mu.Unlock()
-
-	go s.driveDeploy(deployCtx, id, req, spool, f)
-
 	return f.subscribe(stream.Context(), 0, stream.Send)
 }
 
@@ -123,9 +117,7 @@ func (s *Service) spoolContext(stream pb.Agent_DeployStreamServer) (string, erro
 // ReattachDeploy reconnects to an in-flight or recently-finished deploy and replays events past from_seq, then follows it live to completion (D5).
 func (s *Service) ReattachDeploy(req *pb.ReattachRequest, stream pb.Agent_ReattachDeployServer) error {
 	id := req.GetDeployId()
-	s.mu.Lock()
-	f := s.deploys[id]
-	s.mu.Unlock()
+	f := s.deployByID(id)
 	if f == nil {
 		return status.Errorf(codes.NotFound, "no record of deploy %q", id)
 	}
@@ -134,9 +126,7 @@ func (s *Service) ReattachDeploy(req *pb.ReattachRequest, stream pb.Agent_Reatta
 
 // CancelDeploy stops a deploy that has not started going live; one that has finishes, so no stack is left half switched.
 func (s *Service) CancelDeploy(ctx context.Context, req *pb.CancelDeployRequest) (*pb.CancelDeployResponse, error) {
-	s.mu.Lock()
-	f := s.deploys[req.GetDeployId()]
-	s.mu.Unlock()
+	f := s.deployByID(req.GetDeployId())
 	if f == nil {
 		return &pb.CancelDeployResponse{}, nil
 	}
