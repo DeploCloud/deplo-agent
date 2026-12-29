@@ -145,6 +145,7 @@ func main() {
 	}
 	svc.SetAgentDir(*agentDir)
 	go svc.TakePriority(context.Background())
+	go svc.FinishProxyApply(context.Background())
 	go svc.StartQuota(context.Background())
 	go svc.StartRunningStacks(context.Background())
 	go svc.StartHostNetwork(context.Background())
