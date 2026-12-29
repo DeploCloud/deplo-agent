@@ -46,6 +46,25 @@ exit 0`)
 	}
 }
 
+// Unread, the save rules could not be put back: redis would be left never saving again.
+func TestRestoreRedis_stopsWhenTheSaveRulesCannotBeRead(t *testing.T) {
+	argv := dockerOnPath(t, `case "$*" in
+*"CONFIG GET save"*) echo unreachable >&2; exit 1 ;;
+*"CONFIG GET"*) printf 'dir\n/data\n' ;;
+esac
+exit 0`)
+	s := New(t.TempDir(), t.TempDir(), "/", "")
+	e, result := collectRestore()
+	s.restoreDatabase(context.Background(), &pb.DatabaseDescriptor{Container: "deplo-agent-test-redis", DbType: "redis"},
+		&artifactSource{stream: strings.NewReader("")}, e)
+	if r := result(); r == nil || r.GetOk() {
+		t.Fatalf("want the restore to fail, got %+v", r)
+	}
+	if got := strings.Join(argv(), "\n"); strings.Contains(got, "CONFIG SET") {
+		t.Fatalf("nothing is changed: %q", got)
+	}
+}
+
 // A redis that is reading a large snapshot in is back: only one that never answers is reported lost.
 func TestWaitRedisReady_waitsWhileItLoads(t *testing.T) {
 	n := filepath.Join(t.TempDir(), "n")

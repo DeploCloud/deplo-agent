@@ -299,7 +299,12 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 	defer closeSrc()
 	// A restore that fails before the flush leaves redis saving as it did. After it, saving would write
 	// the emptied dataset over the files the next start reloads the old data from.
-	save, aof := redisConfig(ctx, c, pw, "save"), redisConfig(ctx, c, pw, "appendonly")
+	save, serr := readRedisConfig(ctx, c, pw, "save")
+	if serr != nil {
+		e.result(false, serr.Error())
+		return
+	}
+	aof := redisConfig(ctx, c, pw, "appendonly")
 	flushed := false
 	defer func() {
 		if flushed {
@@ -373,16 +378,21 @@ func redisCliPrefix(container, pw string) (argv []string, env []string) {
 }
 
 func redisConfig(ctx context.Context, container, pw, key string) string {
+	value, _ := readRedisConfig(ctx, container, pw, key)
+	return value
+}
+
+func readRedisConfig(ctx context.Context, container, pw, key string) (string, error) {
 	argv, env := redisCliPrefix(container, pw)
 	res, err := dockercli.RunEnvTail(ctx, 10*time.Second, execOutputTailBytes, env, append(argv, "CONFIG", "GET", key)...)
 	if err != nil || res.Code != 0 {
-		return ""
+		return "", fmt.Errorf("redis CONFIG GET %s: %s", key, combineErr(err, res.Stderr))
 	}
 	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
 	if len(lines) >= 2 {
-		return strings.TrimSpace(lines[1])
+		return strings.TrimSpace(lines[1]), nil
 	}
-	return ""
+	return "", nil
 }
 
 // redisLoadMax bounds how long a redis may say it is still loading what was restored.
