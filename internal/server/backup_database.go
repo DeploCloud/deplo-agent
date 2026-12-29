@@ -162,16 +162,16 @@ func (s *Service) holdDatabase(container string, restore bool) (release func(), 
 
 func (s *Service) backupDatabase(ctx context.Context, d *pb.DatabaseDescriptor, dest *artifactDestination, e *bkEmitter) {
 	if d == nil || d.GetContainer() == "" {
-		e.result(false, "database backup request missing descriptor / container", "", 0)
+		e.fail("database backup request missing descriptor / container")
 		return
 	}
 	if err := assertDatabaseOwned(ctx, d); err != nil {
-		e.result(false, statusMessage(err), "", 0)
+		e.fail(statusMessage(err))
 		return
 	}
 	release, err := s.holdDatabase(d.GetContainer(), false)
 	if err != nil {
-		e.result(false, err.Error(), "", 0)
+		e.fail(err.Error())
 		return
 	}
 	defer release()
@@ -184,7 +184,7 @@ func (s *Service) backupDatabase(ctx context.Context, d *pb.DatabaseDescriptor, 
 	default:
 		argv, env, err := dumpArgv(d)
 		if err != nil {
-			e.result(false, err.Error(), "", 0)
+			e.fail(err.Error())
 			return
 		}
 		produce = func(w io.Writer) error {
@@ -205,11 +205,11 @@ func (s *Service) backupDatabase(ctx context.Context, d *pb.DatabaseDescriptor, 
 
 	written, werr := s.writeArtifact(ctx, dest, produce)
 	if werr != nil {
-		e.result(false, statusMessage(werr), "", 0)
+		e.fail(statusMessage(werr))
 		return
 	}
 	e.log("info", fmt.Sprintf("Wrote %s (%d bytes)", dest.label, written.size))
-	e.emitResult(true, "", dest.key, written)
+	e.done(dest.key, written)
 }
 
 func (s *Service) restoreDatabase(ctx context.Context, d *pb.DatabaseDescriptor, src *artifactSource, e *rsEmitter) {

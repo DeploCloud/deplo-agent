@@ -42,11 +42,11 @@ func (e *bkEmitter) log(level, text string) {
 	_ = e.emit(&pb.BackupEvent{Event: &pb.BackupEvent_Log{Log: &pb.LogLine{Level: level, Text: validText(text)}}})
 }
 
-func (e *bkEmitter) result(ok bool, errMsg, objectKey string, size int64) {
-	e.emitResult(ok, errMsg, objectKey, artifactWritten{size: size})
-}
+func (e *bkEmitter) fail(errMsg string) { e.result(false, errMsg, "", artifactWritten{}) }
 
-func (e *bkEmitter) emitResult(ok bool, errMsg, objectKey string, w artifactWritten) {
+func (e *bkEmitter) done(objectKey string, w artifactWritten) { e.result(true, "", objectKey, w) }
+
+func (e *bkEmitter) result(ok bool, errMsg, objectKey string, w artifactWritten) {
 	_ = e.emit(&pb.BackupEvent{Event: &pb.BackupEvent_Result{
 		Result: &pb.BackupResult{
 			Ok:                 ok,
@@ -98,7 +98,7 @@ func (s *Service) Backup(req *pb.BackupRequest, stream pb.Agent_BackupServer) er
 	ctx := stream.Context()
 	dest, err := destinationFromBackup(s, req, e.data)
 	if err != nil {
-		e.result(false, statusMessage(err), "", 0)
+		e.fail(statusMessage(err))
 		return nil
 	}
 	switch {
@@ -107,7 +107,7 @@ func (s *Service) Backup(req *pb.BackupRequest, stream pb.Agent_BackupServer) er
 	case req.GetKind() == pb.BackupKind_BACKUP_KIND_PROJECT:
 		s.backupProject(ctx, req.GetProject(), dest, e)
 	default:
-		e.result(false, "unknown backup kind", "", 0)
+		e.fail("unknown backup kind")
 	}
 	return nil
 }

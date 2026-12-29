@@ -167,7 +167,7 @@ func TestEmitters_sendTextGrpcTakes(t *testing.T) {
 	d.result(false, bad, "")
 	b := &bkEmitter{send: func(ev *pb.BackupEvent) error { return check(ev) }}
 	b.log("warn", bad)
-	b.result(false, bad, "", 0)
+	b.fail(bad)
 	r := &rsEmitter{send: func(ev *pb.RestoreEvent) error { return check(ev) }}
 	r.log("info", bad)
 	r.result(false, bad)

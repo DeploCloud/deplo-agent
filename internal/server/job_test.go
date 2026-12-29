@@ -123,7 +123,7 @@ func TestPollJobWithholdsOutputUntilTerminal(t *testing.T) {
 		t.Fatal("finished_at must stay 0 while running")
 	}
 
-	s.finishJob(j, 3, false, "", "it failed")
+	s.finishJob(j, 3, false, "it failed")
 	done, err := s.PollJob(context.Background(), &pb.PollJobRequest{JobId: "j1"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -145,8 +145,8 @@ func TestPollJobWithholdsOutputUntilTerminal(t *testing.T) {
 func TestFinishJobIsWriteOnce(t *testing.T) {
 	s := newTestService(t)
 	j := &job{startedAt: time.Now(), stdout: dockercli.NewTailBuf(64), stderr: dockercli.NewTailBuf(64)}
-	s.finishJob(j, 0, false, "", "")
-	s.finishJob(j, -1, true, "", "timed out")
+	s.finishJob(j, 0, false, "")
+	s.finishJob(j, -1, true, "timed out")
 	if j.exitCode != 0 || j.timedOut {
 		t.Fatalf("second finish overwrote the first: code=%d timedOut=%v", j.exitCode, j.timedOut)
 	}
@@ -162,7 +162,7 @@ func TestKillJobIsIdempotent(t *testing.T) {
 	if err != nil || !first.GetFound() {
 		t.Fatalf("first kill: found=%v err=%v", first.GetFound(), err)
 	}
-	s.finishJob(j, -1, false, "", "stopped")
+	s.finishJob(j, -1, false, "stopped")
 	second, err := s.KillJob(context.Background(), &pb.KillJobRequest{JobId: "j1"})
 	if err != nil || second.GetFound() {
 		t.Fatalf("second kill: found=%v err=%v, want found=false and no error", second.GetFound(), err)

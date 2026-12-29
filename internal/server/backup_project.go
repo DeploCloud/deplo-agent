@@ -37,11 +37,11 @@ var errNoVolumeFiles = errors.New("the App's data holds no file on this server, 
 
 func (s *Service) backupProject(ctx context.Context, p *pb.ProjectDescriptor, dest *artifactDestination, e *bkEmitter) {
 	if p == nil || p.GetSlug() == "" {
-		e.result(false, "project backup request missing descriptor / slug", "", 0)
+		e.fail("project backup request missing descriptor / slug")
 		return
 	}
 	if err := validateSlug(p.GetSlug()); err != nil {
-		e.result(false, err.Error(), "", 0)
+		e.fail(err.Error())
 		return
 	}
 	e.log("info", fmt.Sprintf("Backing up project %q (%d volume(s), files=%v)", p.GetSlug(), len(p.GetVolumeNames()), p.GetIncludeFiles()))
@@ -61,11 +61,11 @@ func (s *Service) backupProject(ctx context.Context, p *pb.ProjectDescriptor, de
 
 	written, werr := s.writeArtifact(ctx, dest, produce)
 	if werr != nil {
-		e.result(false, statusMessage(werr), "", 0)
+		e.fail(statusMessage(werr))
 		return
 	}
 	e.log("info", fmt.Sprintf("Wrote %s (%d bytes)", dest.label, written.size))
-	e.emitResult(true, "", dest.key, written)
+	e.done(dest.key, written)
 }
 
 // archiveHere says the archive is written on this server's disk too.

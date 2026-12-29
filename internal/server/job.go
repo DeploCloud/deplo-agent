@@ -17,6 +17,9 @@ import (
 	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
+// jobMarkerEnv is how a job's processes in the container are told from the rest.
+const jobMarkerEnv = dockercli.MarkerEnv
+
 const (
 	cronOutputTailBytes = 16 << 10
 
@@ -122,7 +125,7 @@ func (s *Service) driveJob(ctx context.Context, id string, req *pb.StartJobReque
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				s.finishJob(j, -1, false, "", fmt.Sprintf("cron job panicked: %v", r))
+				s.finishJob(j, -1, false, fmt.Sprintf("cron job panicked: %v", r))
 			}
 		}()
 		s.runJob(ctx, id, req, j)
@@ -139,19 +142,19 @@ func (s *Service) driveJob(ctx context.Context, id string, req *pb.StartJobReque
 func (s *Service) runJob(ctx context.Context, id string, req *pb.StartJobRequest, j *job) {
 	container := req.GetContainer()
 	if err := assertOwned(ctx, container, req.GetProjectId()); err != nil {
-		s.finishJob(j, -1, false, "", status.Convert(err).Message())
+		s.finishJob(j, -1, false, status.Convert(err).Message())
 		return
 	}
 
 	var prefix []string
-	noAnswer := func(err error) { s.finishJob(j, -1, false, "", err.Error()) }
+	noAnswer := func(err error) { s.finishJob(j, -1, false, err.Error()) }
 	switch req.GetShell() {
 	case "bash":
 		if has, err := hasShell(ctx, container, "bash"); err != nil {
 			noAnswer(err)
 			return
 		} else if !has {
-			s.finishJob(j, -1, false, "",
+			s.finishJob(j, -1, false,
 				"This container has no bash. Switch the job to sh.")
 			return
 		}
@@ -161,7 +164,7 @@ func (s *Service) runJob(ctx context.Context, id string, req *pb.StartJobRequest
 			noAnswer(err)
 			return
 		} else if !has {
-			s.finishJob(j, -1, false, "",
+			s.finishJob(j, -1, false,
 				"This container has no shell, so it cannot run a cron job.")
 			return
 		}
@@ -173,7 +176,7 @@ func (s *Service) runJob(ctx context.Context, id string, req *pb.StartJobRequest
 			return
 		}
 		if plan.raw() {
-			s.finishJob(j, -1, false, "",
+			s.finishJob(j, -1, false,
 				"This container has no shell, so it cannot run a cron job.")
 			return
 		}
@@ -189,7 +192,7 @@ func (s *Service) runJob(ctx context.Context, id string, req *pb.StartJobRequest
 	}
 	envFile, err := writeJobEnvFile(req.GetEnv())
 	if err != nil {
-		s.finishJob(j, -1, false, "", "write the job's variables: "+err.Error())
+		s.finishJob(j, -1, false, "write the job's variables: "+err.Error())
 		return
 	}
 	if envFile != "" {
@@ -213,18 +216,18 @@ func (s *Service) runJob(ctx context.Context, id string, req *pb.StartJobRequest
 	if err != nil {
 		switch {
 		case ctx.Err() != nil:
-			killMarkedProcesses(id, jobKillGrace)
-			s.finishJob(j, -1, false, "", "The job was stopped.")
+			dockercli.KillMarked(id, jobKillGrace)
+			s.finishJob(j, -1, false, "The job was stopped.")
 		case time.Since(execStart) >= timeout:
-			killMarkedProcesses(id, jobKillGrace)
-			s.finishJob(j, -1, true, "",
+			dockercli.KillMarked(id, jobKillGrace)
+			s.finishJob(j, -1, true,
 				fmt.Sprintf("The command was still running after %s and was stopped.", timeout))
 		default:
-			s.finishJob(j, -1, false, "", err.Error())
+			s.finishJob(j, -1, false, err.Error())
 		}
 		return
 	}
-	s.finishJob(j, int32(code), false, "", "")
+	s.finishJob(j, int32(code), false, "")
 }
 
 const jobEnvFilePrefix = "deplo-cronenv-"
@@ -256,14 +259,11 @@ func writeJobEnvFile(env []*pb.CronEnvVar) (string, error) {
 	return f.Name(), nil
 }
 
-func (s *Service) finishJob(j *job, code int32, timedOut bool, extraOut, extraErr string) {
+func (s *Service) finishJob(j *job, code int32, timedOut bool, extraErr string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if j.done {
 		return
-	}
-	if extraOut != "" {
-		_, _ = j.stdout.Write([]byte(extraOut))
 	}
 	if extraErr != "" {
 		_, _ = j.stderr.Write([]byte(extraErr))

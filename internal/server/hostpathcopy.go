@@ -220,16 +220,16 @@ func (s *Service) ImportHostPath(stream pb.Agent_ImportHostPathServer) error {
 	}
 	hdr := first.GetHeader()
 	if hdr == nil {
-		return sendHostPathResult(stream, false, 0, "", "first message must carry a header (path)")
+		return refuseHostPath(stream, "first message must carry a header (path)")
 	}
 	path, verr := s.validateHostPath(hdr.GetPath())
 	if verr != nil {
-		return sendHostPathResult(stream, false, 0, "", verr.Error())
+		return refuseHostPath(stream, verr.Error())
 	}
 	isFile := hdr.GetFile()
 	place, perr := s.importPlace(path, isFile)
 	if perr != nil {
-		return sendHostPathResult(stream, false, 0, "", perr.Error())
+		return refuseHostPath(stream, perr.Error())
 	}
 	defer place.close()
 
@@ -251,7 +251,7 @@ func (s *Service) ImportHostPath(stream pb.Agent_ImportHostPathServer) error {
 	if gzErr != nil {
 		_ = pw.CloseWithError(gzErr)
 		<-done
-		return sendHostPathResult(stream, false, 0, "",
+		return refuseHostPath(stream,
 			fmt.Sprintf("import host path %q: %v", path, gzErr))
 	}
 
@@ -319,7 +319,7 @@ func (s *Service) ImportHostPath(stream pb.Agent_ImportHostPathServer) error {
 	}
 	if isFile {
 		if mvErr := place.move(); mvErr != nil {
-			return sendHostPathResult(stream, false, 0, "",
+			return refuseHostPath(stream,
 				fmt.Sprintf("import host path %q: %v", path, mvErr))
 		}
 	}
@@ -424,12 +424,6 @@ func (p *importPlace) close() {
 	p.root.Close()
 }
 
-func sendHostPathResult(
-	stream pb.Agent_ImportHostPathServer,
-	ok bool,
-	bytesWritten int64,
-	sha256Hex string,
-	errMsg string,
-) error {
-	return stream.SendAndClose(importResult(ok, bytesWritten, sha256Hex, errMsg, nil))
+func refuseHostPath(stream pb.Agent_ImportHostPathServer, errMsg string) error {
+	return stream.SendAndClose(importResult(false, 0, "", errMsg, nil))
 }

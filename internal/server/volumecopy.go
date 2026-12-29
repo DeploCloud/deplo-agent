@@ -135,7 +135,7 @@ func (s *Service) ImportVolume(stream pb.Agent_ImportVolumeServer) error {
 	}
 	hdr := first.GetHeader()
 	if hdr == nil {
-		return sendImportResult(stream, false, 0, "", "first message must carry a header (volume name)")
+		return stream.SendAndClose(importResult(false, 0, "", "first message must carry a header (volume name)", nil))
 	}
 	return stream.SendAndClose(importVolumeFrom(ctx, hdr, func() ([]byte, error) {
 		msg, err := stream.Recv()
@@ -363,16 +363,6 @@ func (g *gunzipPump) Write(p []byte) (int, error) { return g.pw.Write(p) }
 func (g *gunzipPump) Close() error {
 	_ = g.pw.Close()
 	return <-g.done
-}
-
-func sendImportResult(
-	stream pb.Agent_ImportVolumeServer,
-	ok bool,
-	bytesWritten int64,
-	sha256Hex string,
-	errMsg string,
-) error {
-	return stream.SendAndClose(importResult(ok, bytesWritten, sha256Hex, errMsg, nil))
 }
 
 func importResult(ok bool, bytesWritten int64, sha256Hex, errMsg string, drops *tarDrops) *pb.StackResult {

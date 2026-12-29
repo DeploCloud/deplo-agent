@@ -139,7 +139,7 @@ func (s *Service) ingestAccessLog(ctx context.Context, pos *accessPos) {
 	old := path + ".1"
 	// An old file still there is a rotation not finished: the proxy may be writing it.
 	if _, err := os.Stat(old); err != nil {
-		size, _, err := readAccessFrom(path, pos, j)
+		size, err := readAccessFrom(path, pos, j)
 		if err != nil {
 			return
 		}
@@ -147,7 +147,7 @@ func (s *Service) ingestAccessLog(ctx context.Context, pos *accessPos) {
 		if size == 0 || (size < accessRotateBytes && time.Since(pos.RotatedAt) < accessRotateAge) || os.Rename(path, old) != nil {
 			return
 		}
-	} else if _, _, err := readAccessFrom(old, pos, j); err != nil {
+	} else if _, err := readAccessFrom(old, pos, j); err != nil {
 		return
 	} else {
 		j.mark(time.Now())
@@ -161,23 +161,23 @@ func (s *Service) ingestAccessLog(ctx context.Context, pos *accessPos) {
 	if ctx.Err() != nil {
 		return
 	}
-	if _, _, err := readAccessFrom(old, pos, j); err != nil {
+	if _, err := readAccessFrom(old, pos, j); err != nil {
 		return
 	}
 	_ = os.Remove(old)
 	*pos = accessPos{RotatedAt: time.Now()}
 }
 
-// readAccessFrom adds the whole lines of path past pos, starting again at 0 on a new file.
-func readAccessFrom(path string, pos *accessPos, j *journal) (int64, uint64, error) {
+// readAccessFrom adds the whole lines of path past pos, starting again at 0 on a new file, and returns its size.
+func readAccessFrom(path string, pos *accessPos, j *journal) (int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	var ino uint64
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
@@ -187,7 +187,7 @@ func readAccessFrom(path string, pos *accessPos, j *journal) (int64, uint64, err
 		pos.Inode, pos.Offset = ino, 0
 	}
 	if _, err := f.Seek(pos.Offset, io.SeekStart); err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	r := bufio.NewReaderSize(f, 64<<10)
 	for {
@@ -203,5 +203,5 @@ func readAccessFrom(path string, pos *accessPos, j *journal) (int64, uint64, err
 		}
 	}
 	j.flush()
-	return st.Size(), ino, nil
+	return st.Size(), nil
 }

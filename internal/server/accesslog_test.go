@@ -34,7 +34,7 @@ func TestReadAccessFrom_readsWholeLinesOnceAndStartsANewFileAt0(t *testing.T) {
 	j := newJournal(t.TempDir())
 	mustWrite(t, path, traefikLine+"\n"+traefikLine[:40])
 	var pos accessPos
-	if _, _, err := readAccessFrom(path, &pos, j); err != nil {
+	if _, err := readAccessFrom(path, &pos, j); err != nil {
 		t.Fatal(err)
 	}
 	if pos.Offset != int64(len(traefikLine)+1) {
@@ -43,7 +43,7 @@ func TestReadAccessFrom_readsWholeLinesOnceAndStartsANewFileAt0(t *testing.T) {
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(traefikLine[40:] + "\n")
 	f.Close()
-	_, _, _ = readAccessFrom(path, &pos, j)
+	_, _ = readAccessFrom(path, &pos, j)
 	got, _, _ := readAll(j, "", 0, 10)
 	if len(got) != 2 || strings.Contains(got[0], "session") {
 		t.Fatalf("rows %q", got)
@@ -51,7 +51,7 @@ func TestReadAccessFrom_readsWholeLinesOnceAndStartsANewFileAt0(t *testing.T) {
 	// A rotated file is a new inode: read from its start.
 	_ = os.Rename(path, path+".1")
 	mustWrite(t, path, traefikLine+"\n")
-	_, _, _ = readAccessFrom(path, &pos, j)
+	_, _ = readAccessFrom(path, &pos, j)
 	if got, _, _ := readAll(j, "", 0, 10); len(got) != 3 {
 		t.Fatalf("after the rotation: %d rows", len(got))
 	}

@@ -76,7 +76,7 @@ func TestReadAccessFrom_countsALineTooLongAndGoesOn(t *testing.T) {
 	mustWrite(t, path, strings.Repeat("\x00", 200_000))
 	j := newJournal(t.TempDir())
 	var pos accessPos
-	if _, _, err := readAccessFrom(path, &pos, j); err != nil || pos.Offset != 0 {
+	if _, err := readAccessFrom(path, &pos, j); err != nil || pos.Offset != 0 {
 		t.Fatalf("offset %d, err %v", pos.Offset, err)
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
@@ -85,7 +85,7 @@ func TestReadAccessFrom_countsALineTooLongAndGoesOn(t *testing.T) {
 	}
 	_, _ = f.WriteString("\n" + traefikLine + "\n")
 	_ = f.Close()
-	_, _, _ = readAccessFrom(path, &pos, j)
+	_, _ = readAccessFrom(path, &pos, j)
 	got, _, _ := readAll(j, "", 0, 10)
 	if len(got) != 1 || j.lost(time.Now().UnixMilli(), 0) != 1 || pos.Offset != int64(200_002+len(traefikLine)) {
 		t.Fatalf("%d rows, %d lost, offset %d", len(got), j.refused(), pos.Offset)
