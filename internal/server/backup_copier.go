@@ -251,7 +251,7 @@ func removeStage(dir string) {
 }
 
 // stageSpace is the free and whole space where a stage goes; a var so tests can fill the disk.
-var stageSpace = storeFreeBytes
+var stageSpace = diskSpace
 
 // removeCopiers removes what an earlier run of this agent left; its stop makes the proxy read containers again.
 // The copies those left on disk go with them.

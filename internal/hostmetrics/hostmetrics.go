@@ -43,35 +43,35 @@ func Collect(dataDir string) Metrics {
 	cpu1 := readCPUTimes()
 	rx1, tx1 := readNetCounters()
 
+	m := gauges(dataDir)
+	m.CPU = cpuPercent(cpu0, cpu1)
+	m.NetRx, m.NetTx = max(0, rx1-rx0), max(0, tx1-tx0)
+	return m
+}
+
+// gauges is everything of a snapshot but its rates.
+func gauges(dataDir string) Metrics {
 	mem := readMem()
-	memUsed := mem.total - mem.available
-	if memUsed < 0 {
-		memUsed = 0
-	}
-	memTotal := mem.total
+	memUsed := max(mem.total-mem.available, 0)
 	diskUsed, diskTotal, diskAvail := Disk(dataDir)
 	l1, l5, l15 := loadavg()
-
 	m := Metrics{
-		CPU:       cpuPercent(cpu0, cpu1),
 		CPUCores:  numCPU(),
 		MemUsed:   memUsed,
-		MemTotal:  memTotal,
+		MemTotal:  mem.total,
 		MemFree:   mem.free,
 		MemCache:  mem.cache,
 		DiskUsed:  diskUsed,
 		DiskTotal: diskTotal,
-		NetRx:     max(0, rx1-rx0),
-		NetTx:     max(0, tx1-tx0),
+		DiskPct:   diskPercent(diskUsed, diskAvail),
 		Load1:     l1,
 		Load5:     l5,
 		Load15:    l15,
-		UptimeSec: uptimeSec(),
+		UptimeSec: UptimeSec(),
 	}
-	if memTotal > 0 {
-		m.MemPct = round1(float64(memUsed) / float64(memTotal) * 100)
+	if mem.total > 0 {
+		m.MemPct = round1(float64(memUsed) / float64(mem.total) * 100)
 	}
-	m.DiskPct = diskPercent(diskUsed, diskAvail)
 	return m
 }
 
@@ -249,7 +249,8 @@ func loadavg() (l1, l5, l15 float64) {
 	return round2(l1), round2(l5), round2(l15)
 }
 
-func uptimeSec() int64 {
+// UptimeSec is how long this host has been up; 0 when it cannot be read.
+func UptimeSec() int64 {
 	b, err := os.ReadFile("/proc/uptime")
 	if err != nil {
 		return 0

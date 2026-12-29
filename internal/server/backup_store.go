@@ -312,8 +312,9 @@ func sweepPartials(root string) {
 	})
 }
 
-func storeFreeBytes(root string) (free, total int64) {
-	free, total, _ = room.Stat(root)
+// diskSpace is the filesystem path is on; zeros when it cannot be measured.
+func diskSpace(path string) (free, total int64) {
+	free, total, _ = room.Stat(path)
 	return free, total
 }
 
@@ -503,7 +504,7 @@ func (s *Service) storeCheck(t *pb.StoreTarget) *pb.S3CheckResponse {
 	}
 	_ = os.Remove(probe)
 	sweepPartials(root)
-	free, total := storeFreeBytes(root)
+	free, total := diskSpace(root)
 	return &pb.S3CheckResponse{Ok: true, FreeBytes: free, TotalBytes: total, Root: root}
 }
 

@@ -46,7 +46,7 @@ var (
 		if dir == "" {
 			dir = os.TempDir()
 		}
-		free, _ := storeFreeBytes(dir)
+		free, _ := diskSpace(dir)
 		return free
 	}
 	inventoryCanCap = func() bool {

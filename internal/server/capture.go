@@ -118,8 +118,10 @@ func ensureCaptureImage(ctx context.Context) error {
 	if res, err := dockercli.Run(ctx, 30*time.Second, "image", "inspect", captureImage); err == nil && res.Code == 0 {
 		return nil
 	}
-	if root := dockerRootDir(ctx); root != "" && filesystemFree(root) < captureMinFree {
-		return status.Error(codes.FailedPrecondition, "This server is short of disk space for the screenshot browser.")
+	if root := dockerRootDir(ctx); root != "" {
+		if free, _ := diskSpace(root); free < captureMinFree {
+			return status.Error(codes.FailedPrecondition, "This server is short of disk space for the screenshot browser.")
+		}
 	}
 	res, err := dockercli.Run(ctx, capturePullTimeout, "pull", captureImage)
 	if err == nil && res.Code != 0 {

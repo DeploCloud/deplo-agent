@@ -1,8 +1,6 @@
 package server
 
-import (
-	"syscall"
-)
+import "cmp"
 
 const (
 	buildCacheCapFraction = 10
@@ -20,26 +18,10 @@ func buildCacheCeilingFor(totalBytes int64) int64 {
 	if totalBytes <= 0 {
 		return 0
 	}
-	return clampInt64(totalBytes/buildCacheCapFraction, buildCacheCapMin, buildCacheCapMax)
-}
-
-func clampInt64(v, lo, hi int64) int64 {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
+	return min(max(totalBytes/buildCacheCapFraction, buildCacheCapMin), buildCacheCapMax)
 }
 
 func filesystemBytes(path string) int64 {
-	if path == "" {
-		path = "/"
-	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return 0
-	}
-	return int64(st.Blocks) * int64(st.Bsize)
+	_, total := diskSpace(cmp.Or(path, "/"))
+	return total
 }

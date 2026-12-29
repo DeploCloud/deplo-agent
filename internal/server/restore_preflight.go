@@ -111,7 +111,7 @@ type roomGuard struct {
 
 func (g *roomGuard) Write(p []byte) (int, error) {
 	if g.n >= g.next {
-		if free, total := storeFreeBytes(g.dir); total > 0 && free < spoolReserveBytes {
+		if free, total := diskSpace(g.dir); total > 0 && free < spoolReserveBytes {
 			return 0, errSpoolNoRoom
 		}
 		g.next = g.n + spoolCheckEvery

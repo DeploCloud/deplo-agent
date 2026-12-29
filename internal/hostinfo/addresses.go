@@ -4,6 +4,8 @@ import (
 	"net"
 	"slices"
 	"strings"
+
+	"github.com/DeploCloud/deplo-agent/internal/hostmetrics"
 )
 
 var (
@@ -21,7 +23,7 @@ func PublicAddresses() []string {
 	}
 	var addrs []net.Addr
 	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || containerIface(ifc.Name) {
+		if ifc.Flags&net.FlagUp == 0 || hostmetrics.SkipNetIface(ifc.Name) {
 			continue
 		}
 		if a, err := ifc.Addrs(); err == nil {
@@ -87,11 +89,4 @@ func publicOf(addrs []net.Addr) []string {
 		}
 	}
 	return out
-}
-
-func containerIface(name string) bool {
-	return name == "lo" ||
-		strings.HasPrefix(name, "veth") ||
-		strings.HasPrefix(name, "docker") ||
-		strings.HasPrefix(name, "br-")
 }

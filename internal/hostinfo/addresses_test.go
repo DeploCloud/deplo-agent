@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/DeploCloud/deplo-agent/internal/hostmetrics"
 )
 
 func cidr(t *testing.T, s string) net.Addr {
@@ -39,14 +41,14 @@ func TestPublicOf_keepsOnlyAddressesTheInternetCanReach(t *testing.T) {
 	}
 }
 
-func TestContainerIface_skipsBridgesAndVeths(t *testing.T) {
+func TestSkipNetIface_skipsBridgesAndVeths(t *testing.T) {
 	for _, name := range []string{"lo", "docker0", "br-1a2b3c", "veth12ab"} {
-		if !containerIface(name) {
+		if !hostmetrics.SkipNetIface(name) {
 			t.Errorf("%s should be skipped", name)
 		}
 	}
 	for _, name := range []string{"eth0", "ens3", "enp1s0", "wg0"} {
-		if containerIface(name) {
+		if hostmetrics.SkipNetIface(name) {
 			t.Errorf("%s should be read", name)
 		}
 	}
