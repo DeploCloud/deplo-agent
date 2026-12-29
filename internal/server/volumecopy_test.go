@@ -398,7 +398,7 @@ func TestSanitizeTar(t *testing.T) {
 
 	var out bytes.Buffer
 	var drops tarDrops
-	if err := sanitizeTar(&out, &in, &drops); err != nil {
+	if err := sanitizeTar(&out, &in, &drops, false); err != nil {
 		t.Fatalf("sanitizeTar: %v", err)
 	}
 	if drops.links != 2 || drops.special != 1 {
@@ -443,6 +443,45 @@ func TestSanitizeTar(t *testing.T) {
 	}
 }
 
+// A volume's symlinks arrive as the App made them; a hard link is still resolved by whoever unpacks.
+func TestSanitizeTarKeepsAVolumesSymlinks(t *testing.T) {
+	var in, out bytes.Buffer
+	tw := tar.NewWriter(&in)
+	for _, h := range []*tar.Header{
+		{Name: "./current", Typeflag: tar.TypeSymlink, Linkname: "/data/releases/3"},
+		{Name: "./up", Typeflag: tar.TypeSymlink, Linkname: "../shared"},
+		{Name: "./hard", Typeflag: tar.TypeLink, Linkname: "/etc/shadow"},
+	} {
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var drops tarDrops
+	if err := sanitizeTar(&out, &in, &drops, true); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for tr := tar.NewReader(&out); ; {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[h.Name] = h.Linkname
+	}
+	if len(got) != 2 || got["./current"] != "/data/releases/3" || got["./up"] != "../shared" {
+		t.Errorf("kept %v", got)
+	}
+	if drops.links != 1 || !containsString(drops.names, "./hard") {
+		t.Errorf("drops = %d links, %v, want the hard link alone", drops.links, drops.names)
+	}
+}
+
 // TestImportReportsDrops is the wire half of the tally: an import that silently arrived short reported "0 failed", so the pump's count has to reach StackResult.
 func TestImportReportsDrops(t *testing.T) {
 	var raw bytes.Buffer
@@ -468,7 +507,7 @@ func TestImportReportsDrops(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pump := newSanitizingGunzipPump(io.Discard)
+	pump := newSanitizingGunzipPump(io.Discard, false)
 	if _, err := pump.Write(gzipped.Bytes()); err != nil {
 		t.Fatalf("write: %v", err)
 	}
@@ -548,7 +587,7 @@ func TestSanitizeTar_drainsToGzipEOF(t *testing.T) {
 		}
 		tarSize := 512 + fileSize + 1024
 
-		pump := newSanitizingGunzipPump(io.Discard)
+		pump := newSanitizingGunzipPump(io.Discard, false)
 		for i, f := range frames {
 			if _, err := pump.Write(f); err != nil {
 				t.Fatalf("tar of %d bytes: frame %d of %d: %v", tarSize, i, len(frames), err)
@@ -560,7 +599,7 @@ func TestSanitizeTar_drainsToGzipEOF(t *testing.T) {
 
 		last := frames[len(frames)-1]
 		last[len(last)-1] ^= 0xff
-		pump = newSanitizingGunzipPump(io.Discard)
+		pump = newSanitizingGunzipPump(io.Discard, false)
 		for _, f := range frames {
 			if _, err := pump.Write(f); err != nil {
 				break

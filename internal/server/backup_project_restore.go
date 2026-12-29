@@ -359,7 +359,9 @@ func (u *projectUnpacker) volumeEntry(ctx context.Context, name string, hdr *tar
 		u.wiped[vol] = true
 	}
 	switch hdr.Typeflag {
-	case tar.TypeReg, tar.TypeDir, tar.TypeSymlink, tar.TypeLink:
+	// A symlink goes back as the App made it: only the App's own containers ever follow it.
+	case tar.TypeReg, tar.TypeDir, tar.TypeSymlink:
+	case tar.TypeLink:
 		if u.dropsLink(inner, hdr) {
 			return nil
 		}

@@ -156,6 +156,7 @@ func importVolumeFrom(ctx context.Context, hdr *pb.VolumeChunk_Header, next func
 			}
 			return mount
 		},
+		links:     true,
 		wipeFirst: hdr.GetWipeFirst(),
 		wipe:      func(ctx context.Context) error { return wipeVolume(ctx, vol) },
 		wiping:    fmt.Sprintf("wipe target volume %q", vol),
@@ -169,6 +170,7 @@ type importTarget struct {
 	into       string        // where in the helper tar extracts
 	userns     []string      // the helper's user namespace flags
 	disk       func() string // a path on the disk that must keep room; "" when docker cannot say
+	links      bool          // keeps every symlink: only an App's own containers follow those of a volume
 	wipeFirst  bool
 	wipe       func(context.Context) error
 	wiping     string // what a failed wipe is called
@@ -191,7 +193,7 @@ func unpackImport(ctx context.Context, t importTarget, next func() ([]byte, erro
 		done <- err
 	}()
 
-	gz := newSanitizingGunzipPump(pw)
+	gz := newSanitizingGunzipPump(pw, t.links)
 	var recvErr, wipeErr error
 	var received, looked int64
 	digest := sha256.New()
@@ -257,14 +259,19 @@ func unpackImport(ctx context.Context, t importTarget, next func() ([]byte, erro
 }
 
 func newGunzipPump(dst io.Writer) *gunzipPump {
-	return newTarPump(dst, false)
+	return newTarPump(dst, func(dst io.Writer, src io.Reader, _ *tarDrops) error {
+		_, err := io.Copy(dst, src)
+		return err
+	})
 }
 
-func newSanitizingGunzipPump(dst io.Writer) *gunzipPump {
-	return newTarPump(dst, true)
+func newSanitizingGunzipPump(dst io.Writer, links bool) *gunzipPump {
+	return newTarPump(dst, func(dst io.Writer, src io.Reader, drops *tarDrops) error {
+		return sanitizeTar(dst, src, drops, links)
+	})
 }
 
-func newTarPump(dst io.Writer, sanitize bool) *gunzipPump {
+func newTarPump(dst io.Writer, unpack func(io.Writer, io.Reader, *tarDrops) error) *gunzipPump {
 	pr, pw := io.Pipe()
 	gp := &gunzipPump{pw: pw, done: make(chan error, 1)}
 	go func() {
@@ -274,12 +281,7 @@ func newTarPump(dst io.Writer, sanitize bool) *gunzipPump {
 			gp.done <- err
 			return
 		}
-		var cerr error
-		if sanitize {
-			cerr = sanitizeTar(dst, zr, &gp.drops)
-		} else {
-			_, cerr = io.Copy(dst, zr)
-		}
+		cerr := unpack(dst, zr, &gp.drops)
 		if zerr := zr.Close(); zerr != nil && cerr == nil {
 			cerr = zerr
 		}
@@ -314,7 +316,8 @@ func (d *tarDrops) add(name string, link bool) {
 	}
 }
 
-func sanitizeTar(dst io.Writer, src io.Reader, drops *tarDrops) error {
+// sanitizeTar copies an archive without what must not reach a disk; links keeps a symlink that points outside it.
+func sanitizeTar(dst io.Writer, src io.Reader, drops *tarDrops, links bool) error {
 	tw := tar.NewWriter(dst)
 	tr := tar.NewReader(src)
 	for {
@@ -331,7 +334,8 @@ func sanitizeTar(dst io.Writer, src io.Reader, drops *tarDrops) error {
 		switch hdr.Typeflag {
 		case tar.TypeReg, tar.TypeDir:
 		case tar.TypeSymlink, tar.TypeLink:
-			if !linkStaysInside(hdr.Name, hdr.Linkname, hdr.Typeflag == tar.TypeLink) {
+			hard := hdr.Typeflag == tar.TypeLink
+			if (hard || !links) && !linkStaysInside(hdr.Name, hdr.Linkname, hard) {
 				drops.add(hdr.Name, true)
 				continue
 			}

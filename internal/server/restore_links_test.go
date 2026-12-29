@@ -34,7 +34,8 @@ func TestUnpackProjectArchive_keepsLinksAndTheVolumesOwnFolder(t *testing.T) {
 	write(tar.Header{Name: "volumes/data/a", Typeflag: tar.TypeReg, Mode: 0o600}, "hello")
 	write(tar.Header{Name: "volumes/data/b", Typeflag: tar.TypeLink, Linkname: "./a"}, "")
 	write(tar.Header{Name: "volumes/data/live/cert", Typeflag: tar.TypeSymlink, Linkname: "../a"}, "")
-	write(tar.Header{Name: "volumes/data/out", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}, "")
+	write(tar.Header{Name: "volumes/data/current", Typeflag: tar.TypeSymlink, Linkname: "/data/releases/3"}, "")
+	write(tar.Header{Name: "volumes/data/out", Typeflag: tar.TypeLink, Linkname: "/etc/passwd"}, "")
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +77,10 @@ func TestUnpackProjectArchive_keepsLinksAndTheVolumesOwnFolder(t *testing.T) {
 	if h := got["live/cert"]; h == nil || h.Linkname != "../a" {
 		t.Errorf("the symlink came back as %+v", h)
 	}
+	if h := got["current"]; h == nil || h.Linkname != "/data/releases/3" {
+		t.Errorf("a symlink by its path in the container came back as %+v", h)
+	}
 	if got["out"] != nil || len(warned) != 1 || !strings.Contains(warned[0], "out") {
-		t.Errorf("a link out of the volume: %+v, warned %q", got["out"], warned)
+		t.Errorf("a hard link out of the volume: %+v, warned %q", got["out"], warned)
 	}
 }
