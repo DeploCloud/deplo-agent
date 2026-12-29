@@ -176,7 +176,7 @@ func (s *Service) writeMountFiles(slug string, mounts []*pb.MountFile, e *emitte
 }
 
 func (s *Service) writeComposeEnv(slug string, env map[string]string) (string, string, error) {
-	projectDir := filepath.Join(s.stackDir, "files", slug)
+	projectDir := s.filesRoot(slug)
 	if err := os.MkdirAll(projectDir, 0o700); err != nil {
 		return "", "", err
 	}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"log"
 	"time"
@@ -26,10 +27,7 @@ const (
 func (s *Service) StreamMetrics(req *pb.MetricsStreamRequest, stream pb.Agent_StreamMetricsServer) error {
 	ctx := stream.Context()
 
-	dataDir := req.GetDataDir()
-	if dataDir == "" {
-		dataDir = s.dataDir
-	}
+	dataDir := cmp.Or(req.GetDataDir(), s.dataDir)
 	interval := clampInterval(time.Duration(req.GetIntervalMs()) * time.Millisecond)
 
 	host := hostmetrics.NewSampler(dataDir)

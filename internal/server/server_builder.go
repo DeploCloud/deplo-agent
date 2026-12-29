@@ -81,9 +81,14 @@ func (s *Service) removeBuilders(ctx context.Context) {
 		names = append(names, strings.Fields(res.Stdout)...)
 	}
 	for _, name := range names {
-		_, _ = dockercli.Run(ctx, time.Minute, "rm", "-f", name)
-		_, _ = dockercli.Run(ctx, time.Minute, "volume", "rm", "-f", name)
+		removeBuilder(ctx, name)
 	}
+}
+
+// removeBuilder removes a builder's container and the cache it keeps in a volume of the same name.
+func removeBuilder(ctx context.Context, name string) {
+	_, _ = dockercli.Run(ctx, time.Minute, "rm", "-f", name)
+	_, _ = dockercli.Run(ctx, time.Minute, "volume", "rm", "-f", name)
 }
 
 // runServerBuild is a build in the server's own builder. false: the result is sent.

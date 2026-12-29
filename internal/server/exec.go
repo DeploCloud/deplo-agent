@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -167,7 +168,7 @@ func splitArgv(s string) []string {
 	return out
 }
 
-// Exec runs a command in a container (docker exec), mirroring lib/infra/docker.ts execInContainer + lib/data/console.ts execInContainer's shell/raw dispatch.
+// Exec runs a command in a container: through its shell, or split into arguments when it has none.
 func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecResponse, error) {
 	if err := assertOwned(ctx, req.GetContainer(), req.GetProjectId()); err != nil {
 		return nil, err
@@ -182,22 +183,11 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
-	if !plan.raw() {
-		res, err := runExec(ctx, append(append([]string{name}, plan.run...), command)...)
-		if err != nil {
-			return nil, err
+	argv := slices.Concat(plan.run, []string{command})
+	if plan.raw() {
+		if argv = splitArgv(command); len(argv) == 0 {
+			return &pb.ExecResponse{Code: 0, RawMode: true}, nil
 		}
-		return &pb.ExecResponse{
-			Code:    int32(res.Code),
-			Stdout:  res.Stdout,
-			Stderr:  res.Stderr,
-			RawMode: false,
-		}, nil
-	}
-
-	argv := splitArgv(command)
-	if len(argv) == 0 {
-		return &pb.ExecResponse{Code: 0, RawMode: true}, nil
 	}
 	res, err := runExec(ctx, append([]string{name}, argv...)...)
 	if err != nil {
@@ -207,7 +197,7 @@ func (s *Service) Exec(ctx context.Context, req *pb.ExecRequest) (*pb.ExecRespon
 		Code:    int32(res.Code),
 		Stdout:  res.Stdout,
 		Stderr:  res.Stderr,
-		RawMode: true,
+		RawMode: plan.raw(),
 	}, nil
 }
 

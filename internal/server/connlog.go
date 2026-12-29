@@ -255,7 +255,7 @@ var connHostAddrs = func() map[netip.Addr]bool {
 	return m
 }
 
-// load is a var so tests can hand the index a host.
+// loadConnIndex is a var so tests can hand the index a host.
 var loadConnIndex = func(ctx context.Context) ([]subnet, map[netip.Addr]ctrInfo) {
 	res, err := dockercli.Run(ctx, 20*time.Second, "network", "ls", "-q")
 	if err != nil || res.Code != 0 {

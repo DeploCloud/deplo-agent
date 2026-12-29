@@ -123,8 +123,7 @@ func (s *Service) stopTeamBuilders(ctx context.Context) {
 
 func (s *Service) removeTeamBuilder(ctx context.Context, team string) {
 	name := teamBuilderName(team)
-	_, _ = dockercli.Run(ctx, time.Minute, "rm", "-f", name)
-	_, _ = dockercli.Run(ctx, time.Minute, "volume", "rm", "-f", name)
+	removeBuilder(ctx, name)
 	_, _ = dockercli.Run(ctx, 30*time.Second, "buildx", "rm", name)
 }
 

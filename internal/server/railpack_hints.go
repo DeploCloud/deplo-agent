@@ -71,8 +71,8 @@ func prepareFailure(code int, info railpackInfo, haveToken bool, buildDir string
 }
 
 var versionErrors = []*regexp.Regexp{
-	regexp.MustCompile("failed to resolve version (?P<version>\\S+) of (?P<pkg>[a-z0-9_-]+)"),
-	regexp.MustCompile("no version available for (?P<pkg>[a-z0-9_-]+) (?P<version>\\S+)"),
+	regexp.MustCompile(`failed to resolve version (?P<version>\S+) of (?P<pkg>[a-z0-9_-]+)`),
+	regexp.MustCompile(`no version available for (?P<pkg>[a-z0-9_-]+) (?P<version>\S+)`),
 	regexp.MustCompile("failed to get latest version for package `(?P<pkg>[a-z0-9_-]+)` after trying versions: (?P<version>[^:]+)"),
 }
 

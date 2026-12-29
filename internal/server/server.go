@@ -299,11 +299,7 @@ func (s *Service) Hello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloRes
 
 // Metrics returns a host snapshot (replaces lib/infra/host.ts per server).
 func (s *Service) Metrics(ctx context.Context, req *pb.MetricsRequest) (*pb.HostMetrics, error) {
-	dataDir := req.GetDataDir()
-	if dataDir == "" {
-		dataDir = s.dataDir
-	}
-	m := hostmetrics.Collect(dataDir)
+	m := hostmetrics.Collect(cmp.Or(req.GetDataDir(), s.dataDir))
 	return hostMetricsPB(m, dockercli.RunningContainers(ctx)), nil
 }
 

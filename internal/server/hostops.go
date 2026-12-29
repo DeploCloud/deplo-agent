@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
@@ -22,10 +23,7 @@ func (s *Service) HostInfo(ctx context.Context, req *pb.HostInfoRequest) (*pb.Ho
 }
 
 func (s *Service) hostInfo(ctx context.Context, dataDir, cpHint string) *pb.HostInfoResponse {
-	if dataDir == "" {
-		dataDir = s.dataDir
-	}
-	info := hostinfo.Collect(dataDir)
+	info := hostinfo.Collect(cmp.Or(dataDir, s.dataDir))
 
 	dockerVersion, dockerRoot := "", ""
 	if v, available := dockercli.Server(ctx); available {
@@ -92,9 +90,6 @@ func (s *Service) SetTimezone(ctx context.Context, req *pb.SetTimezoneRequest) (
 }
 
 func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i]
-	}
-	return s
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return line
 }

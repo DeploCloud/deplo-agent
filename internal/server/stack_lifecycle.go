@@ -247,7 +247,7 @@ func (s *Service) removeStackFiles(slug string) {
 	s.restartWatch().forget(slug)
 	_ = os.Remove(s.stackPath(slug))
 	_ = os.Remove(s.legacyEnvPath(slug))
-	_ = os.Remove(filepath.Join(s.stackDir, "files", slug, ".env"))
+	_ = os.Remove(filepath.Join(s.filesRoot(slug), ".env"))
 	_ = os.RemoveAll(s.filesRoot(slug))
 	s.removeWorkingCopy(slug)
 }

@@ -384,7 +384,7 @@ func swappableUse(reads, writable []hostUse, root string) string {
 
 // checkSourceStack refuses a source-built stack whose paths a service could swap (see swappablePath).
 func checkSourceStack(ctx context.Context, req *pb.DeployRequest, base []string, root string) error {
-	res, err := dockercli.RunEnv(ctx, 2*time.Minute, dockerConfigEnv(req), append(append([]string{}, base...), "config", "--format", "json")...)
+	res, err := dockercli.RunEnv(ctx, 2*time.Minute, dockerConfigEnv(req), slices.Concat(base, []string{"config", "--format", "json"})...)
 	if err != nil || res.Code != 0 {
 		return fmt.Errorf("docker compose config: %s", strings.TrimSpace(res.Stderr))
 	}

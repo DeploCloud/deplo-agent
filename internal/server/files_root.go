@@ -182,7 +182,7 @@ func resolveInside(root, rel string) (string, error) {
 	base := canonicalRoot(root)
 	if existing != "" {
 		abs, _ := safepath.Inside(root, filepath.Join(root, existing))
-		if abs == canonicalRoot(root) && existing != "" {
+		if abs == base {
 			return "", status.Error(codes.InvalidArgument, "path escapes the project files directory")
 		}
 		base = abs

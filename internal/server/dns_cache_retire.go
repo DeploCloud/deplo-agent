@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -170,10 +171,6 @@ func dnsCacheUse(ctx context.Context) (caches []string, used bool, err error) {
 
 // asksDNSCache reads both shapes Docker writes: `nameserver IP` and `# ExtServers: [host(IP)]`.
 func asksDNSCache(conf string) bool {
-	for _, w := range strings.FieldsFunc(conf, func(r rune) bool { return strings.ContainsRune(" \t\n[]()", r) }) {
-		if w == dnsCacheIP {
-			return true
-		}
-	}
-	return false
+	words := strings.FieldsFunc(conf, func(r rune) bool { return strings.ContainsRune(" \t\n[]()", r) })
+	return slices.Contains(words, dnsCacheIP)
 }
