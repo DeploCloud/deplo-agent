@@ -7,10 +7,11 @@ import (
 	"strings"
 	"time"
 
-	pb "github.com/DeploCloud/deplo-agent/gen"
-	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	pb "github.com/DeploCloud/deplo-agent/gen"
+	"github.com/DeploCloud/deplo-agent/internal/dockercli"
 )
 
 const (
