@@ -19,19 +19,16 @@ var errClickhouseSeparate = fmt.Errorf("clickhouse uses the dedicated multi-stat
 const clickhouseQueryTimeout = 5 * time.Minute
 
 func chClientPrefix(d *pb.DatabaseDescriptor, stdin bool) (argv []string, env []string) {
-	a := []string{"exec"}
+	var flags []string
 	if stdin {
-		a = append(a, "-i")
+		flags = []string{"-i"}
 	}
-	if pw := d.GetPassword(); pw != "" {
-		a = append(a, "-e", "CLICKHOUSE_PASSWORD")
-		env = []string{"CLICKHOUSE_PASSWORD=" + pw}
-	}
-	a = append(a, d.GetContainer(), "clickhouse-client")
+	argv, env = execWithSecretEnv(d.GetPassword(), "CLICKHOUSE_PASSWORD", flags...)
+	argv = append(argv, d.GetContainer(), "clickhouse-client")
 	if u := d.GetUser(); u != "" {
-		a = append(a, "--user", u)
+		argv = append(argv, "--user", u)
 	}
-	return a, env
+	return argv, env
 }
 
 func (s *Service) chQuery(ctx context.Context, d *pb.DatabaseDescriptor, query string) (string, error) {

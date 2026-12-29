@@ -96,9 +96,8 @@ func dumpArgv(d *pb.DatabaseDescriptor) (argv []string, env []string, err error)
 		a = append(a, c, "sh", "-c", mongoShell("mongodump --archive", pw != ""), "sh", db, user)
 		return a, env, nil
 	case "redis":
-		a, env := execWithSecretEnv(pw, "REDISCLI_AUTH")
-		a = append(a, c, "redis-cli", "--rdb", "-")
-		return a, env, nil
+		a, env := redisCliPrefix(c, pw)
+		return append(a, "--rdb", "-"), env, nil
 	case "clickhouse":
 		return nil, nil, errClickhouseSeparate
 	default:
@@ -288,15 +287,8 @@ func (s *Service) restoreRedis(ctx context.Context, d *pb.DatabaseDescriptor, sr
 	cliArgv, cliEnv := redisCliPrefix(c, pw)
 	cli := func(args ...string) []string { return append(cliArgv, args...) }
 
-	dir := redisConfig(ctx, c, pw, "dir")
-	if dir == "" {
-		dir = "/data"
-	}
-	dbfile := redisConfig(ctx, c, pw, "dbfilename")
-	if dbfile == "" {
-		dbfile = "dump.rdb"
-	}
-	rdbPath := dir + "/" + dbfile
+	dir := cmp.Or(redisConfig(ctx, c, pw, "dir"), "/data")
+	rdbPath := dir + "/" + cmp.Or(redisConfig(ctx, c, pw, "dbfilename"), "dump.rdb")
 
 	// Opened first: a missing or undecryptable artifact must fail before FLUSHALL empties redis.
 	rd, closeSrc, oerr := src.open(ctx)
@@ -376,13 +368,8 @@ const redisSwapScript = `rm -rf "$1/appendonlydir" "$1/appendonly.aof" "$1/$3" |
 mkdir -p "$1/$4" && mv "$2" "$1/$4/$3.1.base.rdb" && echo "file $3.1.base.rdb seq 1 type b" >"$1/$4/$3.manifest"`
 
 func redisCliPrefix(container, pw string) (argv []string, env []string) {
-	a := []string{"exec"}
-	if pw != "" {
-		a = append(a, "-e", "REDISCLI_AUTH")
-		env = []string{"REDISCLI_AUTH=" + pw}
-	}
-	a = append(a, container, "redis-cli")
-	return a, env
+	argv, env = execWithSecretEnv(pw, "REDISCLI_AUTH")
+	return append(argv, container, "redis-cli"), env
 }
 
 func redisConfig(ctx context.Context, container, pw, key string) string {

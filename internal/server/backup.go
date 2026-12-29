@@ -101,10 +101,10 @@ func (s *Service) Backup(req *pb.BackupRequest, stream pb.Agent_BackupServer) er
 		e.fail(statusMessage(err))
 		return nil
 	}
-	switch {
-	case req.GetKind() == pb.BackupKind_BACKUP_KIND_DATABASE:
+	switch req.GetKind() {
+	case pb.BackupKind_BACKUP_KIND_DATABASE:
 		s.backupDatabase(ctx, req.GetDatabase(), dest, e)
-	case req.GetKind() == pb.BackupKind_BACKUP_KIND_PROJECT:
+	case pb.BackupKind_BACKUP_KIND_PROJECT:
 		s.backupProject(ctx, req.GetProject(), dest, e)
 	default:
 		e.fail("unknown backup kind")
