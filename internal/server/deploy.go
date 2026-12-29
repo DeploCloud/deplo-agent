@@ -337,20 +337,20 @@ func (s *Service) awaitStarted(ctx context.Context, req *pb.DeployRequest, conta
 	}
 	if isCompose {
 		e.log("info", "Waiting for the stack to become healthy…")
-		if waitStackRunning(ctx, req.GetSlug(), timeout) {
+		if waitUp(ctx, timeout, func() bool { return dockercli.StackRunning(ctx, req.GetSlug()) }) {
 			return &pb.DeployResult{Ready: true, CommitSha: commitSha}
 		}
 		return &pb.DeployResult{Error: "Stack did not reach a running state", CommitSha: commitSha}
 	}
 	if project {
 		e.log("info", fmt.Sprintf("Waiting for all %d replicas to become healthy.", replicas))
-		if waitProjectRunning(ctx, container, replicas, timeout) {
+		if waitUp(ctx, timeout, func() bool { return len(projectContainers(ctx, container)) >= replicas }) {
 			return &pb.DeployResult{Ready: true, CommitSha: commitSha}
 		}
 		return &pb.DeployResult{Error: "Not every replica reached a running state", CommitSha: commitSha}
 	}
 	e.log("info", "Waiting for the container to become healthy…")
-	if waitRunning(ctx, container, timeout) {
+	if waitUp(ctx, timeout, func() bool { return dockercli.IsRunning(ctx, container) }) {
 		return &pb.DeployResult{Ready: true, CommitSha: commitSha}
 	}
 	return &pb.DeployResult{Error: "Container did not reach a running state", CommitSha: commitSha}
@@ -394,10 +394,11 @@ func pullImage(ctx context.Context, req *pb.DeployRequest, e *emitter) error {
 	return nil
 }
 
-func waitStackRunning(ctx context.Context, slug string, timeout time.Duration) bool {
+// waitUp asks up every two seconds until it says yes, the timeout passes or ctx ends.
+func waitUp(ctx context.Context, timeout time.Duration, up func() bool) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if dockercli.StackRunning(ctx, slug) {
+		if up() {
 			return true
 		}
 		select {
@@ -414,21 +415,6 @@ func shortSha(sha string) string {
 		return sha[:12]
 	}
 	return sha
-}
-
-func waitRunning(ctx context.Context, name string, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if dockercli.IsRunning(ctx, name) {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(2 * time.Second):
-		}
-	}
-	return false
 }
 
 func orDefault(v, def string) string {

@@ -336,19 +336,3 @@ func projectContainers(ctx context.Context, project string) []string {
 	}
 	return splitLines(res.Stdout)
 }
-
-// waitProjectRunning holds until every one of n copies of the project runs.
-func waitProjectRunning(ctx context.Context, project string, n int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if len(projectContainers(ctx, project)) >= n {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(2 * time.Second):
-		}
-	}
-	return false
-}
