@@ -148,12 +148,12 @@ func startBuilder(ctx context.Context, name string, env []string, runArgs func()
 	case "true":
 	case "false":
 		if r, err := dockercli.Run(ctx, time.Minute, "start", name); err != nil || r.Code != 0 {
-			return fmt.Errorf("start %s: %v %s", name, err, strings.TrimSpace(r.Stderr))
+			return fmt.Errorf("start %s: %s", name, combineErr(err, r.Stderr))
 		}
 	default:
 		r, err := dockercli.Run(ctx, 10*time.Minute, runArgs()...)
 		if err != nil || r.Code != 0 {
-			return fmt.Errorf("run %s: %v %s", name, err, strings.TrimSpace(r.Stderr))
+			return fmt.Errorf("run %s: %s", name, combineErr(err, r.Stderr))
 		}
 	}
 	for i := 0; ; i++ {
@@ -162,7 +162,7 @@ func startBuilder(ctx context.Context, name string, env []string, runArgs func()
 			break
 		}
 		if i == 30 || ctx.Err() != nil {
-			return fmt.Errorf("the builder did not answer: %v %s", err, strings.TrimSpace(r.Stderr))
+			return fmt.Errorf("the builder did not answer: %s", combineErr(err, r.Stderr))
 		}
 		time.Sleep(time.Second)
 	}
@@ -172,7 +172,7 @@ func startBuilder(ctx context.Context, name string, env []string, runArgs func()
 	r, err := dockercli.RunEnv(ctx, 30*time.Second, env, "buildx", "create", "--name", name, "--driver", "remote",
 		"docker-container://"+name)
 	if err != nil || r.Code != 0 {
-		return fmt.Errorf("buildx create: %v %s", err, strings.TrimSpace(r.Stderr))
+		return fmt.Errorf("buildx create: %s", combineErr(err, r.Stderr))
 	}
 	return nil
 }

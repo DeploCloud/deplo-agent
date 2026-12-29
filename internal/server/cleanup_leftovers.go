@@ -102,7 +102,7 @@ func cleanLeftoverNetworks(ctx context.Context, p cleanupParams) *pb.CleanupScop
 		cancel()
 		if err != nil || rm.Code != 0 {
 			if r.Error == "" {
-				r.Error = fmt.Sprintf("remove %s: %s", name, dockerErr("network rm", rm))
+				r.Error = fmt.Sprintf("remove %s: %s", name, combineErr(err, dockerErr("network rm", rm)))
 			}
 			continue
 		}

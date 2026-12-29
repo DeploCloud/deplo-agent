@@ -220,7 +220,7 @@ func (s *Service) AuditHostReach(ctx context.Context, req *pb.AuditHostReachRequ
 	res, err := dockercli.Run(ctx, 15*time.Second, "network", "inspect", "--format",
 		"{{range .IPAM.Config}}{{.Gateway}} {{end}}", network)
 	if err != nil || res.Code != 0 {
-		return nil, status.Errorf(codes.NotFound, "network %s: %v %s", network, err, res.Stderr)
+		return nil, status.Errorf(codes.NotFound, "network %s: %s", network, combineErr(err, res.Stderr))
 	}
 	var gateways []netip.Addr
 	for _, g := range strings.Fields(res.Stdout) {
@@ -243,7 +243,7 @@ func (s *Service) AuditHostReach(ctx context.Context, req *pb.AuditHostReachRequ
 	}
 	res, err = dockercli.Run(ctx, 3*time.Minute, args...)
 	if err != nil || res.Code != 0 {
-		return nil, status.Errorf(codes.Internal, "run the check: %v %s", err, strings.TrimSpace(res.Stderr))
+		return nil, status.Errorf(codes.Internal, "run the check: %s", combineErr(err, res.Stderr))
 	}
 	reached := map[string]bool{}
 	for _, l := range splitLines(res.Stdout) {

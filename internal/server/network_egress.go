@@ -253,7 +253,7 @@ func recreateNetwork(ctx context.Context, name string, from, to egressAddrs) (*p
 func containersOn(ctx context.Context, name string) ([]string, error) {
 	res, err := dockercli.Run(ctx, 15*time.Second, "ps", "-a", "--filter", "network="+name, "--format", "{{.Names}}")
 	if err != nil || res.Code != 0 {
-		return nil, fmt.Errorf("list the containers on %s: %v %s", name, err, res.Stderr)
+		return nil, fmt.Errorf("list the containers on %s: %s", name, combineErr(err, res.Stderr))
 	}
 	return splitLines(res.Stdout), nil
 }
@@ -271,7 +271,7 @@ func membersOf(ctx context.Context, network string, on []string) ([]networkMembe
 		r, err := dockercli.Run(ctx, 10*time.Second, "inspect", "--format",
 			fmt.Sprintf("{{json (index .NetworkSettings.Networks %q).Aliases}}", network), c)
 		if err != nil || r.Code != 0 && !strings.Contains(strings.ToLower(r.Stderr), "no such") {
-			return nil, fmt.Errorf("read the names %s has on %s: %v %s", c, network, err, strings.TrimSpace(r.Stderr))
+			return nil, fmt.Errorf("read the names %s has on %s: %s", c, network, combineErr(err, r.Stderr))
 		}
 		_ = json.Unmarshal([]byte(strings.TrimSpace(r.Stdout)), &m.aliases)
 		members = append(members, m)
@@ -302,7 +302,7 @@ func removeNetwork(ctx context.Context, name string, members []networkMember) er
 	}
 	if r, err := dockercli.Run(ctx, 30*time.Second, "network", "rm", name); err != nil || r.Code != 0 {
 		connectMembers(ctx, name, members)
-		return fmt.Errorf("remove %s: %v %s", name, err, r.Stderr)
+		return fmt.Errorf("remove %s: %s", name, combineErr(err, r.Stderr))
 	}
 	return nil
 }

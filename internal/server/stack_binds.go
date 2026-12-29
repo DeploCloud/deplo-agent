@@ -386,7 +386,7 @@ func swappableUse(reads, writable []hostUse, root string) string {
 func checkSourceStack(ctx context.Context, req *pb.DeployRequest, base []string, root string) error {
 	res, err := dockercli.RunEnv(ctx, 2*time.Minute, dockerConfigEnv(req), slices.Concat(base, []string{"config", "--format", "json"})...)
 	if err != nil || res.Code != 0 {
-		return fmt.Errorf("docker compose config: %s", strings.TrimSpace(res.Stderr))
+		return fmt.Errorf("docker compose config: %s", combineErr(err, res.Stderr))
 	}
 	var m composeHostPaths
 	if err := json.Unmarshal([]byte(res.Stdout), &m); err != nil {

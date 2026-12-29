@@ -160,7 +160,7 @@ func (s *Service) networksLeavingFrom(ctx context.Context, a netip.Addr) ([]stri
 func inspectAll(ctx context.Context, list, inspect []string) ([]string, error) {
 	ids, err := dockercli.RunEnv(ctx, 15*time.Second, nil, list...)
 	if err != nil || ids.Code != 0 {
-		return nil, fmt.Errorf("docker %s: %v %s", list[0], err, strings.TrimSpace(ids.Stderr))
+		return nil, fmt.Errorf("docker %s: %s", list[0], combineErr(err, ids.Stderr))
 	}
 	all := splitLines(ids.Stdout)
 	if len(all) == 0 {

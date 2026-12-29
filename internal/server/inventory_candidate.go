@@ -112,7 +112,7 @@ func repository(ref string) string {
 func imageSize(ctx context.Context, id string) (int64, error) {
 	res, err := dockercli.Run(ctx, 30*time.Second, "image", "inspect", "-f", `{"size":{{json .Size}}}`, id)
 	if err != nil || res.Code != 0 {
-		return 0, fmt.Errorf("inspect the running image: %s", strings.TrimSpace(res.Stderr))
+		return 0, fmt.Errorf("inspect the running image: %s", combineErr(err, res.Stderr))
 	}
 	var img struct {
 		Size int64 `json:"size"`

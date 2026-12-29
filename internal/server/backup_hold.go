@@ -274,7 +274,7 @@ func freezeDir(dir string, on bool) error {
 var containerCgroup = func(ctx context.Context, id string) (string, error) {
 	res, err := dockercli.Run(ctx, holdStepTimeout, "inspect", "-f", "{{.State.Pid}} {{.State.Paused}}", id)
 	if err != nil || res.Code != 0 {
-		return "", fmt.Errorf("inspect %s: %v %s", id, err, res.Stderr)
+		return "", fmt.Errorf("inspect %s: %s", id, combineErr(err, res.Stderr))
 	}
 	// Docker's own pause freezes the same folder: only Docker undoes it.
 	pid, paused, _ := strings.Cut(strings.TrimSpace(res.Stdout), " ")

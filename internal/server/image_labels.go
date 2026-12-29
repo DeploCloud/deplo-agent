@@ -148,7 +148,7 @@ func unreadableStack(stackFile, stderr string) string {
 func composeImages(ctx context.Context, env, base []string) ([]string, error) {
 	res, err := dockercli.RunEnv(ctx, 2*time.Minute, env, append(slices.Clone(base), "config", "--images")...)
 	if err != nil || res.Code != 0 {
-		return nil, errors.New(unreadableStack(base[4], res.Stderr))
+		return nil, errors.New(unreadableStack(base[4], combineErr(err, res.Stderr)))
 	}
 	return splitLines(res.Stdout), nil
 }

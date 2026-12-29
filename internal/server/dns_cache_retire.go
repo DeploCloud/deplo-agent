@@ -69,7 +69,7 @@ func (s *Service) retireDNSCache(ctx context.Context) (gone bool, err error) {
 	}
 	for _, id := range caches {
 		if res, err := dockercli.Run(ctx, time.Minute, "rm", "-f", id); err != nil || res.Code != 0 {
-			return false, fmt.Errorf("docker rm: %v %s", err, strings.TrimSpace(res.Stderr))
+			return false, fmt.Errorf("docker rm: %s", combineErr(err, res.Stderr))
 		}
 	}
 	for _, u := range units {
@@ -137,7 +137,7 @@ func withoutDNSCache(conf string) (own string, asks bool) {
 func dnsCacheUse(ctx context.Context) (caches []string, used bool, err error) {
 	ps, err := dockercli.Run(ctx, 20*time.Second, "ps", "-aq", "--no-trunc")
 	if err != nil || ps.Code != 0 {
-		return nil, false, fmt.Errorf("docker ps: %v %s", err, strings.TrimSpace(ps.Stderr))
+		return nil, false, fmt.Errorf("docker ps: %s", combineErr(err, ps.Stderr))
 	}
 	ids := strings.Fields(ps.Stdout)
 	if len(ids) == 0 {
@@ -146,7 +146,7 @@ func dnsCacheUse(ctx context.Context) (caches []string, used bool, err error) {
 	res, err := dockercli.Run(ctx, time.Minute, append([]string{"inspect", "--type", "container", "--format",
 		"{{.Id}}\t{{.State.Running}}\t{{.ResolvConfPath}}\t{{json .HostConfig.PortBindings}}"}, ids...)...)
 	if err != nil || res.Code != 0 {
-		return nil, false, fmt.Errorf("docker inspect: %v %s", err, strings.TrimSpace(res.Stderr))
+		return nil, false, fmt.Errorf("docker inspect: %s", combineErr(err, res.Stderr))
 	}
 	for _, l := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
 		f := strings.SplitN(l, "\t", 4)

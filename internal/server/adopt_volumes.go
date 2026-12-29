@@ -53,7 +53,7 @@ func adoptVolume(ctx context.Context, run dockerRun, project string, a *pb.Volum
 	}
 	res, err := run(ctx, volumeExistsTimeout, "volume", "inspect", "--format", "{{.Mountpoint}}", a.GetVolume())
 	if err != nil || res.Code < 0 {
-		return false, fmt.Errorf("adopt volume: look for %s: %v %s", a.GetVolume(), err, strings.TrimSpace(res.Stderr))
+		return false, fmt.Errorf("adopt volume: look for %s: %s", a.GetVolume(), combineErr(err, res.Stderr))
 	}
 	cut := res.Code == 0 && exists(filepath.Join(strings.TrimSpace(res.Stdout), adoptMarker))
 	if res.Code == 0 && !cut {
@@ -99,7 +99,7 @@ func unnamedMount(ctx context.Context, run dockerRun, project, service, target s
 	res, err := run(ctx, 30*time.Second, "ps", "-a", "--no-trunc", "--format", "{{.ID}}",
 		"--filter", "label=com.docker.compose.project="+project, "--filter", "label=com.docker.compose.service="+service)
 	if err != nil || res.Code != 0 {
-		return "", "", false, fmt.Errorf("adopt volume: list containers: %v %s", err, strings.TrimSpace(res.Stderr))
+		return "", "", false, fmt.Errorf("adopt volume: list containers: %s", combineErr(err, res.Stderr))
 	}
 	for _, c := range uniqueLines(res.Stdout) {
 		ins, err := run(ctx, 30*time.Second, "inspect", "--format",
