@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -109,12 +110,8 @@ func (w *chunkWriter) Write(p []byte) (int, error) {
 	}
 	total := 0
 	for len(p) > 0 {
-		n := len(p)
-		if n > chunkBytes {
-			n = chunkBytes
-		}
-		buf := make([]byte, n)
-		copy(buf, p[:n])
+		n := min(len(p), chunkBytes)
+		buf := bytes.Clone(p[:n])
 		if err := w.send(buf); err != nil {
 			w.err = err
 			return total, err
@@ -150,66 +147,85 @@ func importVolumeFrom(ctx context.Context, hdr *pb.VolumeChunk_Header, next func
 		return importResult(false, 0, "", fmt.Sprintf("import volume: %v", err), nil)
 	}
 
+	mount := ""
+	return unpackImport(ctx, importTarget{
+		kind: "volume", name: vol, bind: vol, into: "/v",
+		disk: func() string {
+			if mount == "" {
+				mount = volumePath(ctx, vol)
+			}
+			return mount
+		},
+		wipeFirst: hdr.GetWipeFirst(),
+		wipe:      func(ctx context.Context) error { return wipeVolume(ctx, vol) },
+		wiping:    fmt.Sprintf("wipe target volume %q", vol),
+	}, next)
+}
+
+// importTarget is where an import unpacks: a volume or a host path.
+type importTarget struct {
+	kind, name string        // as messages call it
+	bind       string        // what the helper mounts at /v
+	into       string        // where in the helper tar extracts
+	userns     []string      // the helper's user namespace flags
+	disk       func() string // a path on the disk that must keep room; "" when docker cannot say
+	wipeFirst  bool
+	wipe       func(context.Context) error
+	wiping     string // what a failed wipe is called
+}
+
+// unpackImport extracts the gzipped tar next hands over. The first data wipes the target, never the header alone, and
+// a copy that fails after that leaves the target empty.
+func unpackImport(ctx context.Context, t importTarget, next func() ([]byte, error)) *pb.StackResult {
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	helper := importHelperName()
 	go func() {
-		code, perr := dockercli.PipeIn(ctx, volumeCopyTimeout, pr, nil,
-			volumeHelperRun(ctx, "-i", "--name", helper, "-v", vol+":/v", volumeHelperImage,
-				"tar", "-C", "/v", "-xf", "-")...)
-		if perr == nil && code != 0 {
-			perr = fmt.Errorf("volume extract exited %d", code)
+		code, err := dockercli.PipeIn(ctx, volumeCopyTimeout, pr, nil,
+			volumeHelperRun(ctx, append(t.userns, "-i", "--name", helper, "-v", t.bind+":/v", volumeHelperImage,
+				"tar", "-C", t.into, "-xf", "-")...)...)
+		if err == nil && code != 0 {
+			err = fmt.Errorf("%s extract exited %d", t.kind, code)
 		}
-		_ = pr.CloseWithError(perr)
-		done <- perr
+		_ = pr.CloseWithError(err)
+		done <- err
 	}()
 
-	gz, gzErr := newSanitizingGunzipPump(pw)
-	if gzErr != nil {
-		_ = pw.CloseWithError(gzErr)
-		<-done
-		return importResult(false, 0, "", fmt.Sprintf("import volume %q: %v", vol, gzErr), nil)
-	}
-
-	var recvErr error
-	var wipeErr error
+	gz := newSanitizingGunzipPump(pw)
+	var recvErr, wipeErr error
 	var received, looked int64
-	mount := ""
 	digest := sha256.New()
 	wiped := false
 	for {
-		data, rerr := next()
-		if rerr == io.EOF {
+		data, err := next()
+		if err == io.EOF {
 			break
 		}
-		if rerr != nil {
-			recvErr = rerr
+		if err != nil {
+			recvErr = err
 			break
 		}
-		if len(data) > 0 {
-			if hdr.GetWipeFirst() && !wiped {
-				if err := wipeVolume(ctx, vol); err != nil {
-					wipeErr = err
-					break
-				}
-				wiped = true
-			}
-			if received == 0 || received-looked >= room.Step/4 {
-				looked = received
-				if mount == "" {
-					mount = volumePath(ctx, vol)
-				}
-				if err := room.CheckDir(mount); mount != "" && err != nil {
-					recvErr = err
-					break
-				}
-			}
-			received += int64(len(data))
-			digest.Write(data)
-			if _, werr := gz.Write(data); werr != nil {
-				recvErr = werr
+		if len(data) == 0 {
+			continue
+		}
+		if t.wipeFirst && !wiped {
+			if wipeErr = t.wipe(ctx); wipeErr != nil {
 				break
 			}
+			wiped = true
+		}
+		if received == 0 || received-looked >= room.Step/4 {
+			looked = received
+			if disk := t.disk(); disk != "" {
+				if recvErr = room.CheckDir(disk); recvErr != nil {
+					break
+				}
+			}
+		}
+		received += int64(len(data))
+		digest.Write(data)
+		if _, recvErr = gz.Write(data); recvErr != nil {
+			break
 		}
 	}
 
@@ -217,39 +233,38 @@ func importVolumeFrom(ctx context.Context, hdr *pb.VolumeChunk_Header, next func
 	_ = pw.Close()
 	extractErr := <-done
 
+	what := fmt.Sprintf("import %s %q", t.kind, t.name)
 	failure := ""
 	switch {
 	case wipeErr != nil:
-		failure = fmt.Sprintf("wipe target volume %q: %v", vol, wipeErr)
+		failure = fmt.Sprintf("%s: %v", t.wiping, wipeErr)
 	case recvErr != nil:
-		failure = fmt.Sprintf("import volume %q: receive: %v", vol, recvErr)
+		failure = fmt.Sprintf("%s: receive: %v", what, recvErr)
 	case gzCloseErr != nil:
-		failure = fmt.Sprintf("import volume %q: decompress: %v", vol, gzCloseErr)
+		failure = fmt.Sprintf("%s: decompress: %v", what, gzCloseErr)
 	case extractErr != nil:
-		failure = fmt.Sprintf("import volume %q: extract: %v", vol, extractErr)
+		failure = fmt.Sprintf("%s: extract: %v", what, extractErr)
 	case received == 0:
-		failure = fmt.Sprintf("import volume %q: the source sent no data", vol)
+		failure = what + ": the source sent no data"
 	}
 	if failure != "" {
 		if wiped || wipeErr != nil {
-			failure += abandonImport(helper, func(c context.Context) error {
-				return wipeVolume(c, vol)
-			})
+			failure += abandonImport(helper, t.wipe)
 		}
 		return importResult(false, 0, "", failure, &gz.drops)
 	}
 	return importResult(true, received, hex.EncodeToString(digest.Sum(nil)), "", &gz.drops)
 }
 
-func newGunzipPump(dst io.Writer) (*gunzipPump, error) {
+func newGunzipPump(dst io.Writer) *gunzipPump {
 	return newTarPump(dst, false)
 }
 
-func newSanitizingGunzipPump(dst io.Writer) (*gunzipPump, error) {
+func newSanitizingGunzipPump(dst io.Writer) *gunzipPump {
 	return newTarPump(dst, true)
 }
 
-func newTarPump(dst io.Writer, sanitize bool) (*gunzipPump, error) {
+func newTarPump(dst io.Writer, sanitize bool) *gunzipPump {
 	pr, pw := io.Pipe()
 	gp := &gunzipPump{pw: pw, done: make(chan error, 1)}
 	go func() {
@@ -271,7 +286,7 @@ func newTarPump(dst io.Writer, sanitize bool) (*gunzipPump, error) {
 		_ = pr.CloseWithError(cerr)
 		gp.done <- cerr
 	}()
-	return gp, nil
+	return gp
 }
 
 type tarDrops struct {
