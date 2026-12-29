@@ -36,6 +36,7 @@ func TestStartJobRejectsBadInput(t *testing.T) {
 			Env: []*pb.CronEnvVar{{Name: jobMarkerEnv, Value: "x"}}}},
 		{"multi-line value", &pb.StartJobRequest{ProjectId: "prj_1", Container: "c", Command: "date",
 			Env: []*pb.CronEnvVar{{Name: "KEY", Value: "a\nb"}}}},
+		{"bad job id", &pb.StartJobRequest{ProjectId: "prj_1", Container: "c", Command: "date", JobId: "../x"}},
 	}
 	for _, c := range cases {
 		_, err := s.StartJob(context.Background(), c.req)
@@ -45,6 +46,27 @@ func TestStartJobRejectsBadInput(t *testing.T) {
 	}
 	if len(s.jobs) != 0 {
 		t.Fatalf("a rejected request must not register a job, got %d", len(s.jobs))
+	}
+}
+
+func TestStartJobRunsACallersIDOnce(t *testing.T) {
+	s := newTestService(t)
+	const id = "0123456789abcdef01234567"
+	req := &pb.StartJobRequest{ProjectId: "prj_1", Container: "no-such-container-deplo-test", Command: "date", JobId: id}
+	var first *job
+	for i := 0; i < 2; i++ {
+		resp, err := s.StartJob(context.Background(), req)
+		if err != nil || resp.GetJobId() != id {
+			t.Fatalf("start %d = %v, %v; want the caller's id", i, resp, err)
+		}
+		s.mu.Lock()
+		j := s.jobs[id]
+		s.mu.Unlock()
+		if first == nil {
+			first = j
+		} else if j != first {
+			t.Fatal("the second start replaced the first job")
+		}
 	}
 }
 

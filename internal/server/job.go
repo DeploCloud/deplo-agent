@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -47,6 +48,8 @@ func newJobID() string {
 	return hex.EncodeToString(b)
 }
 
+var validJobID = regexp.MustCompile(`^[0-9a-f]{24}$`)
+
 // StartJob spawns the command and returns its handle.
 func (s *Service) StartJob(ctx context.Context, req *pb.StartJobRequest) (*pb.StartJobResponse, error) {
 	if req.GetContainer() == "" {
@@ -63,6 +66,12 @@ func (s *Service) StartJob(ctx context.Context, req *pb.StartJobRequest) (*pb.St
 	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unknown shell %q", req.GetShell())
 	}
+	id := req.GetJobId()
+	if id == "" {
+		id = newJobID()
+	} else if !validJobID.MatchString(id) {
+		return nil, status.Error(codes.InvalidArgument, "job_id must be 24 hex digits")
+	}
 	for _, e := range req.GetEnv() {
 		name := strings.TrimSpace(e.GetName())
 		switch {
@@ -75,6 +84,10 @@ func (s *Service) StartJob(ctx context.Context, req *pb.StartJobRequest) (*pb.St
 	}
 
 	s.mu.Lock()
+	if s.jobs[id] != nil {
+		s.mu.Unlock()
+		return &pb.StartJobResponse{JobId: id}, nil
+	}
 	live := 0
 	for _, j := range s.jobs {
 		if !j.done {
@@ -86,7 +99,6 @@ func (s *Service) StartJob(ctx context.Context, req *pb.StartJobRequest) (*pb.St
 		return nil, status.Errorf(codes.ResourceExhausted,
 			"this server is already running %d cron jobs", maxLiveJobs)
 	}
-	id := newJobID()
 	jobCtx, cancel := context.WithCancel(context.Background())
 	j := &job{
 		startedAt: time.Now(),
