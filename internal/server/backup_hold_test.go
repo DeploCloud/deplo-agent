@@ -129,8 +129,10 @@ func TestVolumeBackup_heldIsTheWholeFreezeAndTheThawAsksDockerNothing(t *testing
 		return cg, nil
 	}
 	var mu sync.Mutex
-	var on, frozenFor time.Duration
+	// From the first look that found it frozen to the last one: how late a look comes never adds to it.
+	var frozenFor time.Duration
 	var since time.Time
+	thawed := false
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
@@ -140,6 +142,7 @@ func TestVolumeBackup_heldIsTheWholeFreezeAndTheThawAsksDockerNothing(t *testing
 				return
 			case <-time.After(time.Millisecond):
 			}
+			look := time.Now()
 			b, _ := os.ReadFile(freeze)
 			v := strings.TrimSpace(string(b))
 			if v == "" {
@@ -147,12 +150,14 @@ func TestVolumeBackup_heldIsTheWholeFreezeAndTheThawAsksDockerNothing(t *testing
 			}
 			_ = os.WriteFile(events, []byte("populated 1\nfrozen "+v+"\n"), 0o644)
 			mu.Lock()
-			if v == "1" && since.IsZero() {
+			switch {
+			case v == "1" && since.IsZero():
 				since = time.Now()
-			} else if v == "0" && !since.IsZero() {
-				frozenFor, since = time.Since(since), time.Time{}
+			case v == "1":
+				frozenFor = look.Sub(since)
+			case !since.IsZero():
+				thawed = true
 			}
-			on = frozenFor
 			mu.Unlock()
 		}
 	}()
@@ -165,15 +170,15 @@ func TestVolumeBackup_heldIsTheWholeFreezeAndTheThawAsksDockerNothing(t *testing
 	waitWithin(t, 5*time.Second, "the thaw to be seen", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return on > 0
+		return thawed
 	})
 	mu.Lock()
 	defer mu.Unlock()
 	if lookups != 1 {
 		t.Fatalf("Docker asked %d times for the App's cgroup, want once, before the pause", lookups)
 	}
-	if on == 0 || e.held+5*time.Millisecond < on {
-		t.Fatalf("held %s, but the App was frozen %s", e.held, on)
+	if e.held < frozenFor {
+		t.Fatalf("held %s, but the App was frozen %s", e.held, frozenFor)
 	}
 }
 
