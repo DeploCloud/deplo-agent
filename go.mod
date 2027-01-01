@@ -4,10 +4,10 @@ go 1.27.5
 
 require (
 	filippo.io/age v1.4.0
-	github.com/chromedp/cdproto v0.162.7
+	github.com/chromedp/cdproto v0.162.8
 	github.com/chromedp/chromedp v0.25.0
 	github.com/coder/websocket v1.8.17
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25
 	github.com/minio/minio-go/v7 v7.4.1
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sys v0.51.0

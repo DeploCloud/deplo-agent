@@ -183,7 +183,7 @@ jobs:
           GOBIN="$t/bin" go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
           GOBIN="$t/bin" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
           # The TS side needs ts-proto where a control-plane checkout keeps it; only the Go side is checked here.
-          (cd "$t/deplo" && echo '{}' > package.json && bun add ts-proto@2.25.14 > /dev/null)
+          (cd "$t/deplo" && echo '{}' > package.json && bun add ts-proto@2.25.25 > /dev/null)
           PATH="$t/protoc/bin:$t/bin:$PATH" DEPLO_REPO="$t/deplo" bash proto/generate.sh
           # -N: a stub of a new proto file that was never committed shows up as drift too.
           git add -N gen/
