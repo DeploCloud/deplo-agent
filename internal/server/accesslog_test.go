@@ -60,7 +60,7 @@ func TestReadAccessFrom_readsWholeLinesOnceAndStartsANewFileAt0(t *testing.T) {
 // The proxy goes on writing the renamed file until it is told: that file goes only once it was.
 func TestIngestAccessLogLosesNothingToARotationThatFails(t *testing.T) {
 	bin, answer := t.TempDir(), filepath.Join(t.TempDir(), "answer")
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit $(cat "+answer+")\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\n[ \"$1\" = exec ] || exit 1\nexit $(cat "+answer+")\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))

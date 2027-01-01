@@ -153,7 +153,8 @@ func (s *Service) ingestAccessLog(ctx context.Context, pos *accessPos) {
 		j.mark(time.Now())
 	}
 	// The proxy reopens its file on USR1; until it was told it writes the old one, which stays.
-	res, err := dockercli.Run(ctx, 15*time.Second, "kill", "--signal", "USR1", traefikContainer)
+	// Not `docker kill`: with any signal Docker notes a manual stop, and the proxy stays down after a reboot.
+	res, err := dockercli.Run(ctx, 15*time.Second, "exec", traefikContainer, "kill", "-USR1", "1")
 	if err != nil || res.Code != 0 {
 		return
 	}
